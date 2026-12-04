@@ -56,15 +56,16 @@ class SignalPotentialCalculator:
         self,
         direction: str,
         entry_price: Decimal,
-        candles: Sequence[tuple[Decimal, Decimal]],
+        candles: Sequence[tuple[Decimal, Decimal] | None],
         spread_price: Decimal | None = None,
     ) -> dict[str, Decimal | int | None]:
-        """Liczy salda dla 60 kolejnych świec oraz wyniki dłuższych okien.
+        """Liczy salda dla 60 kolejnych minut, pomijając brakujące świece.
 
         Args:
             direction: Kierunek sygnału: ``long`` albo ``short``.
             entry_price: Cena wejścia sygnału.
-            candles: Świece w kolejności czasu, jako pary ``(high, low)``.
+            candles: Świece w kolejności czasu jako pary ``(high, low)``;
+                brakującą świecę reprezentuje ``None``.
             spread_price: Spread odejmowany od każdej zmiany ceny.
 
         Returns:
@@ -99,48 +100,77 @@ class SignalPotentialCalculator:
             "100zl_deal_60": None,
         })
 
-        for index, (high, low) in enumerate(candles[:60]):
+        for index, candle in enumerate(candles[:60]):
+            if candle is None:
+                continue
+            high, low = candle
             results[SINGLE_CANDLE_BALANCE_COLUMNS[index]] = self._balance(
                 normalized_direction, entry_price, high, low, effective_spread
             )
 
-        if len(candles) >= 10:
+        first_10_candles = [
+            candle for candle in candles[:10] if candle is not None
+        ]
+        if len(candles) >= 10 and first_10_candles:
             results["saldo_10aggr_candles"] = self._aggregate_balance(
-                normalized_direction, entry_price, candles[:10], effective_spread
+                normalized_direction,
+                entry_price,
+                first_10_candles,
+                effective_spread,
             )
 
         if len(candles) >= 20:
-            selected_index = self._best_candle_index(
-                normalized_direction, candles[:20]
-            )
-            balance_20 = self._balance(
-                normalized_direction,
-                entry_price,
-                *candles[selected_index],
-                effective_spread,
-            )
-            results["saldo_20_aggr_candles"] = balance_20
-            results["best_candle_20_minute"] = selected_index + 1
-            results["100zl_deal_20"] = (
-                self.DEPOSIT_PLN * self.LEVERAGE * balance_20 / entry_price
-            )
+            first_20_candles = [
+                (index, candle)
+                for index, candle in enumerate(candles[:20])
+                if candle is not None
+            ]
+            if first_20_candles:
+                selected_position = self._best_candle_index(
+                    normalized_direction,
+                    [candle for _, candle in first_20_candles],
+                )
+                selected_index, selected_candle = first_20_candles[
+                    selected_position
+                ]
+                balance_20 = self._balance(
+                    normalized_direction,
+                    entry_price,
+                    *selected_candle,
+                    effective_spread,
+                )
+                results["saldo_20_aggr_candles"] = balance_20
+                results["best_candle_20_minute"] = selected_index + 1
+                results["100zl_deal_20"] = (
+                    self.DEPOSIT_PLN * self.LEVERAGE * balance_20 / entry_price
+                )
 
         # Backend
         if len(candles) >= 60:
-            selected_index = self._best_candle_index(
-                normalized_direction, candles[:60]
-            )
-            balance_60 = self._balance(
-                normalized_direction,
-                entry_price,
-                *candles[selected_index],
-                effective_spread,
-            )
-            results["saldo_60_aggr_candles"] = balance_60
-            results["best_candle_60_minute"] = selected_index + 1
-            results["100zl_deal_60"] = (
-                self.DEPOSIT_PLN * self.LEVERAGE * balance_60 / entry_price
-            )
+            first_60_candles = [
+                (index, candle)
+                for index, candle in enumerate(candles[:60])
+                if candle is not None
+            ]
+            if first_60_candles:
+                selected_position = self._best_candle_index(
+                    normalized_direction,
+                    [candle for _, candle in first_60_candles],
+                )
+                selected_index, selected_candle = first_60_candles[
+                    selected_position
+                ]
+                balance_60 = self._balance(
+                    normalized_direction,
+                    entry_price,
+                    *selected_candle,
+                    effective_spread,
+                )
+                results["saldo_60_aggr_candles"] = balance_60
+                results["best_candle_60_minute"] = selected_index + 1
+                results["100zl_deal_60"] = (
+                    self.DEPOSIT_PLN * self.LEVERAGE * balance_60 / entry_price
+                )
 
         for field_name, value in results.items():
             if isinstance(value, Decimal):
@@ -155,11 +185,12 @@ class SignalPotentialCalculator:
         cursor: Any,
         product_symbols: set[str] | None = None,
     ) -> None:
-        """Uzupełnia brakujące salda dla maksymalnie 60 kolejnych świec.
+        """Zapisuje wyniki raz, gdy upłynie pierwsze 60-minutowe okno sygnału.
 
-        Pobiera wyłącznie świece M1 zapisane po zamknięciu świecy sygnałowej.
-        Sygnały do ID 5230 korzystają z tabeli ``candles``, a nowsze z
-        ``candles_IBKR``. Istniejące wartości pozostają bez zmian. Błędy
+        Gotowość okna rozpoznaje po zapisaniu świecy o czasie równym lub
+        późniejszym niż oczekiwany początek 60. świecy. Brakujące minuty
+        pozostają puste i nie biorą udziału w obliczeniach. Sygnały do ID 5230
+        korzystają z tabeli ``candles``, a nowsze z ``candles_IBKR``. Błędy
         odczytu, niepoprawne dane JSON lub błędy zapisu są przekazywane wyżej,
         aby transakcja mogła zostać wycofana.
         """
@@ -172,10 +203,6 @@ class SignalPotentialCalculator:
             product_filter = f"AND s.product IN ({placeholders})"
             parameters = tuple(sorted(product_symbols))
 
-        missing_single_candle_conditions = " OR ".join(
-            f"p.`{column_name}` IS NULL"
-            for column_name in SINGLE_CANDLE_BALANCE_COLUMNS
-        )
         cursor.execute(
             f"""
             SELECT p.signal_id, s.product, s.price, s.`signal`,
@@ -183,13 +210,7 @@ class SignalPotentialCalculator:
                    s.signal_parameters
             FROM signal_potention AS p
             JOIN signals AS s ON s.id = p.signal_id
-            WHERE (
-                    {missing_single_candle_conditions}
-                OR p.saldo_20_aggr_candles IS NULL
-                OR p.best_candle_60_minute IS NULL
-                OR p.saldo_60_aggr_candles IS NULL
-                OR p.`100zl_deal_60` IS NULL
-            )
+            WHERE p.potential_calculated = FALSE
                 AND s.`signal` IN ('long', 'short')
                 {product_filter}
             ORDER BY p.signal_id
@@ -210,9 +231,11 @@ class SignalPotentialCalculator:
             local_timestamp = signal_timestamp.replace(
                 tzinfo=timezone.utc
             ).astimezone(WARSAW_TIME_ZONE)
-            search_from_local = (
-                local_timestamp.replace(tzinfo=None) - timedelta(hours=1)
-            )
+            window_end = signal_timestamp + timedelta(minutes=60)
+            maturity_timestamp = signal_timestamp + timedelta(minutes=59)
+            maturity_local = maturity_timestamp.replace(
+                tzinfo=timezone.utc
+            ).astimezone(WARSAW_TIME_ZONE).replace(tzinfo=None)
             candle_table = (
                 "candles"
                 if signal_id <= LEGACY_CANDLE_SOURCE_MAX_SIGNAL_ID
@@ -220,21 +243,59 @@ class SignalPotentialCalculator:
             )
             cursor.execute(
                 f"""
-                SELECT high, low
+                SELECT 1
+                FROM {candle_table}
+                WHERE symbol = %s
+                    AND datetime >= %s
+                    AND DATE_SUB(
+                        datetime, INTERVAL utc_offset_minutes MINUTE
+                    ) >= %s
+                LIMIT 1
+                """,
+                (
+                    product,
+                    maturity_local - timedelta(hours=1),
+                    maturity_timestamp,
+                ),
+            )
+            if cursor.fetchone() is None:
+                continue
+
+            search_from_local = (
+                local_timestamp.replace(tzinfo=None) - timedelta(hours=1)
+            )
+            cursor.execute(
+                f"""
+                SELECT DATE_SUB(
+                           datetime, INTERVAL utc_offset_minutes MINUTE
+                       ),
+                       high, low
                 FROM {candle_table}
                 WHERE symbol = %s
                     AND datetime >= %s
                     AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE) >= %s
+                    AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE) < %s
                 ORDER BY DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)
-                LIMIT 60
                 """,
-                (product, search_from_local, signal_timestamp),
+                (
+                    product,
+                    search_from_local,
+                    signal_timestamp,
+                    window_end,
+                ),
             )
             candle_rows = cursor.fetchall()
-            candles = [
-                (Decimal(str(high)), Decimal(str(low)))
-                for high, low in candle_rows
-            ]
+            candles: list[tuple[Decimal, Decimal] | None] = [None] * 60
+            for candle_timestamp, high, low in candle_rows:
+                candle_index = int(
+                    (candle_timestamp - signal_timestamp).total_seconds()
+                    // 60
+                )
+                if 0 <= candle_index < 60 and candles[candle_index] is None:
+                    candles[candle_index] = (
+                        Decimal(str(high)),
+                        Decimal(str(low)),
+                    )
             balances = self.calculate(
                 direction,
                 Decimal(str(entry_price)),
@@ -252,14 +313,16 @@ class SignalPotentialCalculator:
                 "100zl_deal_60",
             )
             update_assignments = ",\n".join(
-                f"`{column_name}` = COALESCE(`{column_name}`, %s)"
+                f"`{column_name}` = %s"
                 for column_name in persisted_result_columns
             )
             cursor.execute(
                 f"""
                 UPDATE signal_potention
-                SET {update_assignments}
+                SET potential_calculated = TRUE,
+                    {update_assignments}
                 WHERE signal_id = %s
+                    AND potential_calculated = FALSE
                 """,
                 tuple(
                     balances[column_name]

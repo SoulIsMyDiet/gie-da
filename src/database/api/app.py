@@ -1355,6 +1355,7 @@ class MarketDataRepository:
                         saldo_60_aggr_candles DECIMAL(20, 5) NULL DEFAULT NULL,
                         `100zl_deal_60` DECIMAL(20, 5) NULL DEFAULT NULL,
                         average_spread DECIMAL(20, 5) NOT NULL,
+                        potential_calculated BOOLEAN NOT NULL DEFAULT FALSE,
                         UNIQUE KEY uq_signal_potention_signal_id (signal_id),
                         CONSTRAINT fk_signal_potention_signal
                             FOREIGN KEY (signal_id) REFERENCES signals(id)
@@ -2049,6 +2050,24 @@ class MarketDataRepository:
                 """
             )
             column_names.add("average_spread")
+
+        if "potential_calculated" not in column_names:
+            cursor.execute(
+                """
+                ALTER TABLE signal_potention
+                ADD COLUMN potential_calculated
+                    BOOLEAN NOT NULL DEFAULT FALSE
+                    AFTER average_spread
+                """
+            )
+            cursor.execute(
+                """
+                UPDATE signal_potention
+                SET potential_calculated = TRUE
+                WHERE best_candle_60_minute IS NOT NULL
+                """
+            )
+            column_names.add("potential_calculated")
 
         missing_single_candle_columns = [
             column_name

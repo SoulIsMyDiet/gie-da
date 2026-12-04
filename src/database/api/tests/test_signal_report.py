@@ -145,6 +145,7 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     }
     migrated_columns.update(single_candle_columns)
     migrated_columns.add("best_candle_60_minute")
+    migrated_columns.add("potential_calculated")
     migrated_column_order = [
         "id",
         "signal_id",
@@ -216,5 +217,15 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     assert any(
         "MODIFY COLUMN `saldo60can`" in statement
         and "AFTER `saldo59can`" in statement
+        for statement in statements
+    )
+    assert any(
+        "ADD COLUMN potential_calculated" in statement
+        and "DEFAULT FALSE" in statement
+        for statement in statements
+    )
+    assert any(
+        "SET potential_calculated = TRUE" in statement
+        and "best_candle_60_minute IS NOT NULL" in statement
         for statement in statements
     )

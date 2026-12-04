@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
@@ -109,6 +109,29 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
             [f"saldo{candle_number}can" for candle_number in range(1, 61)],
         )
 
+    def test_missing_candles_stay_empty_and_are_ignored_by_aggregates(self) -> None:
+        """Brakujące minuty zostają puste i nie zmieniają numerów świec."""
+        candles = [
+            (Decimal("1.1001"), Decimal("1.0999"))
+            for _ in range(60)
+        ]
+        candles[9] = None
+        candles[19] = None
+        candles[12] = (Decimal("1.1020"), Decimal("1.0999"))
+        candles[42] = (Decimal("1.1030"), Decimal("1.0999"))
+        candles[59] = None
+
+        result = self.calculator.calculate(
+            "long", self.entry_price, candles
+        )
+
+        self.assertIsNone(result["saldo10can"])
+        self.assertIsNone(result["saldo20can"])
+        self.assertIsNone(result["saldo60can"])
+        self.assertEqual(result["saldo_10aggr_candles"], Decimal("-0.0002"))
+        self.assertEqual(result["best_candle_20_minute"], 13)
+        self.assertEqual(result["best_candle_60_minute"], 43)
+
     def test_60_candle_window_records_best_candle_number(self) -> None:
         """Okno 60 świec zapisuje numer świecy z najlepszym ekstremum."""
         candles = [
@@ -168,13 +191,28 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(last_candle_result["best_candle_60_minute"], 60)
 
     def test_update_pending_uses_candle_source_selected_by_signal_id(self) -> None:
-        """Dobiera źródło świec do granicznego numeru sygnału."""
+        """Czeka na 60. minutę i zapisuje okno z zachowaniem luk."""
         cursor = Mock()
+        window_start = datetime(2025, 1, 1)
         candle_rows = [
-            (Decimal("1.1001"), Decimal("1.0999"))
-            for _ in range(60)
+            (
+                window_start + timedelta(minutes=index),
+                Decimal("1.1001"),
+                Decimal("1.0999"),
+            )
+            for index in range(60)
+            if index != 19
         ]
-        candle_rows[42] = (Decimal("1.1030"), Decimal("1.0999"))
+        candle_rows[41] = (
+            window_start + timedelta(minutes=42),
+            Decimal("1.1030"),
+            Decimal("1.0999"),
+        )
+        candle_rows[12] = (
+            window_start + timedelta(minutes=12),
+            Decimal("1.1020"),
+            Decimal("1.0999"),
+        )
         cursor.fetchall.side_effect = [
             [
                 (
@@ -197,30 +235,65 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
             candle_rows,
             candle_rows,
         ]
+        cursor.fetchone.side_effect = [(1,), (1,)]
 
         self.calculator.update_pending(cursor)
 
         pending_query = cursor.execute.call_args_list[0].args[0]
-        legacy_query = cursor.execute.call_args_list[1].args[0]
+        legacy_maturity_query, legacy_maturity_values = (
+            cursor.execute.call_args_list[1].args
+        )
+        legacy_query = cursor.execute.call_args_list[2].args[0]
         legacy_update_query, legacy_update_values = (
-            cursor.execute.call_args_list[2].args
+            cursor.execute.call_args_list[3].args
         )
-        ibkr_query = cursor.execute.call_args_list[3].args[0]
+        ibkr_maturity_query = cursor.execute.call_args_list[4].args[0]
+        ibkr_query = cursor.execute.call_args_list[5].args[0]
         ibkr_update_query, ibkr_update_values = (
-            cursor.execute.call_args_list[4].args
+            cursor.execute.call_args_list[6].args
         )
-        self.assertIn("p.best_candle_60_minute IS NULL", pending_query)
+        self.assertIn("p.potential_calculated = FALSE", pending_query)
+        self.assertIn("FROM candles\n", legacy_maturity_query)
+        self.assertIn("FROM candles_IBKR\n", ibkr_maturity_query)
+        self.assertEqual(
+            legacy_maturity_values[-1],
+            datetime(2025, 1, 1, 0, 59),
+        )
         self.assertIn("FROM candles\n", legacy_query)
         self.assertIn("FROM candles_IBKR\n", ibkr_query)
-        self.assertIn(
-            "`saldo60can` = COALESCE(`saldo60can`, %s)",
-            legacy_update_query,
-        )
+        self.assertIn("`saldo60can` = %s", legacy_update_query)
+        self.assertIn("potential_calculated = TRUE", legacy_update_query)
+        self.assertNotIn("COALESCE", legacy_update_query)
         self.assertIn("best_candle_60_minute", legacy_update_query)
+        self.assertIsNone(legacy_update_values[19])
         self.assertEqual(legacy_update_values[59], Decimal("-0.00020"))
         self.assertEqual(legacy_update_values[65], Decimal("0.0027"))
+        self.assertEqual(legacy_update_values[62], 13)
         self.assertEqual(legacy_update_values[-1], 5230)
         self.assertEqual(ibkr_update_values[-1], 5231)
+
+    def test_update_pending_does_not_write_before_expected_60th_candle(self) -> None:
+        """Nie zapisuje nawet wyników 10 i 20 minut przed dojrzeniem okna."""
+        cursor = Mock()
+        cursor.fetchall.return_value = [
+            (
+                5231,
+                "EUR/USD",
+                Decimal("1.1000"),
+                "long",
+                Decimal("0.00030"),
+                {"timestamp": "2025-01-01T00:00:00Z"},
+            )
+        ]
+        cursor.fetchone.return_value = None
+
+        self.calculator.update_pending(cursor)
+
+        self.assertEqual(cursor.execute.call_count, 2)
+        self.assertNotIn(
+            "UPDATE signal_potention",
+            cursor.execute.call_args_list[-1].args[0],
+        )
 
     def test_rejects_invalid_direction_and_entry_price(self) -> None:
         """Nieprawidłowy kierunek lub cena wejścia powodują jawny błąd."""
