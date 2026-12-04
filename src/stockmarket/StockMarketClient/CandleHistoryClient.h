@@ -94,7 +94,7 @@ struct SignalReportEntry {
 };
 
 /**
- * Przechowuje wyniki 20- i 60-minutowe przypisane do sygnału.
+ * Przechowuje salda świec i wyniki zagregowane przypisane do sygnału.
  */
 struct SignalPotentialDetails {
     std::string saldo20;
@@ -104,6 +104,8 @@ struct SignalPotentialDetails {
     std::string bestCandle60Minute;
     std::string saldo60;
     std::string deal100Pln60;
+    bool potentialCalculated = false;
+    std::array<std::string, 60> candleBalances{};
 };
 
 /**

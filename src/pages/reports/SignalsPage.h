@@ -80,16 +80,26 @@ private:
      */
     void drawDetails(HDC deviceContext, RECT& clientArea) const;
 
+    /**
+     * Rysuje wykres salda dla wybranego okna 20 albo 60 minut.
+     * @param deviceContext Kontekst graficzny okna.
+     * @param chartArea Obszar dostępny dla wykresu.
+     */
+    void drawPotentialChart(HDC deviceContext, RECT chartArea) const;
+
     HINSTANCE instance_ = nullptr;
     HWND parent_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
     HWND backButton_ = nullptr;
+    HWND chart20Button_ = nullptr;
+    HWND chart60Button_ = nullptr;
     std::vector<HWND> detailsButtons_;
     bool visible_ = false;
     bool detailsVisible_ = false;
     bool hasNextPage_ = false;
     std::size_t currentPage_ = 0;
+    std::size_t chartWindowMinutes_ = 20;
     std::vector<SignalReportEntry> signals_;
     SignalPotentialDetails details_;
     std::string detailsStatus_;

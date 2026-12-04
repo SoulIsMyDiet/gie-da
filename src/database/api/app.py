@@ -4383,16 +4383,21 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    # Backend
     def fetch_signal_potential(
         self, signal_id: int
     ) -> tuple[str, ...] | None:
-        """Pobiera wyniki dla okien 20 i 60 minut wskazanego sygnału."""
+        """Pobiera salda świec oraz wyniki agregowane wskazanego sygnału."""
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
+                candle_balance_columns = ",\n".join(
+                    f"CAST(`{column_name}` AS CHAR)"
+                    for column_name in SINGLE_CANDLE_BALANCE_COLUMNS
+                )
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
                         CAST(saldo_20_aggr_candles AS CHAR),
                         CAST(best_candle_20_minute AS CHAR),
@@ -4400,7 +4405,9 @@ class MarketDataRepository:
                         CAST(average_spread AS CHAR),
                         CAST(best_candle_60_minute AS CHAR),
                         CAST(saldo_60_aggr_candles AS CHAR),
-                        CAST(`100zl_deal_60` AS CHAR)
+                        CAST(`100zl_deal_60` AS CHAR),
+                        CAST(potential_calculated AS CHAR),
+                        {candle_balance_columns}
                     FROM signal_potention
                     WHERE signal_id = %s
                     """,

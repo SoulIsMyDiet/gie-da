@@ -5,6 +5,7 @@
 #include "CandleHistoryClient.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -2762,6 +2763,7 @@ bool CandleHistoryClient::fetchSignalPage(
     return true;
 }
 
+// Backend
 /**
  * Pobiera wartości tabeli signal_potention dla jednego sygnału.
  */
@@ -2828,16 +2830,22 @@ bool CandleHistoryClient::fetchSignalPotential(
         return false;
     }
 
-    std::string* fields[] = {
-        &details.saldo20,
-        &details.bestCandle20Minute,
-        &details.deal100Pln20,
-        &details.averageSpread,
-        &details.bestCandle60Minute,
-        &details.saldo60,
-        &details.deal100Pln60
+    SignalPotentialDetails receivedDetails;
+    constexpr std::size_t summaryFieldCount = 7;
+    constexpr std::size_t candleBalanceCount = 60;
+    std::array<std::string*, summaryFieldCount> summaryFields = {
+        &receivedDetails.saldo20,
+        &receivedDetails.bestCandle20Minute,
+        &receivedDetails.deal100Pln20,
+        &receivedDetails.averageSpread,
+        &receivedDetails.bestCandle60Minute,
+        &receivedDetails.saldo60,
+        &receivedDetails.deal100Pln60
     };
-    constexpr std::size_t detailFieldCount = 7;
+    constexpr std::size_t statusFieldIndex = summaryFieldCount;
+    constexpr std::size_t candleBalanceStartIndex = statusFieldIndex + 1;
+    constexpr std::size_t detailFieldCount =
+        candleBalanceStartIndex + candleBalanceCount;
     std::size_t fieldStart = 0;
     for (std::size_t index = 0; index < detailFieldCount; ++index) {
         const std::size_t fieldEnd = response.find('\t', fieldStart);
@@ -2848,12 +2856,26 @@ bool CandleHistoryClient::fetchSignalPotential(
         }
         const std::size_t valueEnd =
             fieldEnd == std::string::npos ? response.size() : fieldEnd;
-        *fields[index] = response.substr(fieldStart, valueEnd - fieldStart);
+        const std::string value =
+            response.substr(fieldStart, valueEnd - fieldStart);
+        if (index < summaryFields.size()) {
+            *summaryFields[index] = value;
+        } else if (index == statusFieldIndex) {
+            if (value != "0" && value != "1") {
+                error = "Lokalne API zwróciło nieprawidłowy status sald.";
+                return false;
+            }
+            receivedDetails.potentialCalculated = value == "1";
+        } else {
+            receivedDetails.candleBalances[
+                index - candleBalanceStartIndex] = value;
+        }
         fieldStart = valueEnd + 1;
     }
     if (!response.empty() && response.back() == '\n') {
         error = "Lokalne API zwróciło nieprawidłowe szczegóły sygnału.";
         return false;
     }
+    details = std::move(receivedDetails);
     return true;
 }

@@ -104,6 +104,37 @@ def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
     assert parameters[0] == GROK45_V2_STRATEGY_NAME
 
 
+def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
+    """Zwraca status obliczeń i salda pojedynczych świec dla wykresu."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    expected_values = (
+        "0.00100",
+        "3",
+        "3.00000",
+        "0.00030",
+        "4",
+        "0.00200",
+        "6.00000",
+        "1",
+        *[str(index) for index in range(1, 61)],
+    )
+    cursor.fetchone.return_value = expected_values
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        details = repository.fetch_signal_potential(42)
+
+    assert details == expected_values
+    assert len(details) == 68
+    query = cursor.execute.call_args.args[0]
+    for candle_number in (1, 20, 60):
+        assert f"CAST(`saldo{candle_number}can` AS CHAR)" in query
+    assert "CAST(potential_calculated AS CHAR)" in query
+
+
 def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     """Zmienia nazwy sald i układa 60 świec kolejno przed agregatami."""
     old_single_candle_columns = {
