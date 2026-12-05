@@ -473,6 +473,23 @@ claude_btcusd_package = importlib.util.module_from_spec(
 sys.modules[claude_btcusd_package_name] = claude_btcusd_package
 claude_btcusd_package_spec.loader.exec_module(claude_btcusd_package)
 
+human_algorithm_directory = Path(__file__).resolve().parent / "human_algorithm"
+if not human_algorithm_directory.is_dir():
+    human_algorithm_directory = (
+        Path(__file__).resolve().parents[2] / "algorithms" / "human"
+    )
+human_package_name = "human_reference_algorithms"
+human_package_spec = importlib.util.spec_from_file_location(
+    human_package_name,
+    human_algorithm_directory / "__init__.py",
+    submodule_search_locations=[str(human_algorithm_directory)],
+)
+if human_package_spec is None or human_package_spec.loader is None:
+    raise ImportError("Nie można załadować algorytmów wzorcowych human.")
+human_package = importlib.util.module_from_spec(human_package_spec)
+sys.modules[human_package_name] = human_package
+human_package_spec.loader.exec_module(human_package)
+
 from EURUSDStrategyV1 import EURUSDStrategyV1, STRATEGY_NAME  # noqa: E402
 from EURUSDStrategyV2 import (  # noqa: E402
     Candle as Grok45Candle,
@@ -1114,7 +1131,7 @@ class CandleBatch(BaseModel):
 
 
 class IBKRCandleBatch(BaseModel):
-    """Opis paczki świec IBKR zapisywanych bez uruchamiania algorytmów."""
+    """Opis paczki świec IBKR do zapisu oraz ewaluacji strategii."""
 
     candles: list[IBKRCandleRecord] = Field(
         min_length=1, max_length=MAX_BACKFILL_CANDLES
@@ -1307,7 +1324,7 @@ class MarketDataRepository:
                         INDEX idx_signals_product_datetime (product, `datetime`),
                         INDEX idx_signals_algorithm_datetime (algorithm_name, `datetime`),
                         UNIQUE KEY uq_signals_source_timestamp
-                            (product, algorithm_name, source_timestamp),
+                            (product, algorithm_name, source_timestamp, `signal`),
                         CONSTRAINT fk_signals_product
                             FOREIGN KEY (product) REFERENCES products(symbol)
                     ) ENGINE=InnoDB
@@ -1398,6 +1415,7 @@ class MarketDataRepository:
                 """SELECT COUNT(*) FROM signals old JOIN signals new
                    ON old.algorithm_name = new.algorithm_name
                    AND old.source_timestamp = new.source_timestamp
+                   AND old.`signal` = new.`signal`
                    WHERE old.product = %s AND new.product = %s
                    AND old.source_timestamp IS NOT NULL""",
             ),
@@ -1463,6 +1481,7 @@ class MarketDataRepository:
                     collision_query = """SELECT COUNT(*) FROM signals old
                         JOIN signals new ON old.product = new.product
                         AND old.source_timestamp = new.source_timestamp
+                        AND old.`signal` = new.`signal`
                         AND old.source_timestamp IS NOT NULL
                         WHERE old.algorithm_name = %s
                         AND new.algorithm_name = %s"""
@@ -1568,7 +1587,7 @@ class MarketDataRepository:
     def _migrate_signal_source_timestamp(
         self, cursor: mysql.connector.cursor.MySQLCursor
     ) -> None:
-        """Dodaje znacznik świecy i unikalny klucz chroniący przed duplikatami."""
+        """Dodaje znacznik świecy i klucz blokujący duplikaty kierunków."""
         cursor.execute("SHOW COLUMNS FROM signals LIKE 'source_timestamp'")
         if cursor.fetchone() is None:
             cursor.execute(
@@ -1578,12 +1597,27 @@ class MarketDataRepository:
             "SHOW INDEX FROM signals WHERE Key_name = %s",
             ("uq_signals_source_timestamp",),
         )
-        if not cursor.fetchall():
+        existing_index = cursor.fetchall()
+        existing_columns = tuple(
+            row[4] for row in sorted(existing_index, key=lambda row: row[3])
+        )
+        required_columns = (
+            "product",
+            "algorithm_name",
+            "source_timestamp",
+            "signal",
+        )
+        if existing_index and existing_columns != required_columns:
+            cursor.execute(
+                "ALTER TABLE signals DROP INDEX uq_signals_source_timestamp"
+            )
+            existing_index = []
+        if not existing_index:
             cursor.execute(
                 """
                 ALTER TABLE signals
                 ADD UNIQUE KEY uq_signals_source_timestamp
-                    (product, algorithm_name, source_timestamp)
+                    (product, algorithm_name, source_timestamp, `signal`)
                 """
             )
 
@@ -1762,7 +1796,11 @@ class MarketDataRepository:
             AFTER INSERT ON signals
             FOR EACH ROW
             BEGIN
-                IF NEW.`signal` IN ('long', 'short') THEN
+                IF NEW.`signal` IN ('long', 'short')
+                    AND NEW.algorithm_name NOT IN (
+                        'human/randomStrategyV1',
+                        'human/simpleStrategyV1'
+                    ) THEN
                     INSERT IGNORE INTO ai_verification_jobs (signal_id)
                     VALUES (NEW.id);
                 END IF;
@@ -2744,6 +2782,82 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def fetch_recent_human_candle_history(
+        self,
+        symbol: str,
+        limit: int,
+        cutoff: datetime,
+        *,
+        source: Literal["legacy", "ibkr"],
+    ) -> list[dict[str, Any]]:
+        """Pobiera krótką historię świec z tabeli wskazanej przez źródło zapisu.
+
+        Args:
+            symbol: Symbol produktu, którego świece należy odczytać.
+            limit: Maksymalna liczba zwracanych świec.
+            cutoff: Czas otwarcia ostatniej dopuszczonej świecy.
+            source: Tabela danych: legacy ``candles`` albo IBKR.
+
+        Returns:
+            Świece OHLC w kolejności rosnącej czasu UTC.
+
+        Raises:
+            ValueError: Gdy limit, czas albo źródło są nieprawidłowe.
+            mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("Limit historii musi być dodatnią liczbą całkowitą.")
+        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+            raise ValueError("Granica historii musi zawierać strefę czasową.")
+        if source not in {"legacy", "ibkr"}:
+            raise ValueError("Źródło historii musi być legacy albo ibkr.")
+
+        table_name = "candles_IBKR" if source == "ibkr" else "candles"
+        cutoff_utc = cutoff.astimezone(timezone.utc).replace(tzinfo=None)
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f"""
+                    SELECT datetime, utc_offset_minutes, open, high, low, close
+                    FROM `{table_name}`
+                    WHERE symbol = %s
+                        AND DATE_SUB(
+                            datetime, INTERVAL utc_offset_minutes MINUTE
+                        ) <= %s
+                    ORDER BY DATE_SUB(
+                        datetime, INTERVAL utc_offset_minutes MINUTE
+                    ) DESC
+                    LIMIT %s
+                    """,
+                    (symbol, cutoff_utc, limit),
+                )
+                rows = reversed(cursor.fetchall())
+                return [
+                    {
+                        "timestamp_utc": local_datetime.replace(
+                            tzinfo=timezone(timedelta(minutes=int(offset_minutes)))
+                        ).astimezone(timezone.utc),
+                        "open": float(open_price),
+                        "high": float(high),
+                        "low": float(low),
+                        "close": float(close),
+                    }
+                    for (
+                        local_datetime,
+                        offset_minutes,
+                        open_price,
+                        high,
+                        low,
+                        close,
+                    ) in rows
+                ]
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     def fetch_prompt_candle_history(
         self,
         symbol: str,
@@ -3225,7 +3339,7 @@ class MarketDataRepository:
         save_signal_potential: bool = True,
         enqueue_notification: bool = True,
     ) -> bool:
-        """Zapisuje wynik strategii w jednej transakcji MySQL.
+        """Zapisuje pojedynczy wynik strategii przez zapis grupowy.
 
         Args:
             product: Symbol produktu zapisany w bazie.
@@ -3246,37 +3360,105 @@ class MarketDataRepository:
             RuntimeError: Gdy zapis spójnego outboxa nie powiedzie się logicznie.
             mysql.connector.Error: Gdy zapis do bazy się nie powiedzie.
         """
-        direction = str(signal.get("signal", "")).upper()
-        if direction not in {"LONG", "SHORT", "NONE"}:
-            raise ValueError("Sygnał musi mieć wartość LONG, SHORT albo NONE.")
+        candle_open_epoch = signal.get("candle_open_epoch")
+        if candle_open_epoch is None:
+            raise ValueError("Sygnał nie zawiera czasu otwarcia świecy.")
+        return self.save_algorithm_signals(
+            product,
+            algorithm_name,
+            [signal],
+            candles_count,
+            source_timestamp=int(candle_open_epoch),
+            record_evaluation=record_evaluation,
+            save_signal=save_signal,
+            save_none_signal=save_none_signal,
+            save_signal_potential=save_signal_potential,
+            enqueue_notification=enqueue_notification,
+        )
+
+    def save_algorithm_signals(
+        self,
+        product: str,
+        algorithm_name: str,
+        signals: list[dict[str, object]],
+        candles_count: int,
+        *,
+        source_timestamp: int,
+        record_evaluation: bool = True,
+        save_signal: bool = True,
+        save_none_signal: bool = False,
+        save_signal_potential: bool = True,
+        enqueue_notification: bool = True,
+    ) -> bool:
+        """Zapisuje jedną ewaluację i wszystkie jej sygnały atomowo.
+
+        Args:
+            product: Symbol produktu zapisany w bazie.
+            algorithm_name: Nazwa strategii.
+            signals: Sygnały z tej samej świecy; lista może być pusta.
+            candles_count: Liczba świec wykorzystanych do analizy.
+            source_timestamp: Epoka UTC otwarcia ocenianej świecy.
+            record_evaluation: Czy trwale oznaczyć świecę jako ocenioną.
+            save_signal: Czy zapisać sygnały w tabeli ``signals``.
+            save_none_signal: Czy zapisać ``NONE`` zamiast tylko ewaluacji.
+            save_signal_potential: Czy zapisać potencjał ze spreadem IBKR.
+            enqueue_notification: Czy dodać powiadomienie do outboxa.
+
+        Returns:
+            ``True`` tylko wtedy, gdy zapisano co najmniej jeden nowy sygnał.
+
+        Raises:
+            ValueError: Gdy wynik lub sposób zapisu jest nieprawidłowy.
+            RuntimeError: Gdy zapis spójnego outboxa nie powiedzie się logicznie.
+            mysql.connector.Error: Gdy zapis do bazy się nie powiedzie.
+        """
+        if isinstance(source_timestamp, bool) or not isinstance(
+            source_timestamp, int
+        ):
+            raise ValueError("Czas otwarcia świecy musi być epoką całkowitą.")
         if not record_evaluation and not save_signal:
             raise ValueError("Nie można pominąć sygnału bez zapisu ewaluacji.")
-        price = signal.get("price")
-        candle_open_epoch = signal.get("candle_open_epoch")
-        close_time_value = signal.get("timestamp")
-        parameters = signal.get("signal_parameters")
-        if (
-            price is None
-            or candle_open_epoch is None
-            or not isinstance(close_time_value, str)
-            or not isinstance(parameters, dict)
-        ):
-            raise ValueError("Sygnał nie zawiera wymaganych pól do zapisu.")
 
-        close_time = datetime.fromisoformat(
-            close_time_value.replace("Z", "+00:00")
-        )
-        if close_time.tzinfo is None or close_time.utcoffset() is None:
-            raise ValueError("Czas sygnału musi zawierać strefę czasową.")
-        local_close_time = close_time.astimezone(WARSAW_TIME_ZONE).replace(
-            tzinfo=None
-        )
-        source_timestamp = int(candle_open_epoch)
-        serialized_parameters = json.dumps(
-            parameters,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
+        prepared_signals = []
+        for signal in signals:
+            direction = str(signal.get("signal", "")).upper()
+            if direction not in {"LONG", "SHORT", "NONE"}:
+                raise ValueError("Sygnał musi mieć wartość LONG, SHORT albo NONE.")
+            if direction == "NONE" and not save_none_signal:
+                continue
+            price = signal.get("price")
+            candle_open_epoch = signal.get("candle_open_epoch")
+            close_time_value = signal.get("timestamp")
+            parameters = signal.get("signal_parameters")
+            if (
+                price is None
+                or candle_open_epoch is None
+                or int(candle_open_epoch) != source_timestamp
+                or not isinstance(close_time_value, str)
+                or not isinstance(parameters, dict)
+            ):
+                raise ValueError("Sygnał nie zawiera wymaganych pól do zapisu.")
+            close_time = datetime.fromisoformat(
+                close_time_value.replace("Z", "+00:00")
+            )
+            if close_time.tzinfo is None or close_time.utcoffset() is None:
+                raise ValueError("Czas sygnału musi zawierać strefę czasową.")
+            prepared_signals.append(
+                (
+                    direction,
+                    close_time.astimezone(WARSAW_TIME_ZONE).replace(tzinfo=None),
+                    Decimal(str(price)),
+                    json.dumps(
+                        parameters,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                        separators=(",", ":"),
+                    ),
+                )
+            )
+
+        evaluation_direction = (
+            prepared_signals[0][0].lower() if prepared_signals else "none"
         )
         connection = mysql.connector.connect(**self.database_settings)
         cursor = None
@@ -3294,7 +3476,7 @@ class MarketDataRepository:
                         product,
                         algorithm_name,
                         source_timestamp,
-                        direction.lower(),
+                        evaluation_direction,
                     ),
                 )
                 if cursor.rowcount != 1:
@@ -3305,68 +3487,76 @@ class MarketDataRepository:
                 )
 
             inserted = False
-            if save_signal and (direction != "NONE" or save_none_signal):
-                cursor.execute(
-                    """
-                    INSERT IGNORE INTO signals
-                        (`datetime`, product, price, `signal`, algorithm_name,
-                         ai_decision, transaction_id, candles_count,
-                         signal_parameters, source_timestamp)
-                    VALUES (%s, %s, %s, %s, %s, NULL, NULL, %s, %s, %s)
-                    """,
-                    (
-                        local_close_time,
-                        product,
-                        Decimal(str(price)),
-                        direction.lower(),
-                        algorithm_name,
-                        max(0, int(candles_count)),
-                        serialized_parameters,
-                        source_timestamp,
-                    ),
-                )
-                inserted = cursor.rowcount == 1
-                if inserted and save_signal_potential and direction != "NONE":
-                    signal_id = self._require_last_inserted_id(
-                        cursor, "sygnału"
-                    )
-                    potential_spread = self._fetch_ibkr_spread_from_cursor(
-                        cursor, product, source_timestamp
-                    )
-                    if potential_spread is None:
-                        raise ValueError(
-                            "Nie można zapisać potencjału bez spreadu ask-bid "
-                            "świecy źródłowej IBKR."
-                        )
+            if save_signal:
+                for direction, local_close_time, price, parameters in prepared_signals:
+                    if direction == "NONE" and not save_none_signal:
+                        continue
                     cursor.execute(
                         """
-                        INSERT INTO signal_potention (signal_id, average_spread)
-                        VALUES (%s, %s)
+                        INSERT IGNORE INTO signals
+                            (`datetime`, product, price, `signal`, algorithm_name,
+                             ai_decision, transaction_id, candles_count,
+                             signal_parameters, source_timestamp)
+                        VALUES (%s, %s, %s, %s, %s, NULL, NULL, %s, %s, %s)
                         """,
                         (
-                            signal_id,
-                            potential_spread,
+                            local_close_time,
+                            product,
+                            price,
+                            direction.lower(),
+                            algorithm_name,
+                            max(0, int(candles_count)),
+                            parameters,
+                            source_timestamp,
                         ),
                     )
-                if (
-                    inserted
-                    and evaluation_id is not None
-                    and enqueue_notification
-                    and direction != "NONE"
-                ):
-                    cursor.execute(
-                        """
-                        UPDATE algorithm_evaluations
-                        SET notification_pending = TRUE
-                        WHERE id = %s
-                        """,
-                        (evaluation_id,),
-                    )
-                    if cursor.rowcount != 1:
-                        connection.rollback()
-                        raise RuntimeError(
-                            "Nie udało się dodać powiadomienia do outboxa."
+                    signal_inserted = cursor.rowcount == 1
+                    inserted = inserted or signal_inserted
+                    if (
+                        signal_inserted
+                        and save_signal_potential
+                        and direction != "NONE"
+                    ):
+                        signal_id = self._require_last_inserted_id(
+                            cursor, "sygnału"
                         )
+                        potential_spread = self._fetch_ibkr_spread_from_cursor(
+                            cursor, product, source_timestamp
+                        )
+                        if potential_spread is None:
+                            raise ValueError(
+                                "Nie można zapisać potencjału bez spreadu ask-bid "
+                                "świecy źródłowej IBKR."
+                            )
+                        cursor.execute(
+                            """
+                            INSERT INTO signal_potention (signal_id, average_spread)
+                            VALUES (%s, %s)
+                            """,
+                            (signal_id, potential_spread),
+                        )
+            if (
+                inserted
+                and evaluation_id is not None
+                and enqueue_notification
+                and any(
+                    direction in {"LONG", "SHORT"}
+                    for direction, *_ in prepared_signals
+                )
+            ):
+                cursor.execute(
+                    """
+                    UPDATE algorithm_evaluations
+                    SET notification_pending = TRUE
+                    WHERE id = %s
+                    """,
+                    (evaluation_id,),
+                )
+                if cursor.rowcount != 1:
+                    connection.rollback()
+                    raise RuntimeError(
+                        "Nie udało się dodać powiadomienia do outboxa."
+                    )
             connection.commit()
             return inserted
         except mysql.connector.Error:
@@ -4445,6 +4635,11 @@ chat_gpt6_btcusd_strategy = ChatGPT6BTCUSDStrategy()
 chat_gpt6_btcusd_storage = ChatGPT6BTCUSDSignalStorage(repository)
 claude_btcusd_strategy = ClaudeBTCUSDStrategy()
 claude_btcusd_storage = ClaudeBTCUSDStorage(repository)
+human_random_strategy = human_package.RandomStrategyV1()
+human_simple_strategy = human_package.SimpleStrategyV1()
+HUMAN_RANDOM_STRATEGY_NAME = human_package.RANDOM_STRATEGY_NAME
+HUMAN_SIMPLE_STRATEGY_NAME = human_package.SIMPLE_STRATEGY_NAME
+HUMAN_REFERENCE_EXCLUDED_SYMBOLS = frozenset({"GER30", "ES"})
 strategy_lock = Lock()
 
 
@@ -5346,6 +5541,113 @@ def _process_claude_btcusd_candle(
         logger.exception("Nie udało się przetworzyć świecy BTC/USD dla Claude.")
 
 
+def _process_human_reference_candle(
+    request: Request,
+    symbol: str,
+    candle_open_time: datetime,
+    now_utc: datetime,
+    *,
+    source: Literal["legacy", "ibkr"],
+) -> int:
+    """Ocenia zamkniętą świecę przez obie strategie wzorcowe bez AI.
+
+    Args:
+        request: Żądanie API z repozytorium i stanem aplikacji.
+        symbol: Symbol skonfigurowanego instrumentu.
+        candle_open_time: Czas otwarcia ocenianej świecy M1.
+        now_utc: Bieżący czas UTC.
+        source: Tabela, do której zapisano świecę.
+
+    Returns:
+        Liczbę nowo zapisanych sygnałów LONG/SHORT.
+
+    Raises:
+        ValueError: Gdy historia świec zawiera nieprawidłowe dane.
+        mysql.connector.Error: Gdy odczyt lub zapis bazy się nie powiedzie.
+    """
+    candle_open_time = candle_open_time.astimezone(timezone.utc)
+    if (
+        symbol in HUMAN_REFERENCE_EXCLUDED_SYMBOLS
+        or not is_monitored_product(symbol)
+        or candle_open_time + timedelta(minutes=1) > now_utc
+        or not request.app.state.repository._is_market_open(
+            symbol, candle_open_time
+        )
+    ):
+        return 0
+
+    repository = request.app.state.repository
+    source_timestamp = int(candle_open_time.timestamp())
+    pending_strategies = []
+    for strategy_name, strategy in (
+        (HUMAN_RANDOM_STRATEGY_NAME, human_random_strategy),
+        (HUMAN_SIMPLE_STRATEGY_NAME, human_simple_strategy),
+    ):
+        if not repository.has_algorithm_evaluation(
+            symbol, strategy_name, source_timestamp
+        ):
+            pending_strategies.append((strategy_name, strategy))
+    if not pending_strategies:
+        return 0
+
+    candle_history = repository.fetch_recent_human_candle_history(
+        symbol,
+        6,
+        candle_open_time,
+        source=source,
+    )
+    if (
+        not candle_history
+        or candle_history[-1]["timestamp_utc"] != candle_open_time
+    ):
+        logger.error(
+            "Historia %s nie zawiera świecy %s; pominięto algorytmy wzorcowe.",
+            symbol,
+            candle_open_time.isoformat(),
+        )
+        return 0
+
+    candles = [
+        human_package.Candle.from_mapping(candle)
+        for candle in candle_history
+    ]
+    signal_count = 0
+    for strategy_name, strategy in pending_strategies:
+        if strategy_name == HUMAN_RANDOM_STRATEGY_NAME:
+            directions = strategy.evaluate(candles[-1])
+        else:
+            directions = strategy.evaluate(candles)
+
+        close_time = candle_open_time + timedelta(minutes=1)
+        signals = [
+            {
+                "signal": direction,
+                "price": candles[-1].close,
+                "timestamp": close_time.isoformat().replace("+00:00", "Z"),
+                "candle_open_epoch": source_timestamp,
+                "signal_parameters": {
+                    "instrument": symbol,
+                    "strategy": strategy_name,
+                    "reference_algorithm": True,
+                },
+            }
+            for direction in directions
+        ]
+        if repository.save_algorithm_signals(
+            symbol,
+            strategy_name,
+            signals,
+            len(candles),
+            source_timestamp=source_timestamp,
+            record_evaluation=True,
+            save_signal=True,
+            save_signal_potential=False,
+            enqueue_notification=False,
+        ):
+            signal_count += len(signals)
+    return signal_count
+
+
 def _process_closed_strategy_candle(
     request: Request,
     candle: CandleRecord,
@@ -5655,7 +5957,7 @@ def save_ibkr_candle(candle: IBKRCandleRecord, request: Request) -> Response:
 def save_ibkr_candle_batch(
     batch: IBKRCandleBatch, request: Request
 ) -> Response:
-    """Zapisuje paczkę świec IBKR bez uruchamiania algorytmów.
+    """Zapisuje paczkę świec IBKR i ocenia algorytmy wzorcowe.
 
     Args:
         batch: Zweryfikowana paczka świec jednego lub wielu instrumentów.
@@ -5686,6 +5988,21 @@ def save_ibkr_candle_batch(
     saved_candle_count = request.app.state.repository.save_ibkr_candles(
         batch.candles
     )
+    now_utc = datetime.now(timezone.utc)
+    for candle in sorted(
+        batch.candles,
+        key=lambda item: (
+            item.symbol,
+            item.datetime.astimezone(timezone.utc),
+        ),
+    ):
+        _process_human_reference_candle(
+            request,
+            candle.symbol,
+            candle.datetime,
+            now_utc,
+            source="ibkr",
+        )
     return Response(
         content=f"{saved_candle_count}\n",
         media_type="text/plain; charset=utf-8",
@@ -5787,6 +6104,13 @@ def _process_live_ibkr_candle(
             new_gap_count = 0
             saved_candle_count = int(saved_candle)
             signal_save_count = int(signal_save_count)
+            _process_human_reference_candle(
+                request,
+                candle.symbol,
+                candle.datetime,
+                datetime.now(timezone.utc),
+                source="ibkr",
+            )
             if (
                 candle.symbol == USDJPY_DATABASE_SYMBOL
                 and saved_candle_count
@@ -5992,15 +6316,14 @@ def _process_live_ibkr_candle(
 
 @app.post("/api/candles", response_class=Response)
 def save_candle(candle: CandleRecord, request: Request) -> Response:
-    """Zapisuje świecę Twelve Data wyłącznie w tabeli legacy.
+    """Zapisuje świecę Twelve Data i ocenia ją algorytmami wzorcowymi.
 
     Args:
         candle: Zweryfikowana świeca odebrana ze starszego źródła danych.
         request: Żądanie udostępniające repozytorium MySQL.
 
     Returns:
-        Liczbę wykrytych luk oraz zero sygnałów, ponieważ źródłem strategii
-        jest wyłącznie strumień świec IBKR.
+        Liczbę wykrytych luk oraz zero powiadomień dźwiękowych.
 
     Raises:
         HTTPException: Gdy symbol nie jest obsługiwany lub zapis się nie uda.
@@ -6029,6 +6352,13 @@ def save_candle(candle: CandleRecord, request: Request) -> Response:
             status_code=409,
             detail="Świeca legacy jest nieprawidłowa.",
         ) from error
+    _process_human_reference_candle(
+        request,
+        candle.symbol,
+        candle.datetime,
+        datetime.now(timezone.utc),
+        source="legacy",
+    )
     return Response(
         content=f"{new_gap_count}\n0",
         media_type="text/plain; charset=utf-8",
@@ -6221,6 +6551,21 @@ def _process_candle_batch_strategies(
                             candle_open_time.isoformat(),
                             strategy_name,
                         )
+
+            for candle in sorted(
+                batch.candles,
+                key=lambda item: (
+                    item.symbol,
+                    item.datetime.astimezone(timezone.utc),
+                ),
+            ):
+                _process_human_reference_candle(
+                    request,
+                    candle.symbol,
+                    candle.datetime,
+                    datetime.now(timezone.utc),
+                    source="legacy",
+                )
     except mysql.connector.Error:
         logger.exception(
             "Błąd bazy danych podczas oceny strategii dla paczki świec."
@@ -6496,7 +6841,7 @@ class CandleStrategyBatchWorker:
 
 @app.post("/api/candles/batch", response_class=Response)
 def save_candle_batch(batch: CandleBatch, request: Request) -> Response:
-    """Zapisuje paczkę świec legacy bez odtwarzania strategii.
+    """Zapisuje paczkę świec legacy i ocenia je algorytmami wzorcowymi.
 
     Args:
         batch: Zweryfikowana paczka świec z klienta.
@@ -6537,6 +6882,21 @@ def save_candle_batch(batch: CandleBatch, request: Request) -> Response:
             status_code=409,
             detail="Świeca jest nieprawidłowa lub nie zachowuje kolejności czasu.",
         ) from error
+    now_utc = datetime.now(timezone.utc)
+    for candle in sorted(
+        batch.candles,
+        key=lambda item: (
+            item.symbol,
+            item.datetime.astimezone(timezone.utc),
+        ),
+    ):
+        _process_human_reference_candle(
+            request,
+            candle.symbol,
+            candle.datetime,
+            now_utc,
+            source="legacy",
+        )
     return Response(
         content=f"{saved_candle_count}\n{latest_saved_time}",
         media_type="text/plain; charset=utf-8",

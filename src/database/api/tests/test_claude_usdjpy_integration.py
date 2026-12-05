@@ -65,6 +65,16 @@ def _create_single_candle_state(opened: datetime) -> SimpleNamespace:
             "volume": 10.0,
         }
     ]
+    repository.fetch_recent_human_candle_history.return_value = [
+        {
+            "timestamp_utc": opened,
+            "open": 150.0,
+            "high": 150.1,
+            "low": 149.9,
+            "close": 150.05,
+        }
+    ]
+    repository.save_algorithm_signals.return_value = False
     strategy = Mock()
     strategy.evaluate.return_value = {
         "signal": "NONE",

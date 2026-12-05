@@ -78,6 +78,16 @@ def new_state(opened: datetime, saved: bool = True) -> SimpleNamespace:
             "volume": None,
         }
     ]
+    repository.fetch_recent_human_candle_history.return_value = [
+        {
+            "timestamp_utc": opened,
+            "open": 17.0,
+            "high": 17.1,
+            "low": 16.9,
+            "close": 17.05,
+        }
+    ]
+    repository.save_algorithm_signals.return_value = False
     strategy = Mock()
     strategy.evaluate.return_value = {
         "signal": "NONE",
@@ -136,7 +146,11 @@ class USDMXNIntegrationTests(unittest.TestCase):
             enqueue_notification=True,
         )
         self.assertEqual(
-            state.repository.has_algorithm_evaluation.call_args_list,
+            [
+                call
+                for call in state.repository.has_algorithm_evaluation.call_args_list
+                if not call.args[1].startswith("human/")
+            ],
             [
                 unittest.mock.call(
                     "USD/MXN",
@@ -183,8 +197,8 @@ class USDMXNIntegrationTests(unittest.TestCase):
         state.usdmxn_storage.save.assert_called_once()
         state.grok45_usdmxn_storage.save.assert_called_once()
 
-    def test_legacy_batch_saves_candles_without_evaluating_strategies(self) -> None:
-        """Paczka legacy zapisuje świece, ale nie uruchamia strategii."""
+    def test_legacy_batch_runs_only_reference_strategies(self) -> None:
+        """Paczka legacy ocenia algorytmy wzorcowe, bez innych strategii."""
         opened = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=2)
         usd_mxn = live_candle(opened)
         usd_jpy = CandleRecord(
@@ -241,6 +255,10 @@ class USDMXNIntegrationTests(unittest.TestCase):
         state.usdmxn_strategy.evaluate.assert_not_called()
         state.grok45_usdmxn_strategy.evaluate.assert_not_called()
         state.usdjpy_strategy.evaluate.assert_not_called()
+        self.assertEqual(
+            state.repository.save_algorithm_signals.call_count,
+            4,
+        )
 
     def test_recent_history_reconstructs_warsaw_winter_and_summer_offsets(self) -> None:
         """Odczyt uwzględnia zapisane CET/CEST bez traktowania czasu jako UTC."""
