@@ -56,13 +56,6 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
-     * Ustawia kursor w formie łapki nad nagłówkiem lub podsumowaniem tabeli.
-     * @param window Okno, nad którym znajduje się kursor.
-     * @return true, jeśli kursor znajduje się nad obsługiwanym obszarem tabeli.
-     */
-    bool handleSetCursor(HWND window) const;
-
-    /**
      * Dopasowuje układ i czcionki kontrolek do rozmiaru okna.
      * @return Brak (funkcja zmienia położenie kontrolek).
      */
@@ -128,12 +121,6 @@ private:
      */
     void updateControls();
 
-    /**
-     * Aktualizuje obszary tooltipów nagłówków zgodnie z bieżącą tabelą.
-     * @return Brak (funkcja ustawia obszary narzędzi okna podpowiedzi).
-     */
-    void updateHeaderTooltips();
-
     HWND parent_ = nullptr;
     HWND fromDateLabel_ = nullptr;
     HWND fromDatePicker_ = nullptr;
@@ -144,7 +131,6 @@ private:
     HWND nextPageButton_ = nullptr;
     HWND selectedCandleMinuteInput_ = nullptr;
     HWND selectedCandleMinuteConfirmButton_ = nullptr;
-    HWND tooltipWindow_ = nullptr;
     std::vector<HWND> filterButtons_;
     std::vector<HWND> filterLists_;
     std::vector<bool> openFilterLists_;
@@ -165,8 +151,6 @@ private:
     std::map<std::string, std::vector<std::string>> appliedFilters_;
     TransactionReportPage report_;
     std::optional<int> selectedCandleMinute_;
-    std::vector<UINT_PTR> activeTooltipIds_;
-    std::vector<std::wstring> tooltipTexts_;
     std::string status_;
     HFONT controlFont_ = nullptr;
     int controlFontHeight_ = 0;

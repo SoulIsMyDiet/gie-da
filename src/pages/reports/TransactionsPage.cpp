@@ -253,9 +253,6 @@ int calculateTableTop(
  * Zwalnia czcionki przypisane kontrolkom widoku transakcji.
  */
 TransactionsPage::~TransactionsPage() {
-    if (tooltipWindow_ != nullptr) {
-        DestroyWindow(tooltipWindow_);
-    }
     if (controlFont_ != nullptr) {
         DeleteObject(controlFont_);
     }
@@ -345,25 +342,15 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(
             selectedCandleMinuteConfirmButtonId)),
         instance, nullptr);
-    tooltipWindow_ = CreateWindowExW(
-        WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
-        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
-        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-        parent_, nullptr, instance, nullptr);
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
         generateButton_ == nullptr ||
         selectedCandleMinuteInput_ == nullptr ||
-        selectedCandleMinuteConfirmButton_ == nullptr ||
-        tooltipWindow_ == nullptr) {
+        selectedCandleMinuteConfirmButton_ == nullptr) {
         return false;
     }
     SendMessageW(selectedCandleMinuteInput_, EM_SETLIMITTEXT, 2, 0);
-    SendMessageW(
-        tooltipWindow_, TTM_SETMAXTIPWIDTH, 0,
-        WindowScale::size(parent_, 400));
-    SendMessageW(tooltipWindow_, TTM_SETDELAYTIME, TTDT_INITIAL, 500);
 
     for (std::size_t index = 0; index < filterButtonCount; ++index) {
         const bool isLegacy = index == legacyButtonIndex;
@@ -676,62 +663,6 @@ bool TransactionsPage::handleCommand(
 }
 
 /**
- * Ustawia kursor nad nagłówkiem lub podsumowaniem, które mają tooltipy.
- * @param window Okno, nad którym znajduje się kursor.
- * @return true, jeśli kursor znajduje się nad obsługiwanym obszarem tabeli.
- */
-bool TransactionsPage::handleSetCursor(HWND window) const {
-    if (
-        !visible_ || !generated_ || !status_.empty() ||
-        window != parent_ || appliedColumns_.empty()) {
-        return false;
-    }
-
-    POINT cursorPosition{};
-    if (!GetCursorPos(&cursorPosition) ||
-        !ScreenToClient(parent_, &cursorPosition)) {
-        return false;
-    }
-
-    RECT clientArea{};
-    GetClientRect(parent_, &clientArea);
-    const LONG tableTop =
-        clientArea.top + calculateTableTop(parent_, openFilterLists_);
-    const LONG tableBottom = std::max(
-        tableTop,
-        clientArea.bottom - WindowScale::size(parent_, formMargin));
-    const LONG rowHeight = std::max<LONG>(
-        1, (tableBottom - tableTop) / 12);
-    int totalWeight = 0;
-    for (const std::string& key : appliedColumns_) {
-        totalWeight += reportColumnWidthWeight(key);
-    }
-    LONG left = clientArea.left;
-    LONG assignedWidth = 0;
-    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
-        const LONG width = index + 1 == appliedColumns_.size()
-            ? clientArea.right - clientArea.left - assignedWidth
-            : (clientArea.right - clientArea.left) *
-                reportColumnWidthWeight(appliedColumns_[index]) /
-                totalWeight;
-        const bool inTargetRow =
-            (cursorPosition.y >= tableTop &&
-             cursorPosition.y < tableTop + rowHeight) ||
-            (cursorPosition.y >= tableTop + rowHeight * 11 &&
-             cursorPosition.y < tableTop + rowHeight * 12);
-        if (
-            inTargetRow && cursorPosition.x >= left &&
-            cursorPosition.x < left + width) {
-            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
-            return true;
-        }
-        left += width;
-        assignedWidth += width;
-    }
-    return false;
-}
-
-/**
  * Rozmieszcza daty, siatkę filtrów, otwarte listy opcji i przyciski nawigacji.
  */
 void TransactionsPage::positionControls() {
@@ -904,154 +835,10 @@ void TransactionsPage::positionControls() {
         nextPageButton_, pageLabelX + pageLabelWidthScaled + paginationGap,
         paginationY,
         pageButtonWidthScaled, pageButtonHeightScaled, TRUE);
-    updateHeaderTooltips();
 }
 
 /**
- * Ustawia obszar pełnego nagłówka jako narzędzie podpowiedzi.
- * @return Brak (funkcja synchronizuje tooltipy z wybranymi kolumnami).
- */
-void TransactionsPage::updateHeaderTooltips() {
-    if (tooltipWindow_ == nullptr || parent_ == nullptr) {
-        return;
-    }
-
-    for (const UINT_PTR tooltipId : activeTooltipIds_) {
-        TOOLINFOW toolInfo{};
-        toolInfo.cbSize = sizeof(toolInfo);
-        toolInfo.hwnd = parent_;
-        toolInfo.uId = tooltipId;
-        SendMessageW(
-            tooltipWindow_, TTM_DELTOOLW, 0,
-            reinterpret_cast<LPARAM>(&toolInfo));
-    }
-    activeTooltipIds_.clear();
-    tooltipTexts_.clear();
-    if (
-        !visible_ || !generated_ || !status_.empty() ||
-        appliedColumns_.empty()) {
-        return;
-    }
-
-    RECT clientArea{};
-    GetClientRect(parent_, &clientArea);
-    const LONG tableTop =
-        clientArea.top + calculateTableTop(parent_, openFilterLists_);
-    const LONG tableBottom = std::max(
-        tableTop,
-        clientArea.bottom - WindowScale::size(parent_, formMargin));
-    const LONG rowHeight = std::max<LONG>(
-        1, (tableBottom - tableTop) / 12);
-    const LONG totalWidth = clientArea.right - clientArea.left;
-    int totalWeight = 0;
-    for (const std::string& key : appliedColumns_) {
-        totalWeight += reportColumnWidthWeight(key);
-    }
-
-    tooltipTexts_.reserve(appliedColumns_.size() * 2);
-    activeTooltipIds_.reserve(appliedColumns_.size() * 2);
-    LONG columnLeft = clientArea.left;
-    LONG assignedWidth = 0;
-    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
-        const std::string& key = appliedColumns_[index];
-        const LONG columnWidth = index + 1 == appliedColumns_.size()
-            ? totalWidth - assignedWidth
-            : totalWidth * reportColumnWidthWeight(key) / totalWeight;
-        std::wstring title;
-        if (key == signalDatetimeColumnKey) {
-            title = signalDatetimeColumnLabel;
-        } else if (key == selectedCandleBalanceColumnKey &&
-                   selectedCandleMinute_) {
-            title = L"Saldo – minuta " +
-                std::to_wstring(*selectedCandleMinute_);
-        } else {
-            const auto definition = std::find_if(
-                reportColumns.begin(), reportColumns.end(),
-                [&key](const ReportColumnDefinition& column) {
-                    return key == column.key;
-                });
-            if (definition != reportColumns.end()) {
-                title = definition->label;
-            }
-        }
-        tooltipTexts_.push_back(std::move(title));
-
-        TOOLINFOW toolInfo{};
-        toolInfo.cbSize = sizeof(toolInfo);
-        toolInfo.uFlags = TTF_SUBCLASS;
-        toolInfo.hwnd = parent_;
-        toolInfo.uId = static_cast<UINT_PTR>(index + 1);
-        toolInfo.rect = {
-            columnLeft,
-            tableTop,
-            columnLeft + columnWidth,
-            tableTop + rowHeight
-        };
-        toolInfo.lpszText = const_cast<LPWSTR>(
-            tooltipTexts_.back().c_str());
-        if (SendMessageW(
-                tooltipWindow_, TTM_ADDTOOLW, 0,
-                reinterpret_cast<LPARAM>(&toolInfo))) {
-            activeTooltipIds_.push_back(toolInfo.uId);
-        } else {
-            ErrorLogger::warning(
-                "Nie udało się dodać tooltipu nagłówka tabeli.");
-        }
-        columnLeft += columnWidth;
-        assignedWidth += columnWidth;
-    }
-
-    const LONG summaryTop = tableTop + rowHeight * 11;
-    columnLeft = clientArea.left;
-    assignedWidth = 0;
-    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
-        const LONG columnWidth = index + 1 == appliedColumns_.size()
-            ? totalWidth - assignedWidth
-            : totalWidth * reportColumnWidthWeight(appliedColumns_[index]) /
-                totalWeight;
-        const std::string value =
-            index < report_.summary.size() ? report_.summary[index] : "";
-        std::wstring summaryText;
-        if (!value.empty() && convertUtf8ToWide(value, summaryText)) {
-            const auto key = appliedColumns_[index];
-            if (key == "signal_status" || key == "transaction_status") {
-                const std::size_t percentPosition = summaryText.find(L'%');
-                if (percentPosition != std::wstring::npos) {
-                    summaryText = summaryText.substr(0, percentPosition);
-                    if (!summaryText.empty() && summaryText.front() == L'+') {
-                        summaryText.erase(summaryText.begin());
-                    }
-                    summaryText += L'%';
-                }
-            }
-            tooltipTexts_.push_back(std::move(summaryText));
-            TOOLINFOW toolInfo{};
-            toolInfo.cbSize = sizeof(toolInfo);
-            toolInfo.uFlags = TTF_SUBCLASS;
-            toolInfo.hwnd = parent_;
-            toolInfo.uId = static_cast<UINT_PTR>(
-                appliedColumns_.size() + index + 1);
-            toolInfo.rect = {
-                columnLeft, summaryTop,
-                columnLeft + columnWidth, summaryTop + rowHeight};
-            toolInfo.lpszText = const_cast<LPWSTR>(
-                tooltipTexts_.back().c_str());
-            if (SendMessageW(
-                    tooltipWindow_, TTM_ADDTOOLW, 0,
-                    reinterpret_cast<LPARAM>(&toolInfo))) {
-                activeTooltipIds_.push_back(toolInfo.uId);
-            } else {
-                ErrorLogger::warning(
-                    "Nie udało się dodać tooltipu podsumowania tabeli.");
-            }
-        }
-        columnLeft += columnWidth;
-        assignedWidth += columnWidth;
-    }
-}
-
-/**
- * Rysuje wybrane kolumny, maksymalnie dziesięć rekordów i wiersz podsumowania.
+ * Rysuje kolumny, maksymalnie dziesięć rekordów i tekstowe podsumowanie.
  * @param deviceContext Kontekst używany do rysowania.
  * @param clientArea Obszar dostępny dla widoku.
  */
@@ -1269,7 +1056,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         FillRect(deviceContext, &summaryBackground, summaryBrush);
         DeleteObject(summaryBrush);
     }
-    columnLeft = tableArea.left;
+    std::vector<std::pair<std::wstring, std::wstring>> summaryParts;
     for (std::size_t columnIndex = 0;
          columnIndex < appliedColumns_.size(); ++columnIndex) {
         const std::string value =
@@ -1280,9 +1067,42 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         if (!convertUtf8ToWide(value, wideValue)) {
             wideValue = L"Nieprawidłowy tekst";
         }
-        if (
-            appliedColumns_[columnIndex] == "signal_status" ||
-            appliedColumns_[columnIndex] == "transaction_status") {
+        if (wideValue.empty()) {
+            continue;
+        }
+
+        const std::string& columnKey = appliedColumns_[columnIndex];
+        std::wstring label;
+        if (columnKey == "signal_status") {
+            label = L"Procent dodatnich sygnałów";
+        } else if (columnKey == "transaction_status") {
+            label = L"Procent dodatnich transakcji";
+        } else if (columnKey == "deal_20") {
+            label = L"Wartość sygnału z 20 minut (100 zł)";
+        } else if (columnKey == "deal_60") {
+            label = L"Wartość sygnału z 60 minut (100 zł)";
+        } else if (columnKey == signalDatetimeColumnKey) {
+            label = signalDatetimeColumnLabel;
+        } else if (
+            columnKey == selectedCandleBalanceColumnKey &&
+            selectedCandleMinute_) {
+            label = L"Saldo – minuta " +
+                std::to_wstring(*selectedCandleMinute_);
+        } else {
+            const auto definition = std::find_if(
+                reportColumns.begin(), reportColumns.end(),
+                [&columnKey](const ReportColumnDefinition& column) {
+                    return columnKey == column.key;
+                });
+            if (definition != reportColumns.end()) {
+                label = definition->label;
+            } else {
+                label = L"Podsumowanie";
+            }
+        }
+
+        if (columnKey == "signal_status" ||
+            columnKey == "transaction_status") {
             const std::size_t percentPosition = wideValue.find(L'%');
             if (percentPosition != std::wstring::npos) {
                 wideValue = wideValue.substr(0, percentPosition);
@@ -1291,13 +1111,78 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 }
                 wideValue += L'%';
             }
+        } else {
+            const std::size_t separatorPosition = wideValue.find(L':');
+            if (separatorPosition != std::wstring::npos) {
+                const std::wstring operation =
+                    wideValue.substr(0, separatorPosition);
+                if (operation == L"Średnia" || operation == L"Suma") {
+                    label += operation == L"Średnia"
+                        ? L" (średnia)"
+                        : L" (suma)";
+                    wideValue.erase(0, separatorPosition + 1);
+                    const std::size_t firstValueCharacter =
+                        wideValue.find_first_not_of(L' ');
+                    wideValue = firstValueCharacter == std::wstring::npos
+                        ? L""
+                        : wideValue.substr(firstValueCharacter);
+                }
+            }
         }
-        RECT cell{
-            columnLeft + padding, summaryTop,
-            columnLeft + columnWidths[columnIndex] - padding,
-            summaryTop + rowHeight};
-        drawCell(deviceContext, wideValue, cell);
-        columnLeft += columnWidths[columnIndex];
+        summaryParts.emplace_back(std::move(label), std::move(wideValue));
+    }
+
+    if (!summaryParts.empty()) {
+        HFONT summaryValueFont = CreateFontW(
+            -WindowScale::size(parent_, 10), 0, 0, 0, FW_BOLD,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        if (summaryValueFont == nullptr) {
+            ErrorLogger::warning(
+                "Nie udało się utworzyć pogrubionej czcionki podsumowania.");
+        }
+        LONG textX = tableArea.left + padding;
+        const LONG textY = summaryTop +
+            std::max<LONG>(0, (rowHeight - WindowScale::size(parent_, 12)) / 2);
+        SetTextColor(deviceContext, RGB(0, 0, 0));
+        for (std::size_t index = 0; index < summaryParts.size(); ++index) {
+            const std::wstring label = summaryParts[index].first + L": ";
+            SIZE textSize{};
+            GetTextExtentPoint32W(
+                deviceContext, label.c_str(),
+                static_cast<int>(label.size()), &textSize);
+            TextOutW(
+                deviceContext, textX, textY, label.c_str(),
+                static_cast<int>(label.size()));
+            textX += textSize.cx;
+
+            if (summaryValueFont != nullptr) {
+                SelectObject(deviceContext, summaryValueFont);
+            }
+            SetTextColor(deviceContext, RGB(139, 69, 19));
+            const std::wstring& value = summaryParts[index].second;
+            GetTextExtentPoint32W(
+                deviceContext, value.c_str(),
+                static_cast<int>(value.size()), &textSize);
+            TextOutW(
+                deviceContext, textX, textY, value.c_str(),
+                static_cast<int>(value.size()));
+            textX += textSize.cx;
+            SelectObject(deviceContext, tableFont);
+            SetTextColor(deviceContext, RGB(0, 0, 0));
+
+            if (index + 1 < summaryParts.size()) {
+                constexpr wchar_t separator[] = L"; ";
+                GetTextExtentPoint32W(
+                    deviceContext, separator, 2, &textSize);
+                TextOutW(deviceContext, textX, textY, separator, 2);
+                textX += textSize.cx;
+            }
+        }
+        if (summaryValueFont != nullptr) {
+            DeleteObject(summaryValueFont);
+        }
     }
 
     SelectObject(deviceContext, previousFont);
@@ -1321,14 +1206,12 @@ void TransactionsPage::loadCurrentPage() {
         hasNextPage_ = false;
         ErrorLogger::error(error);
         status_ = std::move(error);
-        updateHeaderTooltips();
         return;
     }
 
     report_ = std::move(receivedReport);
     hasNextPage_ = report_.hasNextPage;
     status_.clear();
-    updateHeaderTooltips();
 }
 
 /**
@@ -1367,7 +1250,6 @@ void TransactionsPage::generateReport() {
     }
 
     updateControls();
-    updateHeaderTooltips();
     InvalidateRect(parent_, nullptr, TRUE);
 }
 

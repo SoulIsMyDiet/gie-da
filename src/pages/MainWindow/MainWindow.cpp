@@ -289,10 +289,6 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     reinterpret_cast<HWND>(wParam))) {
                 return TRUE;
             }
-            if (transactionsPage_.handleSetCursor(
-                    reinterpret_cast<HWND>(wParam))) {
-                return TRUE;
-            }
             break;
         case WM_CTLCOLORSTATIC: {
             HBRUSH backgroundBrush = todoView_.handleControlColor(
