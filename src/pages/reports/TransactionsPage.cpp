@@ -36,7 +36,7 @@ constexpr int formMargin = 12;
 constexpr int formGap = 6;
 constexpr int labelHeight = 16;
 constexpr int pickerHeight = 24;
-constexpr int filterButtonHeight = 14;
+constexpr int filterButtonHeight = 32;
 constexpr int filterButtonGap = 2;
 constexpr int filterListHeight = 78;
 constexpr int tableGap = 8;
@@ -58,7 +58,8 @@ struct ReportColumnDefinition {
 const std::array<ReportColumnDefinition, 24> reportColumns{{
     {"product", L"Instrument", 1, true},
     {"algorithm_name", L"Algorytm", 1, false},
-    {"signal_status", L"Status sygnału", 1, true},
+    {"signal_status",
+     L"Status sygnału\n*procentowo udane sygnały", 1, true},
     {"saldo_20_aggr_candles", L"Najw. wart. 20 min", 1, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
     {"deal_20", L"Wartość 20 min - 100 zł", 1, true},
@@ -75,7 +76,8 @@ const std::array<ReportColumnDefinition, 24> reportColumns{{
     {"transaction_100zl_deal", L"Wartość transakcji - 100 zł", 1, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
     {"time_from_open_to_close", L"Czas od otwarcia do zam", 1, false},
-    {"transaction_status", L"Status transakcji", 1, false},
+    {"transaction_status",
+     L"Status transakcji\n*procentowo udane transakcje", 1, false},
     {"signal_id", L"ID sygnału", 1, false, false},
     {"transaction_id", L"ID transakcji", 1, false, false},
     {"average_spread", L"Spread stały", 1, false, false},

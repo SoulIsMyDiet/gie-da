@@ -57,6 +57,37 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     connection.close.assert_called_once()
 
 
+def test_repository_summarizes_profitable_signals_and_transactions() -> None:
+    """Liczy sygnały unikalnie, a transakcje osobno; zero zalicza na plus."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("long", "closed")]
+    cursor.fetchone.return_value = (2, 1, 1, 3)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, summary, has_next_page = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["signal_status", "transaction_status"],
+                {},
+            )
+        )
+
+    summary_query = cursor.execute.call_args_list[1].args[0]
+    assert "COUNT(DISTINCT CASE" in summary_query
+    assert "p.`100zl_deal_20` >= 0 THEN s.id END" in summary_query
+    assert "t.transaction_100zl_deal >= 0 THEN 1 ELSE 0 END" in summary_query
+    assert rows == [["long", "closed"]]
+    assert summary == ["+66.67% / -33.33%", "+25.00% / -75.00%"]
+    assert not has_next_page
+    connection.close.assert_called_once()
+
+
 def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
     """Używa zakresu dat i filtrów parametryzowanych, a podsumowanie liczy dla całości."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)

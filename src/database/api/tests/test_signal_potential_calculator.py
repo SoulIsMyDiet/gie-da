@@ -222,6 +222,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                     "long",
                     Decimal("0.00030"),
                     {"timestamp": "2025-01-01T00:00:00Z"},
+                    datetime(2025, 1, 1, 1),
                 ),
                 (
                     5231,
@@ -230,6 +231,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                     "long",
                     Decimal("0.00030"),
                     {"timestamp": "2025-01-01T00:00:00Z"},
+                    datetime(2025, 1, 1, 1),
                 ),
             ],
             candle_rows,
@@ -283,6 +285,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                 "long",
                 Decimal("0.00030"),
                 {"timestamp": "2025-01-01T00:00:00Z"},
+                datetime(2025, 1, 1, 1),
             )
         ]
         cursor.fetchone.return_value = None
@@ -294,6 +297,30 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
             "UPDATE signal_potention",
             cursor.execute.call_args_list[-1].args[0],
         )
+
+    def test_update_pending_uses_stored_datetime_when_parameters_have_no_timestamp(
+        self,
+    ) -> None:
+        """Czas z bazy zastępuje brakujący czas w parametrach sygnału."""
+        cursor = Mock()
+        cursor.fetchall.return_value = [
+            (
+                5231,
+                "EUR/USD",
+                Decimal("1.1000"),
+                "long",
+                Decimal("0.00030"),
+                {"reason": "legacy_signal_without_timestamp"},
+                datetime(2025, 1, 1, 1),
+            )
+        ]
+        cursor.fetchone.return_value = None
+
+        self.calculator.update_pending(cursor)
+
+        maturity_query, maturity_values = cursor.execute.call_args_list[1].args
+        self.assertIn("FROM candles_IBKR", maturity_query)
+        self.assertEqual(maturity_values[-1], datetime(2025, 1, 1, 0, 59))
 
     def test_rejects_invalid_direction_and_entry_price(self) -> None:
         """Nieprawidłowy kierunek lub cena wejścia powodują jawny błąd."""

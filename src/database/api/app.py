@@ -4274,16 +4274,41 @@ class MarketDataRepository:
                     for index, definition in enumerate(selected_definitions)
                     if definition["summary"] is not None
                 ]
+                summary_expressions = [
+                    f"{summary_type}({expression})"
+                    for _index, summary_type, expression in aggregate_columns
+                ]
                 summary = [""] * len(columns)
-                if aggregate_columns:
-                    aggregate_expressions = ", ".join(
-                        f"{summary_type}({expression})"
-                        for _index, summary_type, expression
-                        in aggregate_columns
+                profitability_columns = {
+                    column_name: index
+                    for index, column_name in enumerate(columns)
+                    if column_name in ("signal_status", "transaction_status")
+                }
+                profitability_expression_indexes = {}
+                if "signal_status" in profitability_columns:
+                    profitability_expression_indexes["signal_status"] = len(
+                        summary_expressions
                     )
+                    summary_expressions.extend([
+                        "COUNT(DISTINCT CASE "
+                        "WHEN p.`100zl_deal_20` >= 0 THEN s.id END)",
+                        "COUNT(DISTINCT CASE "
+                        "WHEN p.`100zl_deal_20` < 0 THEN s.id END)",
+                    ])
+                if "transaction_status" in profitability_columns:
+                    profitability_expression_indexes["transaction_status"] = len(
+                        summary_expressions
+                    )
+                    summary_expressions.extend([
+                        "SUM(CASE "
+                        "WHEN t.transaction_100zl_deal >= 0 THEN 1 ELSE 0 END)",
+                        "SUM(CASE "
+                        "WHEN t.transaction_100zl_deal < 0 THEN 1 ELSE 0 END)",
+                    ])
+                if summary_expressions:
                     cursor.execute(
                         f"""
-                        SELECT {aggregate_expressions}
+                        SELECT {", ".join(summary_expressions)}
                         {from_clause}
                         {where_clause}
                         """,
@@ -4307,6 +4332,34 @@ class MarketDataRepository:
                                     f"{summary_label}: "
                                     f"{_format_transaction_report_value(value)}"
                                 )
+                    if aggregate_values is not None:
+                        for column_name, expression_index in (
+                            profitability_expression_indexes.items()
+                        ):
+                            positive_count = int(
+                                aggregate_values[expression_index] or 0
+                            )
+                            negative_count = int(
+                                aggregate_values[expression_index + 1] or 0
+                            )
+                            calculated_count = positive_count + negative_count
+                            if calculated_count == 0:
+                                summary[profitability_columns[column_name]] = (
+                                    "Brak danych"
+                                )
+                                continue
+                            positive_percent = (
+                                Decimal(positive_count) * 100 /
+                                Decimal(calculated_count)
+                            )
+                            negative_percent = (
+                                Decimal(negative_count) * 100 /
+                                Decimal(calculated_count)
+                            )
+                            summary[profitability_columns[column_name]] = (
+                                f"+{positive_percent:.2f}% / "
+                                f"-{negative_percent:.2f}%"
+                            )
                 return rows, summary, has_next_page
             finally:
                 cursor.close()

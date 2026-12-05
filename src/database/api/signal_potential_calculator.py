@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 from typing import Any, Sequence
@@ -13,6 +14,7 @@ SINGLE_CANDLE_BALANCE_COLUMNS = tuple(
     f"saldo{candle_number}can" for candle_number in range(1, 61)
 )
 LEGACY_CANDLE_SOURCE_MAX_SIGNAL_ID = 5230
+logger = logging.getLogger(__name__)
 
 
 class SignalPotentialCalculator:
@@ -190,9 +192,10 @@ class SignalPotentialCalculator:
         Gotowość okna rozpoznaje po zapisaniu świecy o czasie równym lub
         późniejszym niż oczekiwany początek 60. świecy. Brakujące minuty
         pozostają puste i nie biorą udziału w obliczeniach. Sygnały do ID 5230
-        korzystają z tabeli ``candles``, a nowsze z ``candles_IBKR``. Błędy
-        odczytu, niepoprawne dane JSON lub błędy zapisu są przekazywane wyżej,
-        aby transakcja mogła zostać wycofana.
+        korzystają z tabeli ``candles``, a nowsze z ``candles_IBKR``.
+        Niepoprawny czas w parametrach sygnału zastępuje czasem zapisanym
+        w kolumnie ``signals.datetime``, aby pojedynczy stary rekord nie
+        blokował startu API.
         """
         product_filter = ""
         parameters: tuple[Any, ...] = ()
@@ -207,7 +210,7 @@ class SignalPotentialCalculator:
             f"""
             SELECT p.signal_id, s.product, s.price, s.`signal`,
                    p.average_spread,
-                   s.signal_parameters
+                   s.signal_parameters, s.datetime
             FROM signal_potention AS p
             JOIN signals AS s ON s.id = p.signal_id
             WHERE p.potential_calculated = FALSE
@@ -226,8 +229,29 @@ class SignalPotentialCalculator:
             direction,
             spread_price,
             signal_parameters,
+            stored_signal_datetime,
         ) in pending_signals:
-            signal_timestamp = self._signal_timestamp(signal_parameters)
+            try:
+                signal_timestamp = self._signal_timestamp(signal_parameters)
+            except (TypeError, ValueError) as error:
+                if not isinstance(stored_signal_datetime, datetime):
+                    raise ValueError(
+                        f"Sygnał {signal_id} ma nieprawidłowy czas "
+                        "w parametrach i w kolumnie datetime."
+                    ) from error
+                logger.warning(
+                    "Sygnał %s ma nieprawidłowy czas w signal_parameters; "
+                    "używam signals.datetime jako źródła zapasowego.",
+                    signal_id,
+                )
+                if stored_signal_datetime.tzinfo is None:
+                    stored_signal_datetime = stored_signal_datetime.replace(
+                        tzinfo=WARSAW_TIME_ZONE
+                    )
+                signal_timestamp = (
+                    stored_signal_datetime.astimezone(timezone.utc)
+                    .replace(tzinfo=None)
+                )
             local_timestamp = signal_timestamp.replace(
                 tzinfo=timezone.utc
             ).astimezone(WARSAW_TIME_ZONE)
