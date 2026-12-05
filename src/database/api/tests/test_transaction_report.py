@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from pydantic import ValidationError
 
 os.environ.setdefault("MYSQL_HOST", "localhost")
 os.environ.setdefault("MYSQL_USER", "test")
@@ -29,11 +30,11 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [
-        (datetime(2026, 11, 1, 8, 30), 5184, 992, "EUR/USD")
+        (datetime(2026, 11, 1, 8, 30), 5184, 992, "EUR/USD", 1)
     ]
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             repository.fetch_transaction_report_page(
                 date(2026, 11, 1),
                 date(2026, 11, 2),
@@ -53,6 +54,7 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     assert rows == [["2026-11-01 08:30:00.000000", "5184", "992", "EUR/USD"]]
     assert summary == ["", "", "", ""]
     assert not has_next_page
+    assert page_count == 1
     assert values == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
     connection.close.assert_called_once()
 
@@ -64,11 +66,11 @@ def test_repository_summarizes_profitable_signals_and_transactions() -> None:
     connection = Mock()
     cursor = Mock()
     connection.cursor.return_value = cursor
-    cursor.fetchall.return_value = [("long", "closed")]
+    cursor.fetchall.return_value = [("long", "closed", 1)]
     cursor.fetchone.return_value = (2, 1, 1, 3)
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             repository.fetch_transaction_report_page(
                 date(2026, 11, 1),
                 date(2026, 11, 2),
@@ -85,6 +87,7 @@ def test_repository_summarizes_profitable_signals_and_transactions() -> None:
     assert rows == [["long", "closed"]]
     assert summary == ["+66.67% / -33.33%", "+25.00% / -75.00%"]
     assert not has_next_page
+    assert page_count == 1
     connection.close.assert_called_once()
 
 
@@ -96,13 +99,13 @@ def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [
-        ("EUR/USD", Decimal("1.25"), Decimal("10.00"))
+        ("EUR/USD", Decimal("1.25"), Decimal("10.00"), 11)
         for _ in range(11)
     ]
     cursor.fetchone.return_value = (Decimal("1.10"), Decimal("100.00"))
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             repository.fetch_transaction_report_page(
                 date(2026, 11, 1),
                 date(2026, 11, 2),
@@ -119,6 +122,7 @@ def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
     assert rows[0] == ["EUR/USD", "1.25", "10.00"]
     assert summary == ["", "Średnia: 1.10", "Suma: 100.00"]
     assert has_next_page
+    assert page_count == 2
     data_query, data_values = cursor.execute.call_args_list[0].args
     assert "JOIN signal_potention AS p" in data_query
     assert "s.product IN (%s)" in data_query
@@ -143,12 +147,12 @@ def test_report_returns_both_spreads_and_averages_only_true_spread() -> None:
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [
-        (Decimal("0.00100"), Decimal("0.00200"))
+        (Decimal("0.00100"), Decimal("0.00200"), 1)
     ]
     cursor.fetchone.return_value = (Decimal("0.00300"),)
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             repository.fetch_transaction_report_page(
                 date(2026, 11, 1),
                 date(2026, 11, 2),
@@ -168,7 +172,76 @@ def test_report_returns_both_spreads_and_averages_only_true_spread() -> None:
     assert rows == [["0.00100", "0.00200"]]
     assert summary == ["", "Średnia: 0.00300"]
     assert not has_next_page
+    assert page_count == 1
     connection.close.assert_called_once()
+
+
+def test_report_averages_new_windows_and_sums_selected_candle_balance() -> None:
+    """Podsumowuje średnie salda średnią, a saldo wybranej świecy sumą."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [
+        (Decimal("0.00100"), Decimal("0.00200"), Decimal("-0.00030"), 1)
+    ]
+    cursor.fetchone.return_value = (
+        Decimal("0.00110"),
+        Decimal("0.00210"),
+        Decimal("-0.00030"),
+    )
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, summary, has_next_page, page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                [
+                    "average_saldo_20_minutes",
+                    "average_saldo_60_minutes",
+                    "selected_candle_balance",
+                ],
+                {},
+                15,
+            )
+        )
+
+    data_query = cursor.execute.call_args_list[0].args[0]
+    summary_query = cursor.execute.call_args_list[1].args[0]
+    assert "p.average_saldo_20_minutes" in data_query
+    assert "p.average_saldo_60_minutes" in data_query
+    assert "p.`saldo15can`" in data_query
+    assert "AVG(p.average_saldo_20_minutes)" in summary_query
+    assert "AVG(p.average_saldo_60_minutes)" in summary_query
+    assert "SUM(p.`saldo15can`)" in summary_query
+    assert rows == [["0.00100", "0.00200", "-0.00030"]]
+    assert summary == [
+        "Średnia: 0.00110",
+        "Średnia: 0.00210",
+        "Suma: -0.00030",
+    ]
+    assert not has_next_page
+    assert page_count == 1
+    connection.close.assert_called_once()
+
+
+def test_report_rejects_missing_or_out_of_range_candle_minute() -> None:
+    """Nie interpoluje numeru świecy, zanim nie zweryfikuje zakresu 1–60."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+
+    for selected_minute in (None, 0, 61):
+        with pytest.raises(ValueError):
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["selected_candle_balance"],
+                {},
+                selected_minute,
+            )
 
 
 def test_repository_uses_minute_and_ai_point_ranges_as_filters() -> None:
@@ -182,7 +255,7 @@ def test_repository_uses_minute_and_ai_point_ranges_as_filters() -> None:
     cursor.fetchone.return_value = (None, None)
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             repository.fetch_transaction_report_page(
                 date(2026, 11, 1),
                 date(2026, 11, 2),
@@ -215,6 +288,7 @@ def test_repository_uses_minute_and_ai_point_ranges_as_filters() -> None:
     assert rows == []
     assert summary == ["", ""]
     assert not has_next_page
+    assert page_count == 1
 
 
 @pytest.mark.parametrize(
@@ -295,6 +369,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
         [["EUR/USD", "123.4"]],
         ["", "Suma: 246.8"],
         True,
+        4,
     )
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(repository=repository))
@@ -310,7 +385,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
 
     assert response.media_type.startswith("text/tab-separated-values")
     assert response.body.decode() == (
-        "1\n1\nEUR%2FUSD\t123.4\n\tSuma%3A%20246.8"
+        "1\n4\n1\nEUR%2FUSD\t123.4\n\tSuma%3A%20246.8"
     )
     repository.fetch_transaction_report_page.assert_called_once_with(
         date(2026, 11, 1),
@@ -318,13 +393,14 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
         3,
         ["product", "transaction_100zl_deal"],
         {"product": ["EUR/USD"]},
+        None,
     )
 
 
 def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
     """Pozwala filtrować legacy bez dodawania go do widocznych kolumn."""
     repository = Mock()
-    repository.fetch_transaction_report_page.return_value = ([], [], False)
+    repository.fetch_transaction_report_page.return_value = ([], [], False, 1)
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(repository=repository))
     )
@@ -344,11 +420,75 @@ def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
         0,
         ["signal_datetime"],
         {"signal_era": ["legacy"]},
+        None,
     )
 
 
+def test_report_endpoint_passes_selected_candle_minute_to_repository() -> None:
+    """Przekazuje zwalidowany numer minuty dla dynamicznej kolumny salda."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = (
+        [["2026-11-01 08:30:00.000000", "0.00100"]],
+        ["", "Suma: 0.00100"],
+        False,
+        1,
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(
+        columns=["signal_datetime", "selected_candle_balance"],
+        candle_minute=15,
+    )
+
+    response = app.filtered_transaction_report(
+        request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+    )
+
+    assert response.status_code == 200
+    repository.fetch_transaction_report_page.assert_called_once_with(
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+        0,
+        ["signal_datetime", "selected_candle_balance"],
+        {},
+        15,
+    )
+
+
+def test_report_endpoint_requires_candle_minute_with_dynamic_column() -> None:
+    """Nie pozwala wygenerować kolumny salda bez wskazanej świecy."""
+    repository = Mock()
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(
+        columns=["signal_datetime", "selected_candle_balance"]
+    )
+
+    with pytest.raises(app.HTTPException) as exception:
+        app.filtered_transaction_report(
+            request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+        )
+
+    assert exception.value.status_code == 422
+    repository.fetch_transaction_report_page.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_minute", [True, "15", 1.5, 0, 61])
+def test_report_request_requires_an_integer_minute_from_one_to_sixty(
+    invalid_minute: object,
+) -> None:
+    """Odrzuca typy inne niż liczba całkowita oraz wartości poza zakresem."""
+    with pytest.raises(ValidationError):
+        app.TransactionReportRequest(
+            columns=["signal_datetime", "selected_candle_balance"],
+            candle_minute=invalid_minute,
+        )
+
+
 def test_report_endpoint_rejects_more_than_eight_column_units() -> None:
-    """Odrzuca wybór przekraczający limit, licząc argumenty AI jako dwie kolumny."""
+    """Odrzuca wybór przekraczający limit 8 jednostek szerokości."""
     repository = Mock()
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(repository=repository))

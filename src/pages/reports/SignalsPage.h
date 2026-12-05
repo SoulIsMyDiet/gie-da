@@ -125,6 +125,7 @@ private:
     bool detailsVisible_ = false;
     bool hasNextPage_ = false;
     std::size_t currentPage_ = 0;
+    std::size_t pageCount_ = 1;
     std::size_t chartWindowMinutes_ = 20;
     std::vector<SignalReportEntry> signals_;
     SignalPotentialDetails details_;

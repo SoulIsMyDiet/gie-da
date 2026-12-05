@@ -6,6 +6,7 @@ import os
 import sys
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("MYSQL_HOST", "localhost")
@@ -14,7 +15,11 @@ os.environ.setdefault("MYSQL_PASSWORD", "test")
 os.environ.setdefault("MYSQL_DATABASE", "test")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import GROK45_V2_STRATEGY_NAME, MarketDataRepository  # noqa: E402
+from app import (  # noqa: E402
+    GROK45_V2_STRATEGY_NAME,
+    MarketDataRepository,
+    signal_report,
+)
 
 
 def test_signal_report_returns_aggregated_decision_without_price() -> None:
@@ -34,15 +39,17 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
             250,
             '{"reason":"test"}',
             "3.25000",
+            1,
         )
     ]
     repository = MarketDataRepository.__new__(MarketDataRepository)
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, has_next_page = repository.fetch_signal_page(0)
+        rows, has_next_page, page_count = repository.fetch_signal_page(0)
 
     assert not has_next_page
+    assert page_count == 1
     assert rows == [
         (
             "42",
@@ -58,6 +65,7 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
         )
     ]
     query = cursor.execute.call_args.args[0]
+    assert "COUNT(*) OVER()" in query
     assert "LEFT JOIN signal_potention AS p ON p.signal_id = s.id" in query
     assert "p.`100zl_deal_20`" in query
     assert "CAST(s.price AS CHAR)" not in query
@@ -88,19 +96,65 @@ def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
                 '"signal":"SHORT","parameters":{"ema9":1.095}}'
             ),
             "",
+            1,
         )
     ]
     repository = MarketDataRepository.__new__(MarketDataRepository)
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, _ = repository.fetch_signal_page(0)
+        rows, _, _ = repository.fetch_signal_page(0)
 
     assert rows[0][4] == GROK45_V2_STRATEGY_NAME
     query, parameters = cursor.execute.call_args.args
     assert "REGEXP '^[0-9]+([.][0-9]+)?$'" in query
     assert "JSON_CONTAINS_PATH" in query
     assert parameters[0] == GROK45_V2_STRATEGY_NAME
+
+
+def test_signal_report_returns_total_page_count_from_existing_query() -> None:
+    """Liczy łączną liczbę stron w tym samym zapytaniu co stronę sygnałów."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    row = (
+        42,
+        datetime(2026, 11, 18, 12, 30, 0),
+        "EUR/USD",
+        "long",
+        "Chat-gpt6/EURUSDStrategyV1",
+        "OCZEKUJE",
+        "--",
+        250,
+        '{"reason":"test"}',
+        "3.25000",
+        21,
+    )
+    cursor.fetchall.return_value = [row] * 16
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, has_next_page, page_count = repository.fetch_signal_page(0)
+
+    assert len(rows) == 15
+    assert has_next_page
+    assert page_count == 2
+    connection.close.assert_called_once()
+
+
+def test_signal_report_endpoint_includes_total_page_count() -> None:
+    """Przekazuje całkowitą liczbę stron w nagłówku odpowiedzi TSV."""
+    repository = Mock()
+    repository.fetch_signal_page.return_value = ([], False, 3)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+
+    response = signal_report(request, page=0)
+
+    assert response.body.decode() == "0\n3"
+    repository.fetch_signal_page.assert_called_once()
 
 
 def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() -> None:
@@ -113,7 +167,7 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, has_next_page = repository.fetch_signal_page(
+        rows, has_next_page, page_count = repository.fetch_signal_page(
             2,
             date(2026, 11, 1),
             date(2026, 11, 30),
@@ -144,6 +198,7 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     )
     assert rows == []
     assert not has_next_page
+    assert page_count == 1
 
 
 def test_signal_report_options_returns_distinct_products_and_algorithms() -> None:
@@ -181,6 +236,8 @@ def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
         "4",
         "0.00200",
         "6.00000",
+        "0.00050",
+        "0.00150",
         "1",
         *[str(index) for index in range(1, 61)],
     )
@@ -192,11 +249,13 @@ def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
         details = repository.fetch_signal_potential(42)
 
     assert details == expected_values
-    assert len(details) == 68
+    assert len(details) == 70
     query = cursor.execute.call_args.args[0]
     for candle_number in (1, 20, 60):
         assert f"CAST(`saldo{candle_number}can` AS CHAR)" in query
     assert "CAST(potential_calculated AS CHAR)" in query
+    assert "CAST(average_saldo_20_minutes AS CHAR)" in query
+    assert "CAST(average_saldo_60_minutes AS CHAR)" in query
 
 
 def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
@@ -211,6 +270,10 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     single_candle_columns = {
         f"saldo{candle_number}can"
         for candle_number in range(1, 61)
+    }
+    average_columns = {
+        "average_saldo_20_minutes",
+        "average_saldo_60_minutes",
     }
     decimal_columns = {
         *old_single_candle_columns,
@@ -241,6 +304,10 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     migrated_columns.update(single_candle_columns)
     migrated_columns.add("best_candle_60_minute")
     migrated_columns.add("potential_calculated")
+    migrated_columns.update({
+        "average_saldo_20_minutes",
+        "average_saldo_60_minutes",
+    })
     migrated_column_order = [
         "id",
         "signal_id",
@@ -267,7 +334,9 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
             (
                 column,
                 "decimal(20,5)"
-                if column in decimal_columns or column in single_candle_columns
+                if column in decimal_columns
+                or column in single_candle_columns
+                or column in average_columns
                 else "int",
             )
             for column in migrated_columns
@@ -322,5 +391,18 @@ def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:
     assert any(
         "SET potential_calculated = TRUE" in statement
         and "best_candle_60_minute IS NOT NULL" in statement
+        for statement in statements
+    )
+    assert any(
+        "ADD COLUMN `average_saldo_20_minutes`" in statement
+        for statement in statements
+    )
+    assert any(
+        "ADD COLUMN `average_saldo_60_minutes`" in statement
+        for statement in statements
+    )
+    assert any(
+        "SET average_saldo_20_minutes = COALESCE" in statement
+        and "WHERE potential_calculated = TRUE" in statement
         for statement in statements
     )

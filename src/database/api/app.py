@@ -31,43 +31,43 @@ TRANSACTION_REPORT_COLUMNS = {
     "signal_datetime": {
         "expression": "s.`datetime`",
         "summary": None,
-        "weight": 1,
+        "weight": 4,
         "filter": "exact",
     },
     "signal_id": {
         "expression": "s.id",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "transaction_id": {
         "expression": "t.id",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "product": {
         "expression": "s.product",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "algorithm_name": {
         "expression": "s.algorithm_name",
         "summary": None,
-        "weight": 1,
+        "weight": 4,
         "filter": "exact",
     },
     "signal_status": {
         "expression": "s.`signal`",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "saldo_20_aggr_candles": {
         "expression": "p.saldo_20_aggr_candles",
         "summary": "AVG",
-        "weight": 1,
+        "weight": 4,
         "filter": "sign",
     },
     "best_candle_20_minute": {
@@ -79,13 +79,13 @@ TRANSACTION_REPORT_COLUMNS = {
     "deal_20": {
         "expression": "p.`100zl_deal_20`",
         "summary": "SUM",
-        "weight": 1,
+        "weight": 4,
         "filter": "sign",
     },
     "saldo_60_aggr_candles": {
         "expression": "p.saldo_60_aggr_candles",
         "summary": "AVG",
-        "weight": 1,
+        "weight": 4,
         "filter": "sign",
     },
     "best_candle_60_minute": {
@@ -97,25 +97,43 @@ TRANSACTION_REPORT_COLUMNS = {
     "deal_60": {
         "expression": "p.`100zl_deal_60`",
         "summary": "SUM",
-        "weight": 1,
+        "weight": 4,
+        "filter": "sign",
+    },
+    "average_saldo_20_minutes": {
+        "expression": "p.average_saldo_20_minutes",
+        "summary": "AVG",
+        "weight": 4,
+        "filter": "sign",
+    },
+    "average_saldo_60_minutes": {
+        "expression": "p.average_saldo_60_minutes",
+        "summary": "AVG",
+        "weight": 4,
+        "filter": "sign",
+    },
+    "selected_candle_balance": {
+        "expression": "p.saldo1can",
+        "summary": "SUM",
+        "weight": 4,
         "filter": "sign",
     },
     "ai_name": {
         "expression": "ad.ai_name",
         "summary": None,
-        "weight": 1,
+        "weight": 4,
         "filter": "exact",
     },
     "mode": {
         "expression": "ad.`mode`",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "ai_decision_status": {
         "expression": "t.ai_decision_status",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "ai_pts": {
@@ -127,25 +145,25 @@ TRANSACTION_REPORT_COLUMNS = {
     "ai_decision": {
         "expression": "ad.ai_decision",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "ai_decision_reason_msg": {
         "expression": "ad.ai_decision_reason_msg",
         "summary": None,
-        "weight": 2,
+        "weight": 12,
         "filter": "exact",
     },
     "transaction_saldo": {
         "expression": "t.transaction_saldo",
         "summary": "AVG",
-        "weight": 1,
+        "weight": 4,
         "filter": "sign",
     },
     "transaction_100zl_deal": {
         "expression": "t.transaction_100zl_deal",
         "summary": "SUM",
-        "weight": 1,
+        "weight": 4,
         "filter": "sign",
     },
     "time_to_open": {
@@ -163,19 +181,19 @@ TRANSACTION_REPORT_COLUMNS = {
     "transaction_status": {
         "expression": "t.transaction_status",
         "summary": None,
-        "weight": 1,
+        "weight": 2,
         "filter": "exact",
     },
     "average_spread": {
         "expression": "p.average_spread",
         "summary": None,
-        "weight": 1,
+        "weight": 4,
         "filter": "exact",
     },
     "true_spread": {
         "expression": "t.true_spread",
         "summary": "AVG",
-        "weight": 1,
+        "weight": 4,
         "filter": "exact",
     },
 }
@@ -260,8 +278,11 @@ LEGACY_SIGNAL_MAX_ID = 5230
 class TransactionReportRequest(BaseModel):
     """Opisuje wybrane kolumny raportu i wartości filtrów wielokrotnego wyboru."""
 
-    columns: list[str] = Field(min_length=1, max_length=20)
+    columns: list[str] = Field(min_length=1, max_length=28)
     filters: dict[str, list[str]] = Field(default_factory=dict)
+    candle_minute: int | None = Field(
+        default=None, ge=1, le=60, strict=True
+    )
 
 
 def _format_transaction_report_value(value: Any) -> str:
@@ -1366,10 +1387,14 @@ class MarketDataRepository:
                         {single_candle_columns},
                         saldo_10aggr_candles DECIMAL(20, 5) NULL DEFAULT NULL,
                         saldo_20_aggr_candles DECIMAL(20, 5) NULL DEFAULT NULL,
+                        average_saldo_20_minutes
+                            DECIMAL(20, 5) NULL DEFAULT NULL,
                         best_candle_20_minute INT NULL DEFAULT NULL,
                         `100zl_deal_20` DECIMAL(20, 5) NULL DEFAULT NULL,
                         best_candle_60_minute INT NULL DEFAULT NULL,
                         saldo_60_aggr_candles DECIMAL(20, 5) NULL DEFAULT NULL,
+                        average_saldo_60_minutes
+                            DECIMAL(20, 5) NULL DEFAULT NULL,
                         `100zl_deal_60` DECIMAL(20, 5) NULL DEFAULT NULL,
                         average_spread DECIMAL(20, 5) NOT NULL,
                         potential_calculated BOOLEAN NOT NULL DEFAULT FALSE,
@@ -2078,6 +2103,23 @@ class MarketDataRepository:
                 )
                 column_names.add(column_name)
 
+        average_columns_added = []
+        for column_name, previous_column in (
+            ("average_saldo_20_minutes", "saldo_20_aggr_candles"),
+            ("average_saldo_60_minutes", "saldo_60_aggr_candles"),
+        ):
+            if column_name not in column_names:
+                cursor.execute(
+                    f"""
+                    ALTER TABLE signal_potention
+                    ADD COLUMN `{column_name}`
+                        DECIMAL(20, 5) NULL DEFAULT NULL
+                        AFTER `{previous_column}`
+                    """
+                )
+                column_names.add(column_name)
+                average_columns_added.append(column_name)
+
         if "average_spread" not in column_names:
             cursor.execute(
                 """
@@ -2107,6 +2149,42 @@ class MarketDataRepository:
             )
             column_names.add("potential_calculated")
 
+        if average_columns_added:
+            average_expressions = {}
+            for window_minutes in (20, 60):
+                candle_columns = SINGLE_CANDLE_BALANCE_COLUMNS[
+                    :window_minutes
+                ]
+                balance_sum = " + ".join(
+                    f"COALESCE(`{column_name}`, 0)"
+                    for column_name in candle_columns
+                )
+                balance_count = " + ".join(
+                    f"IF(`{column_name}` IS NULL, 0, 1)"
+                    for column_name in candle_columns
+                )
+                average_expressions[
+                    f"average_saldo_{window_minutes}_minutes"
+                ] = (
+                    f"CASE WHEN ({balance_count}) > 0 "
+                    f"THEN TRUNCATE(({balance_sum}) / ({balance_count}), 5) "
+                    "ELSE NULL END"
+                )
+            cursor.execute(
+                f"""
+                UPDATE signal_potention
+                SET average_saldo_20_minutes = COALESCE(
+                        average_saldo_20_minutes,
+                        {average_expressions["average_saldo_20_minutes"]}
+                    ),
+                    average_saldo_60_minutes = COALESCE(
+                        average_saldo_60_minutes,
+                        {average_expressions["average_saldo_60_minutes"]}
+                    )
+                WHERE potential_calculated = TRUE
+                """
+            )
+
         missing_single_candle_columns = [
             column_name
             for column_name in SINGLE_CANDLE_BALANCE_COLUMNS[5:]
@@ -2130,7 +2208,9 @@ class MarketDataRepository:
         decimal_columns.update({
             "saldo_10aggr_candles": "DECIMAL(20, 5) NULL DEFAULT NULL",
             "saldo_20_aggr_candles": "DECIMAL(20, 5) NULL DEFAULT NULL",
+            "average_saldo_20_minutes": "DECIMAL(20, 5) NULL DEFAULT NULL",
             "saldo_60_aggr_candles": "DECIMAL(20, 5) NULL DEFAULT NULL",
+            "average_saldo_60_minutes": "DECIMAL(20, 5) NULL DEFAULT NULL",
             "100zl_deal_20": "DECIMAL(20, 5) NULL DEFAULT NULL",
             "100zl_deal_60": "DECIMAL(20, 5) NULL DEFAULT NULL",
             "average_spread": "DECIMAL(20, 5) NOT NULL",
@@ -4130,7 +4210,8 @@ class MarketDataRepository:
         page: int,
         columns: list[str],
         filters: dict[str, list[str]],
-    ) -> tuple[list[list[str]], list[str], bool]:
+        candle_minute: int | None = None,
+    ) -> tuple[list[list[str]], list[str], bool, int]:
         """Pobiera stronę transakcji i podsumowanie wszystkich dopasowanych rekordów.
 
         :param start_date: Początek włącznego zakresu dat sygnału.
@@ -4138,16 +4219,35 @@ class MarketDataRepository:
         :param page: Numer strony liczony od zera.
         :param columns: Zaufane klucze wybranych kolumn raportu.
         :param filters: Wybrane wartości filtrów dla kolumn raportu.
-        :return: Wiersze strony, wiersz podsumowania i informacja o kolejnej stronie.
+        :param candle_minute: Numer świecy używany w kolumnie salda wybranej minuty.
+        :return: Wiersze, podsumowanie, informacja o kolejnej stronie i liczba stron.
         :raises ValueError: Gdy filtr zawiera nieprawidłowy zakres.
         :raises mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
         """
         page_size = 10
         end_exclusive = end_date + timedelta(days=1)
         selected_definitions = [
-            TRANSACTION_REPORT_COLUMNS[column_name]
+            dict(TRANSACTION_REPORT_COLUMNS[column_name])
             for column_name in columns
         ]
+        has_selected_candle_column = "selected_candle_balance" in columns
+        if has_selected_candle_column:
+            if (
+                not isinstance(candle_minute, int)
+                or isinstance(candle_minute, bool)
+                or not 1 <= candle_minute <= 60
+            ):
+                raise ValueError(
+                    "Numer świecy musi być liczbą całkowitą od 1 do 60."
+                )
+            selected_index = columns.index("selected_candle_balance")
+            selected_definitions[selected_index]["expression"] = (
+                f"p.`saldo{candle_minute}can`"
+            )
+        elif candle_minute is not None:
+            raise ValueError(
+                "Numer świecy można podać tylko dla kolumny wybranej minuty."
+            )
         conditions = ["s.`datetime` >= %s", "s.`datetime` < %s"]
         query_values: list[Any] = [start_date, end_exclusive]
 
@@ -4251,7 +4351,7 @@ class MarketDataRepository:
                 )
                 cursor.execute(
                     f"""
-                    SELECT {selected_expressions}
+                    SELECT {selected_expressions}, COUNT(*) OVER()
                     {from_clause}
                     {where_clause}
                     ORDER BY s.`datetime` DESC, s.id DESC, t.id DESC
@@ -4261,10 +4361,16 @@ class MarketDataRepository:
                 )
                 database_rows = cursor.fetchall()
                 has_next_page = len(database_rows) > page_size
+                total_count = (
+                    int(database_rows[0][-1]) if database_rows else 0
+                )
+                page_count = max(
+                    1, (total_count + page_size - 1) // page_size
+                )
                 rows = [
                     [
                         _format_transaction_report_value(value)
-                        for value in row
+                        for value in row[:-1]
                     ]
                     for row in database_rows[:page_size]
                 ]
@@ -4360,7 +4466,7 @@ class MarketDataRepository:
                                 f"+{positive_percent:.2f}% / "
                                 f"-{negative_percent:.2f}%"
                             )
-                return rows, summary, has_next_page
+                return rows, summary, has_next_page, page_count
             finally:
                 cursor.close()
         finally:
@@ -4568,7 +4674,7 @@ class MarketDataRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         filters: dict[str, list[str]] | None = None,
-    ) -> tuple[list[tuple[str, ...]], bool]:
+    ) -> tuple[list[tuple[str, ...]], bool, int]:
         """Pobiera stronę sygnałów z filtrami, decyzjami AI i wynikiem 20 min."""
         page_size = 15
         offset = page * page_size
@@ -4775,7 +4881,8 @@ class MarketDataRepository:
                         COALESCE(CAST(s.transaction_id AS CHAR), '--'),
                         s.candles_count,
                         CAST(s.signal_parameters AS CHAR),
-                        COALESCE(CAST(p.`100zl_deal_20` AS CHAR), '')
+                        COALESCE(CAST(p.`100zl_deal_20` AS CHAR), ''),
+                        COUNT(*) OVER()
                     FROM signals AS s
                     LEFT JOIN signal_potention AS p ON p.signal_id = s.id
                     LEFT JOIN ai_verification_jobs AS verification_job
@@ -4794,7 +4901,11 @@ class MarketDataRepository:
                 )
                 rows = cursor.fetchall()
                 has_next_page = len(rows) > page_size
-                return [
+                total_count = int(rows[0][10]) if rows else 0
+                page_count = max(
+                    1, (total_count + page_size - 1) // page_size
+                )
+                formatted_rows = [
                     (
                         str(signal_id),
                         _format_api_timestamp(signal_datetime),
@@ -4818,8 +4929,10 @@ class MarketDataRepository:
                         candles_count,
                         signal_parameters,
                         max_profit_after_20_minutes,
+                        _total_count,
                     ) in rows[:page_size]
-                ], has_next_page
+                ]
+                return formatted_rows, has_next_page, page_count
             finally:
                 cursor.close()
         finally:
@@ -4848,6 +4961,8 @@ class MarketDataRepository:
                         CAST(best_candle_60_minute AS CHAR),
                         CAST(saldo_60_aggr_candles AS CHAR),
                         CAST(`100zl_deal_60` AS CHAR),
+                        CAST(average_saldo_20_minutes AS CHAR),
+                        CAST(average_saldo_60_minutes AS CHAR),
                         CAST(potential_calculated AS CHAR),
                         {candle_balance_columns}
                     FROM signal_potention
@@ -7380,10 +7495,20 @@ def filtered_transaction_report(
         TRANSACTION_REPORT_COLUMNS[column_name]["weight"]
         for column_name in report.columns
     )
-    if selected_weight > 8:
+    if selected_weight > 32:
         raise HTTPException(
             status_code=422,
-            detail="Raport może zawierać najwyżej osiem jednostek kolumn.",
+            detail="Raport może zawierać najwyżej osiem jednostek szerokości.",
+        )
+    if (
+        ("selected_candle_balance" in report.columns)
+        != (report.candle_minute is not None)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Kolumna salda wybranej minuty wymaga numeru świecy od 1 do 60."
+            ),
         )
 
     for column_name, selected_values in report.filters.items():
@@ -7412,13 +7537,14 @@ def filtered_transaction_report(
                 )
 
     try:
-        rows, summary, has_next_page = (
+        rows, summary, has_next_page, page_count = (
             request.app.state.repository.fetch_transaction_report_page(
                 start_date,
                 end_date,
                 page,
                 report.columns,
                 report.filters,
+                report.candle_minute,
             )
         )
     except ValueError as error:
@@ -7431,6 +7557,7 @@ def filtered_transaction_report(
 
     report_lines = [
         "1" if has_next_page else "0",
+        str(page_count),
         str(len(rows)),
     ]
     report_lines.extend(
@@ -7629,16 +7756,18 @@ def signal_report(
 ) -> Response:
     """Zwraca filtrowane sygnały wraz z decyzjami AI jako dane TSV."""
     try:
-        rows, has_next_page = request.app.state.repository.fetch_signal_page(
-            page,
-            start_date,
-            end_date,
-            {
-                "product": product,
-                "algorithm": algorithm,
-                "ai_decision": ai_decision,
-                "deal_20_sign": deal_20_sign,
-            },
+        rows, has_next_page, page_count = (
+            request.app.state.repository.fetch_signal_page(
+                page,
+                start_date,
+                end_date,
+                {
+                    "product": product,
+                    "algorithm": algorithm,
+                    "ai_decision": ai_decision,
+                    "deal_20_sign": deal_20_sign,
+                },
+            )
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -7648,7 +7777,7 @@ def signal_report(
             detail="Nie udało się odczytać tabeli sygnałów.",
         ) from error
 
-    report_lines = ["1" if has_next_page else "0"]
+    report_lines = ["1" if has_next_page else "0", str(page_count)]
     report_lines.extend("\t".join(row) for row in rows)
     return Response(
         content="\n".join(report_lines),

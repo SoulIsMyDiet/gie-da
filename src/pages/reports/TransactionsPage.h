@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,12 @@ private:
      */
     void updateControls();
 
+    /**
+     * Aktualizuje obszary tooltipów nagłówków zgodnie z bieżącą tabelą.
+     * @return Brak (funkcja ustawia obszary narzędzi okna podpowiedzi).
+     */
+    void updateHeaderTooltips();
+
     HWND parent_ = nullptr;
     HWND fromDateLabel_ = nullptr;
     HWND fromDatePicker_ = nullptr;
@@ -128,6 +135,9 @@ private:
     HWND generateButton_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
+    HWND selectedCandleMinuteInput_ = nullptr;
+    HWND selectedCandleMinuteConfirmButton_ = nullptr;
+    HWND tooltipWindow_ = nullptr;
     std::vector<HWND> filterButtons_;
     std::vector<HWND> filterLists_;
     std::vector<bool> openFilterLists_;
@@ -140,12 +150,16 @@ private:
     bool visible_ = false;
     bool generated_ = false;
     bool hasNextPage_ = false;
+    bool selectedCandleMinuteInputVisible_ = false;
     std::size_t currentPage_ = 0;
     std::string appliedStartDate_;
     std::string appliedEndDate_;
     std::vector<std::string> appliedColumns_;
     std::map<std::string, std::vector<std::string>> appliedFilters_;
     TransactionReportPage report_;
+    std::optional<int> selectedCandleMinute_;
+    std::vector<UINT_PTR> activeTooltipIds_;
+    std::vector<std::wstring> tooltipTexts_;
     std::string status_;
     HFONT controlFont_ = nullptr;
     int controlFontHeight_ = 0;
@@ -153,4 +167,6 @@ private:
     int buttonFontHeight_ = 0;
     HFONT filterButtonFont_ = nullptr;
     int filterButtonFontHeight_ = 0;
+    HFONT statusFilterButtonFont_ = nullptr;
+    int statusFilterButtonFontHeight_ = 0;
 };

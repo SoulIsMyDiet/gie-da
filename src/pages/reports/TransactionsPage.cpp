@@ -23,14 +23,20 @@ constexpr int nextPageButtonId = 1702;
 constexpr int generateButtonId = 1505;
 constexpr int firstFilterButtonId = 1510;
 constexpr int firstFilterListId = 1600;
+constexpr int selectedCandleMinuteInputId = 1540;
+constexpr int selectedCandleMinuteConfirmButtonId = 1541;
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
+constexpr char averageSaldo20ColumnKey[] = "average_saldo_20_minutes";
+constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
+constexpr char selectedCandleBalanceColumnKey[] = "selected_candle_balance";
 constexpr wchar_t signalDatetimeColumnLabel[] =
     L"Data utworzenia sygnału";
 constexpr int filterButtonColumns = 14;
 constexpr int filterButtonFontHeight = 7;
+constexpr int statusButtonFontReduction = 4;
 constexpr int datePickerSizeDivisor = 3;
 constexpr int filterListHeightDivisor = 2;
-constexpr int maximumSelectedFilterWeight = 7;
+constexpr int maximumSelectedFilterWidthUnits = 28;
 constexpr int formTop = 12;
 constexpr int formMargin = 12;
 constexpr int formGap = 6;
@@ -41,7 +47,7 @@ constexpr int filterButtonGap = 2;
 constexpr int filterListHeight = 78;
 constexpr int tableGap = 8;
 constexpr int pageLabelHeight = 16;
-constexpr int pageLabelWidth = 72;
+constexpr int pageLabelWidth = 120;
 constexpr int pageButtonWidth = 24;
 constexpr int pageButtonHeight = 16;
 constexpr int generateButtonWidth = 78;
@@ -55,33 +61,36 @@ struct ReportColumnDefinition {
 };
 
 // Front
-const std::array<ReportColumnDefinition, 24> reportColumns{{
-    {"product", L"Instrument", 1, true},
-    {"algorithm_name", L"Algorytm", 1, false},
+const std::array<ReportColumnDefinition, 27> reportColumns{{
+    {"product", L"Instrument", 2, true},
+    {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status",
-     L"Status sygnału\n*procentowo udane sygnały", 1, true},
-    {"saldo_20_aggr_candles", L"Najw. wart. 20 min", 1, false},
+     L"Status sygnału\nprocentowo udane", 2, true},
+    {"saldo_20_aggr_candles", L"Najwyższa wartość 20 minut", 4, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
-    {"deal_20", L"Wartość 20 min - 100 zł", 1, true},
-    {"saldo_60_aggr_candles", L"Najw. wart. 60 min", 1, false},
+    {"deal_20", L"Wartość z 20 minut (100 zł)", 4, true},
+    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 4, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
-    {"deal_60", L"Wartość 60 min - 100 zł", 1, false},
-    {"ai_name", L"Nazwa AI wer.", 1, true},
-    {"mode", L"Mode", 1, true},
-    {"ai_decision_status", L"Status wg AI", 1, false},
+    {"deal_60", L"Wartość z 60 minut (100 zł)", 4, false},
+    {"ai_name", L"Nazwa AI weryfikującego", 4, true},
+    {"mode", L"Mode", 2, true},
+    {"ai_decision_status", L"Status według AI", 2, false},
     {"ai_pts", L"Punkty AI", 1, false},
-    {"ai_decision", L"Decyzja AI", 1, true},
-    {"ai_decision_reason_msg", L"Argumenty AI", 2, false, false},
-    {"transaction_saldo", L"Saldo transakcji", 1, false},
-    {"transaction_100zl_deal", L"Wartość transakcji - 100 zł", 1, true},
+    {"ai_decision", L"Decyzja AI", 2, true},
+    {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
+    {"transaction_saldo", L"Saldo transakcji", 4, false},
+    {"transaction_100zl_deal", L"Wartość transakcji (100 zł)", 4, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
-    {"time_from_open_to_close", L"Czas od otwarcia do zam", 1, false},
+    {"time_from_open_to_close", L"Czas od otwarcia do zamknięcia", 1, false},
     {"transaction_status",
-     L"Status transakcji\n*procentowo udane transakcje", 1, false},
-    {"signal_id", L"ID sygnału", 1, false, false},
-    {"transaction_id", L"ID transakcji", 1, false, false},
-    {"average_spread", L"Spread stały", 1, false, false},
-    {"true_spread", L"Spread rzeczywisty", 1, false, false},
+     L"Status transakcji\nprocentowo udane", 2, false},
+    {"signal_id", L"ID sygnału", 2, false, false},
+    {"transaction_id", L"ID transakcji", 2, false, false},
+    {"average_spread", L"Spread stały", 4, false, false},
+    {"true_spread", L"Spread rzeczywisty", 4, false, false},
+    {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
+    {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
+    {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
 }};
 
 constexpr std::size_t reportColumnCount = reportColumns.size();
@@ -128,6 +137,48 @@ std::string formatDate(const SYSTEMTIME& date) {
         static_cast<unsigned int>(date.wMonth),
         static_cast<unsigned int>(date.wDay));
     return formattedDate;
+}
+
+/**
+ * Formatuje czas sygnału do krótszej postaci używanej wyłącznie w tabeli.
+ * @param value Data w formacie YYYY-MM-DD HH:MM zwrócona przez API.
+ * @return Data w formacie DD.MM.RR HH:MM albo tekst wejściowy przy błędzie.
+ */
+std::wstring formatSignalDatetime(const std::wstring& value) {
+    if (
+        value.size() < 16 || value[4] != L'-' || value[7] != L'-' ||
+        value[10] != L' ' || value[13] != L':') {
+        return value;
+    }
+
+    const std::size_t digitPositions[] = {
+        0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15
+    };
+    for (const std::size_t position : digitPositions) {
+        if (value[position] < L'0' || value[position] > L'9') {
+            return value;
+        }
+    }
+
+    return value.substr(8, 2) + L"." + value.substr(5, 2) + L"." +
+        value.substr(2, 2) + L" " + value.substr(11, 5);
+}
+
+/**
+ * Zwraca szerokość kolumny w ćwierćjednostkach standardowej szerokości.
+ * @param key Klucz kolumny raportu.
+ * @return Waga kolumny; data sygnału i nowe kolumny mają po 4 jednostki.
+ */
+int reportColumnWidthWeight(const std::string& key) {
+    if (key == signalDatetimeColumnKey) {
+        return 4;
+    }
+    const auto definition = std::find_if(
+        reportColumns.begin(), reportColumns.end(),
+        [&key](const ReportColumnDefinition& column) {
+            return key == column.key;
+        });
+    return definition == reportColumns.end() ? 4 : definition->widthWeight;
 }
 
 /**
@@ -202,6 +253,9 @@ int calculateTableTop(
  * Zwalnia czcionki przypisane kontrolkom widoku transakcji.
  */
 TransactionsPage::~TransactionsPage() {
+    if (tooltipWindow_ != nullptr) {
+        DestroyWindow(tooltipWindow_);
+    }
     if (controlFont_ != nullptr) {
         DeleteObject(controlFont_);
     }
@@ -210,6 +264,9 @@ TransactionsPage::~TransactionsPage() {
     }
     if (filterButtonFont_ != nullptr) {
         DeleteObject(filterButtonFont_);
+    }
+    if (statusFilterButtonFont_ != nullptr) {
+        DeleteObject(statusFilterButtonFont_);
     }
 }
 
@@ -230,7 +287,7 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
 
     INITCOMMONCONTROLSEX commonControls{};
     commonControls.dwSize = sizeof(commonControls);
-    commonControls.dwICC = ICC_DATE_CLASSES;
+    commonControls.dwICC = ICC_DATE_CLASSES | ICC_WIN95_CLASSES;
     if (!InitCommonControlsEx(&commonControls)) {
         return false;
     }
@@ -274,20 +331,51 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         0, 0, 0, 0, parent_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(generateButtonId)),
         instance, nullptr);
+    selectedCandleMinuteInput_ = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(selectedCandleMinuteInputId)),
+        instance, nullptr);
+    selectedCandleMinuteConfirmButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Zatwierdź",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(
+            selectedCandleMinuteConfirmButtonId)),
+        instance, nullptr);
+    tooltipWindow_ = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        parent_, nullptr, instance, nullptr);
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
-        generateButton_ == nullptr) {
+        generateButton_ == nullptr ||
+        selectedCandleMinuteInput_ == nullptr ||
+        selectedCandleMinuteConfirmButton_ == nullptr ||
+        tooltipWindow_ == nullptr) {
         return false;
     }
+    SendMessageW(selectedCandleMinuteInput_, EM_SETLIMITTEXT, 2, 0);
+    SendMessageW(
+        tooltipWindow_, TTM_SETMAXTIPWIDTH, 0,
+        WindowScale::size(parent_, 400));
+    SendMessageW(tooltipWindow_, TTM_SETDELAYTIME, TTDT_INITIAL, 500);
 
     for (std::size_t index = 0; index < filterButtonCount; ++index) {
         const bool isLegacy = index == legacyButtonIndex;
+        const bool isCandleMinuteButton =
+            !isLegacy &&
+            reportColumns[index].key == selectedCandleBalanceColumnKey;
         const wchar_t* label = isLegacy
             ? L"Legacy"
             : reportColumns[index].label;
-        const DWORD buttonStyle =
-            BS_AUTOCHECKBOX | BS_PUSHLIKE | BS_MULTILINE;
+        const DWORD buttonStyle = isCandleMinuteButton
+            ? BS_PUSHBUTTON | BS_MULTILINE
+            : BS_AUTOCHECKBOX | BS_PUSHLIKE | BS_MULTILINE;
         filterButtons_[index] = CreateWindowExW(
             0, L"BUTTON", label,
             WS_CHILD | WS_TABSTOP | buttonStyle,
@@ -348,6 +436,7 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
  */
 void TransactionsPage::open() {
     visible_ = true;
+    selectedCandleMinuteInputVisible_ = false;
     std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
     filterOptionsLoaded_ = false;
     positionControls();
@@ -366,6 +455,7 @@ void TransactionsPage::open() {
  */
 void TransactionsPage::close() {
     visible_ = false;
+    selectedCandleMinuteInputVisible_ = false;
     std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
     filterOptionsLoaded_ = false;
     positionControls();
@@ -398,6 +488,66 @@ bool TransactionsPage::handleCommand(
 
     if (notificationCode != BN_CLICKED) {
         return false;
+    }
+
+    if (controlId == selectedCandleMinuteConfirmButtonId) {
+        wchar_t inputText[3]{};
+        const int textLength = GetWindowTextW(
+            selectedCandleMinuteInput_, inputText,
+            3);
+        int selectedMinute = 0;
+        bool isValidMinute = textLength > 0;
+        for (int index = 0; index < textLength; ++index) {
+            const wchar_t character = inputText[index];
+            if (character < L'0' || character > L'9') {
+                isValidMinute = false;
+                break;
+            }
+            selectedMinute =
+                selectedMinute * 10 + static_cast<int>(character - L'0');
+        }
+        if (!isValidMinute || selectedMinute < 1 || selectedMinute > 60) {
+            status_ = "Podaj numer świecy będący liczbą całkowitą od 1 do 60.";
+            InvalidateRect(parent_, nullptr, TRUE);
+            return true;
+        }
+
+        std::size_t selectedCandleColumn = reportColumnCount;
+        for (std::size_t index = 0; index < reportColumnCount; ++index) {
+            if (reportColumns[index].key == selectedCandleBalanceColumnKey) {
+                selectedCandleColumn = index;
+                break;
+            }
+        }
+        if (selectedCandleColumn == reportColumnCount) {
+            status_ = "Nie odnaleziono kolumny salda wybranej minuty.";
+            ErrorLogger::error(status_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return true;
+        }
+        if (!filterSelected_[selectedCandleColumn]) {
+            int selectedWidth = 0;
+            for (std::size_t index = 0; index < reportColumnCount; ++index) {
+                if (filterSelected_[index]) {
+                    selectedWidth += reportColumns[index].widthWeight;
+                }
+            }
+            if (
+                selectedWidth +
+                    reportColumns[selectedCandleColumn].widthWeight >
+                maximumSelectedFilterWidthUnits) {
+                status_ =
+                    "Można wybrać najwyżej 7 jednostek kolumn; "
+                    "data sygnału jest zawsze uwzględniona.";
+                InvalidateRect(parent_, nullptr, TRUE);
+                return true;
+            }
+        }
+        selectedCandleMinute_ = selectedMinute;
+        filterSelected_[selectedCandleColumn] = true;
+        selectedCandleMinuteInputVisible_ = false;
+        generateReport();
+        return true;
     }
 
     if (controlId == generateButtonId) {
@@ -446,6 +596,23 @@ bool TransactionsPage::handleCommand(
         const bool isChecked =
             SendMessageW(filterButtons_[filterIndex], BM_GETCHECK, 0, 0) ==
             BST_CHECKED;
+        if (
+            reportColumns[filterIndex].key ==
+            selectedCandleBalanceColumnKey) {
+            const std::wstring currentMinute = selectedCandleMinute_
+                ? std::to_wstring(*selectedCandleMinute_)
+                : L"";
+            SetWindowTextW(
+                selectedCandleMinuteInput_, currentMinute.c_str());
+            selectedCandleMinuteInputVisible_ = true;
+            status_.clear();
+            positionControls();
+            updateControls();
+            SendMessageW(selectedCandleMinuteInput_, EM_SETSEL, 0, -1);
+            SetFocus(selectedCandleMinuteInput_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return true;
+        }
         if (reportColumns[filterIndex].hasMultiselect &&
             filterSelected_[filterIndex] &&
             !openFilterLists_[filterIndex] && !isChecked) {
@@ -461,8 +628,9 @@ bool TransactionsPage::handleCommand(
                     selectedWeight += reportColumns[index].widthWeight;
                 }
             }
-            if (selectedWeight + reportColumns[filterIndex].widthWeight >
-                maximumSelectedFilterWeight) {
+            if (
+                selectedWeight + reportColumns[filterIndex].widthWeight >
+                maximumSelectedFilterWidthUnits) {
                 SendMessageW(
                     filterButtons_[filterIndex], BM_SETCHECK,
                     BST_UNCHECKED, 0);
@@ -483,6 +651,12 @@ bool TransactionsPage::handleCommand(
         }
 
         status_.clear();
+        if (
+            reportColumns[filterIndex].key == averageSaldo20ColumnKey ||
+            reportColumns[filterIndex].key == averageSaldo60ColumnKey) {
+            generateReport();
+            return true;
+        }
         if (filterSelected_[filterIndex] &&
             reportColumns[filterIndex].hasMultiselect) {
             showFilterOptions(filterIndex);
@@ -516,6 +690,8 @@ void TransactionsPage::positionControls() {
     const int scaledGap = WindowScale::size(parent_, formGap);
     const int generateWidth =
         WindowScale::size(parent_, generateButtonWidth);
+    const int minuteInputWidth = WindowScale::size(parent_, 48);
+    const int minuteConfirmWidth = WindowScale::size(parent_, 76);
     const int fieldWidth = std::min(
         WindowScale::size(parent_, 145),
         std::max(
@@ -598,10 +774,23 @@ void TransactionsPage::positionControls() {
         {fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_});
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
-        {previousPageButton_, nextPageButton_, generateButton_});
+        {previousPageButton_, nextPageButton_, generateButton_,
+         selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_});
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
         filterButtonFontHeight, filterButtons_);
+    std::vector<HWND> statusButtons;
+    for (std::size_t index = 0; index < reportColumnCount; ++index) {
+        if (
+            reportColumns[index].key == "signal_status" ||
+            reportColumns[index].key == "transaction_status") {
+            statusButtons.push_back(filterButtons_[index]);
+        }
+    }
+    WindowScale::updateFont(
+        parent_, statusFilterButtonFont_, statusFilterButtonFontHeight_,
+        std::max(1, filterButtonFontHeight - statusButtonFontReduction),
+        statusButtons);
     for (HWND list : filterLists_) {
         if (list != nullptr) {
             SendMessageW(
@@ -623,6 +812,14 @@ void TransactionsPage::positionControls() {
     MoveWindow(
         generateButton_, generateX, labelY, generateWidth,
         generateButtonHeightScaled, TRUE);
+    const int minuteInputX = generateX + generateWidth + scaledGap;
+    MoveWindow(
+        selectedCandleMinuteInput_, minuteInputX, labelY,
+        minuteInputWidth, generateButtonHeightScaled, TRUE);
+    MoveWindow(
+        selectedCandleMinuteConfirmButton_,
+        minuteInputX + minuteInputWidth + scaledGap, labelY,
+        minuteConfirmWidth, generateButtonHeightScaled, TRUE);
 
     for (std::size_t index = 0; index < filterButtonCount; ++index) {
         const int column = static_cast<int>(index % filterButtonColumns);
@@ -651,6 +848,102 @@ void TransactionsPage::positionControls() {
         nextPageButton_, pageLabelX + pageLabelWidthScaled + paginationGap,
         paginationY,
         pageButtonWidthScaled, pageButtonHeightScaled, TRUE);
+    updateHeaderTooltips();
+}
+
+/**
+ * Ustawia obszar pełnego nagłówka jako narzędzie podpowiedzi.
+ * @return Brak (funkcja synchronizuje tooltipy z wybranymi kolumnami).
+ */
+void TransactionsPage::updateHeaderTooltips() {
+    if (tooltipWindow_ == nullptr || parent_ == nullptr) {
+        return;
+    }
+
+    for (const UINT_PTR tooltipId : activeTooltipIds_) {
+        TOOLINFOW toolInfo{};
+        toolInfo.cbSize = sizeof(toolInfo);
+        toolInfo.hwnd = parent_;
+        toolInfo.uId = tooltipId;
+        SendMessageW(
+            tooltipWindow_, TTM_DELTOOLW, 0,
+            reinterpret_cast<LPARAM>(&toolInfo));
+    }
+    activeTooltipIds_.clear();
+    tooltipTexts_.clear();
+    if (
+        !visible_ || !generated_ || !status_.empty() ||
+        appliedColumns_.empty()) {
+        return;
+    }
+
+    RECT clientArea{};
+    GetClientRect(parent_, &clientArea);
+    const LONG tableTop =
+        clientArea.top + calculateTableTop(parent_, openFilterLists_);
+    const LONG tableBottom = std::max(
+        tableTop,
+        clientArea.bottom - WindowScale::size(parent_, formMargin));
+    const LONG rowHeight = std::max<LONG>(
+        1, (tableBottom - tableTop) / 12);
+    const LONG totalWidth = clientArea.right - clientArea.left;
+    int totalWeight = 0;
+    for (const std::string& key : appliedColumns_) {
+        totalWeight += reportColumnWidthWeight(key);
+    }
+
+    tooltipTexts_.reserve(appliedColumns_.size());
+    activeTooltipIds_.reserve(appliedColumns_.size());
+    LONG columnLeft = clientArea.left;
+    LONG assignedWidth = 0;
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        const std::string& key = appliedColumns_[index];
+        const LONG columnWidth = index + 1 == appliedColumns_.size()
+            ? totalWidth - assignedWidth
+            : totalWidth * reportColumnWidthWeight(key) / totalWeight;
+        std::wstring title;
+        if (key == signalDatetimeColumnKey) {
+            title = signalDatetimeColumnLabel;
+        } else if (key == selectedCandleBalanceColumnKey &&
+                   selectedCandleMinute_) {
+            title = L"Saldo – minuta " +
+                std::to_wstring(*selectedCandleMinute_);
+        } else {
+            const auto definition = std::find_if(
+                reportColumns.begin(), reportColumns.end(),
+                [&key](const ReportColumnDefinition& column) {
+                    return key == column.key;
+                });
+            if (definition != reportColumns.end()) {
+                title = definition->label;
+            }
+        }
+        tooltipTexts_.push_back(std::move(title));
+
+        TOOLINFOW toolInfo{};
+        toolInfo.cbSize = sizeof(toolInfo);
+        toolInfo.uFlags = TTF_SUBCLASS;
+        toolInfo.hwnd = parent_;
+        toolInfo.uId = static_cast<UINT_PTR>(index + 1);
+        toolInfo.rect = {
+            columnLeft,
+            tableTop,
+            columnLeft + columnWidth,
+            tableTop + rowHeight
+        };
+        toolInfo.lpszText = const_cast<LPWSTR>(
+            tooltipTexts_.back().c_str());
+        if (SendMessageW(
+                tooltipWindow_, TTM_ADDTOOLW, 0,
+                reinterpret_cast<LPARAM>(&toolInfo))) {
+            activeTooltipIds_.push_back(toolInfo.uId);
+        } else {
+            ErrorLogger::warning(
+                "Nie udało się dodać tooltipu nagłówka tabeli.");
+        }
+        columnLeft += columnWidth;
+        assignedWidth += columnWidth;
+    }
 }
 
 /**
@@ -689,7 +982,8 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             paginationLabelX + pageLabelWidthScaled,
             tableArea.top - paginationGap};
         const std::wstring pageLabel =
-            L"Strona " + std::to_wstring(currentPage_ + 1);
+            L"Strona " + std::to_wstring(currentPage_ + 1) + L" z " +
+            std::to_wstring(std::max<std::size_t>(1, report_.pageCount));
         WindowScale::drawText(
             deviceContext, parent_, pageLabel, pageBounds,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -734,6 +1028,15 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             &tableArea, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
+    HFONT argumentsFont = CreateFontW(
+        -WindowScale::size(parent_, 8), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (argumentsFont == nullptr) {
+        ErrorLogger::warning(
+            "Nie udało się utworzyć mniejszej czcionki argumentów AI.");
+    }
 
     const HGDIOBJ previousFont = SelectObject(deviceContext, tableFont);
     const LONG totalWidth = tableArea.right - tableArea.left;
@@ -755,25 +1058,12 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     columnWidths.reserve(appliedColumns_.size());
     int totalWeight = 0;
     for (const std::string& key : appliedColumns_) {
-        const auto definition = std::find_if(
-            reportColumns.begin(), reportColumns.end(),
-            [&key](const ReportColumnDefinition& column) {
-                return key == column.key;
-            });
-        totalWeight += definition == reportColumns.end()
-            ? 1
-            : definition->widthWeight;
+        totalWeight += reportColumnWidthWeight(key);
     }
     LONG assignedWidth = 0;
     for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
-        const auto definition = std::find_if(
-            reportColumns.begin(), reportColumns.end(),
-            [this, index](const ReportColumnDefinition& column) {
-                return appliedColumns_[index] == column.key;
-            });
-        const int weight = definition == reportColumns.end()
-            ? 1
-            : definition->widthWeight;
+        const int weight =
+            reportColumnWidthWeight(appliedColumns_[index]);
         const LONG width = index + 1 == appliedColumns_.size()
             ? totalWidth - assignedWidth
             : totalWidth * weight / totalWeight;
@@ -799,6 +1089,13 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         } else if (appliedColumns_[columnIndex] ==
                    signalDatetimeColumnKey) {
             title = signalDatetimeColumnLabel;
+        }
+        if (
+            appliedColumns_[columnIndex] ==
+                selectedCandleBalanceColumnKey &&
+            selectedCandleMinute_) {
+            title = L"Saldo – minuta " +
+                std::to_wstring(*selectedCandleMinute_);
         }
         RECT cell{
             columnLeft + padding, rowTop,
@@ -834,11 +1131,28 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             if (!convertUtf8ToWide(value, wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
+            if (
+                appliedColumns_[columnIndex] == signalDatetimeColumnKey) {
+                wideValue = formatSignalDatetime(wideValue);
+            }
             RECT cell{
                 columnLeft + padding, rowTop,
                 columnLeft + columnWidths[columnIndex] - padding,
                 rowTop + rowHeight};
-            drawCell(deviceContext, wideValue, cell);
+            if (
+                appliedColumns_[columnIndex] ==
+                    "ai_decision_reason_msg" &&
+                argumentsFont != nullptr) {
+                const HGDIOBJ previousCellFont =
+                    SelectObject(deviceContext, argumentsFont);
+                DrawTextW(
+                    deviceContext, wideValue.c_str(),
+                    static_cast<int>(wideValue.size()), &cell,
+                    DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+                SelectObject(deviceContext, previousCellFont);
+            } else {
+                drawCell(deviceContext, wideValue, cell);
+            }
             columnLeft += columnWidths[columnIndex];
         }
     }
@@ -871,6 +1185,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     }
 
     SelectObject(deviceContext, previousFont);
+    if (argumentsFont != nullptr) {
+        DeleteObject(argumentsFont);
+    }
     DeleteObject(tableFont);
 }
 
@@ -882,17 +1199,20 @@ void TransactionsPage::loadCurrentPage() {
     std::string error;
     if (!CandleHistoryClient::fetchTransactionReportPage(
             appliedStartDate_, appliedEndDate_, currentPage_,
-            appliedColumns_, appliedFilters_, receivedReport, error)) {
+            appliedColumns_, appliedFilters_,
+            selectedCandleMinute_.value_or(0), receivedReport, error)) {
         report_ = {};
         hasNextPage_ = false;
         ErrorLogger::error(error);
         status_ = std::move(error);
+        updateHeaderTooltips();
         return;
     }
 
     report_ = std::move(receivedReport);
     hasNextPage_ = report_.hasNextPage;
     status_.clear();
+    updateHeaderTooltips();
 }
 
 /**
@@ -931,6 +1251,7 @@ void TransactionsPage::generateReport() {
     }
 
     updateControls();
+    updateHeaderTooltips();
     InvalidateRect(parent_, nullptr, TRUE);
 }
 
@@ -1118,6 +1439,17 @@ void TransactionsPage::updateControls() {
              generateButton_}) {
         if (control != nullptr) {
             ShowWindow(control, visibility);
+        }
+    }
+    for (HWND control : {
+             selectedCandleMinuteInput_,
+             selectedCandleMinuteConfirmButton_}) {
+        if (control != nullptr) {
+            ShowWindow(
+                control,
+                visible_ && selectedCandleMinuteInputVisible_
+                    ? SW_SHOW
+                    : SW_HIDE);
         }
     }
     for (HWND button : filterButtons_) {

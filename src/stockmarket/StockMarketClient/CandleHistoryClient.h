@@ -53,6 +53,7 @@ struct TransactionReportFilterOption {
  */
 struct TransactionReportPage {
     bool hasNextPage = false;
+    std::size_t pageCount = 1;
     std::vector<std::vector<std::string>> rows;
     std::vector<std::string> summary;
 };
@@ -104,6 +105,8 @@ struct SignalPotentialDetails {
     std::string bestCandle60Minute;
     std::string saldo60;
     std::string deal100Pln60;
+    std::string averageSaldo20Minutes;
+    std::string averageSaldo60Minutes;
     bool potentialCalculated = false;
     std::array<std::string, 60> candleBalances{};
 };
@@ -410,7 +413,8 @@ public:
      * @param page Numer strony liczony od zera.
      * @param columns Klucze kolumn, które mają zostać zwrócone.
      * @param filters Wartości filtrów wybranych dla poszczególnych kolumn.
-     * @param report Otrzymuje maksymalnie 10 rekordów i podsumowanie.
+     * @param candleMinute Numer świecy wybranej w raporcie; 0 oznacza brak.
+     * @param report Otrzymuje maksymalnie 10 rekordów, podsumowanie i liczbę stron.
      * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
      * @return true, jeśli API zwróciło poprawną stronę raportu.
      * @throws std::bad_alloc Gdy nie można przydzielić pamięci na odpowiedź.
@@ -421,6 +425,7 @@ public:
         std::size_t page,
         const std::vector<std::string>& columns,
         const std::map<std::string, std::vector<std::string>>& filters,
+        int candleMinute,
         TransactionReportPage& report,
         std::string& error);
 
@@ -446,6 +451,7 @@ public:
      * @param filters Zaznaczone wartości filtrów.
      * @param signals Otrzymuje wpisy sygnałów z bazy.
      * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
+     * @param pageCount Otrzymuje całkowitą liczbę stron.
      * @param error Otrzymuje opis błędu, jeśli pobranie się nie powiedzie.
      * @return true, jeśli lokalne API zwróciło poprawną stronę.
      */
@@ -456,6 +462,7 @@ public:
         const std::map<std::string, std::vector<std::string>>& filters,
         std::vector<SignalReportEntry>& signals,
         bool& hasNextPage,
+        std::size_t& pageCount,
         std::string& error);
 
     /**

@@ -95,10 +95,12 @@ class SignalPotentialCalculator:
         results.update({
             "saldo_10aggr_candles": None,
             "saldo_20_aggr_candles": None,
+            "average_saldo_20_minutes": None,
             "best_candle_20_minute": None,
             "100zl_deal_20": None,
             "best_candle_60_minute": None,
             "saldo_60_aggr_candles": None,
+            "average_saldo_60_minutes": None,
             "100zl_deal_60": None,
         })
 
@@ -122,6 +124,16 @@ class SignalPotentialCalculator:
             )
 
         if len(candles) >= 20:
+            balances_20 = [
+                results[SINGLE_CANDLE_BALANCE_COLUMNS[index]]
+                for index in range(20)
+                if results[SINGLE_CANDLE_BALANCE_COLUMNS[index]] is not None
+            ]
+            if balances_20:
+                results["average_saldo_20_minutes"] = (
+                    sum(balances_20, Decimal("0")) / len(balances_20)
+                )
+
             first_20_candles = [
                 (index, candle)
                 for index, candle in enumerate(candles[:20])
@@ -149,6 +161,16 @@ class SignalPotentialCalculator:
 
         # Backend
         if len(candles) >= 60:
+            balances_60 = [
+                results[SINGLE_CANDLE_BALANCE_COLUMNS[index]]
+                for index in range(60)
+                if results[SINGLE_CANDLE_BALANCE_COLUMNS[index]] is not None
+            ]
+            if balances_60:
+                results["average_saldo_60_minutes"] = (
+                    sum(balances_60, Decimal("0")) / len(balances_60)
+                )
+
             first_60_candles = [
                 (index, candle)
                 for index, candle in enumerate(candles[:60])
@@ -335,6 +357,8 @@ class SignalPotentialCalculator:
                 "best_candle_60_minute",
                 "saldo_60_aggr_candles",
                 "100zl_deal_60",
+                "average_saldo_20_minutes",
+                "average_saldo_60_minutes",
             )
             update_assignments = ",\n".join(
                 f"`{column_name}` = %s"

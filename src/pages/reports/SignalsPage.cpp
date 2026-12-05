@@ -50,9 +50,12 @@ constexpr int generateButtonWidth = 88;
 constexpr int filterControlTop = 6;
 constexpr int pageButtonWidth = 112;
 constexpr int pageButtonHeight = 36;
+constexpr int navigationButtonWidth = 24;
+constexpr int navigationButtonHeight = 16;
+constexpr int navigationLabelWidth = 120;
+constexpr int navigationLabelHeight = 16;
 constexpr int detailsButtonHeight = 22;
-constexpr int pageContentBottomMargin = pageButtonHeight + 32;
-constexpr int pageLabelHeight = 20;
+constexpr int pageContentBottomMargin = navigationButtonHeight + 32;
 constexpr int signalColumnWidths[] = {14, 10, 14, 32, 18, 12};
 constexpr std::array<const char*, filterCount> signalFilterKeys{{
     "product", "algorithm", "ai_decision", "deal_20_sign"
@@ -462,10 +465,10 @@ bool SignalsPage::create(HINSTANCE instance, HWND parent) {
     }
 
     previousPageButton_ = CreateWindowExW(
-        0, L"BUTTON", L"Poprzednia",
+        0, L"BUTTON", L"←",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
-        0, 0, WindowScale::size(parent_, pageButtonWidth),
-        WindowScale::size(parent_, pageButtonHeight),
+        0, 0, WindowScale::size(parent_, navigationButtonWidth),
+        WindowScale::size(parent_, navigationButtonHeight),
         parent_, reinterpret_cast<HMENU>(
             static_cast<INT_PTR>(previousPageButtonId)),
         instance, nullptr);
@@ -474,10 +477,10 @@ bool SignalsPage::create(HINSTANCE instance, HWND parent) {
     }
 
     nextPageButton_ = CreateWindowExW(
-        0, L"BUTTON", L"Następna",
+        0, L"BUTTON", L"→",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
-        0, 0, WindowScale::size(parent_, pageButtonWidth),
-        WindowScale::size(parent_, pageButtonHeight),
+        0, 0, WindowScale::size(parent_, navigationButtonWidth),
+        WindowScale::size(parent_, navigationButtonHeight),
         parent_, reinterpret_cast<HMENU>(
             static_cast<INT_PTR>(nextPageButtonId)),
         instance, nullptr);
@@ -652,15 +655,21 @@ void SignalsPage::positionControls() {
     GetClientRect(parent_, &clientArea);
     const int clientWidth = clientArea.right - clientArea.left;
     const int clientHeight = clientArea.bottom - clientArea.top;
-    const int navigationButtonWidth =
+    const int actionButtonWidth =
         WindowScale::size(parent_, pageButtonWidth);
-    const int navigationButtonHeight =
+    const int actionButtonHeight =
         WindowScale::size(parent_, pageButtonHeight);
+    const int navigationButtonWidthScaled =
+        WindowScale::size(parent_, navigationButtonWidth);
+    const int navigationButtonHeightScaled =
+        WindowScale::size(parent_, navigationButtonHeight);
     const int sideMargin = WindowScale::size(parent_, 8);
     const int bottomMargin = WindowScale::size(parent_, 16);
     const int buttonGap = WindowScale::size(parent_, 8);
-    const int buttonY = std::max(
-        0, clientHeight - navigationButtonHeight - bottomMargin);
+    const int actionButtonY = std::max(
+        0, clientHeight - actionButtonHeight - bottomMargin);
+    const int navigationButtonY = std::max(
+        0, clientHeight - navigationButtonHeightScaled - bottomMargin);
     const int filterMarginScaled = WindowScale::size(parent_, filterMargin);
     const int filterGapScaled = WindowScale::size(parent_, filterButtonGap);
     const int labelTop = WindowScale::size(parent_, filterControlTop);
@@ -721,36 +730,37 @@ void SignalsPage::positionControls() {
     if (backButton_ != nullptr) {
         MoveWindow(
             backButton_, std::max(0, (clientWidth -
-                (3 * navigationButtonWidth + 2 * buttonGap)) / 2),
-            buttonY, navigationButtonWidth, navigationButtonHeight, TRUE);
+                (3 * actionButtonWidth + 2 * buttonGap)) / 2),
+            actionButtonY, actionButtonWidth, actionButtonHeight, TRUE);
     }
     const int chartButtonsLeft = std::max(
         0, (clientWidth -
-            (3 * navigationButtonWidth + 2 * buttonGap)) / 2);
+            (3 * actionButtonWidth + 2 * buttonGap)) / 2);
     if (chart20Button_ != nullptr) {
         MoveWindow(
             chart20Button_,
-            chartButtonsLeft + navigationButtonWidth + buttonGap,
-            buttonY, navigationButtonWidth, navigationButtonHeight, TRUE);
+            chartButtonsLeft + actionButtonWidth + buttonGap,
+            actionButtonY, actionButtonWidth, actionButtonHeight, TRUE);
     }
     if (chart60Button_ != nullptr) {
         MoveWindow(
             chart60Button_,
-            chartButtonsLeft + 2 * (navigationButtonWidth + buttonGap),
-            buttonY, navigationButtonWidth, navigationButtonHeight, TRUE);
+            chartButtonsLeft + 2 * (actionButtonWidth + buttonGap),
+            actionButtonY, actionButtonWidth, actionButtonHeight, TRUE);
     }
     if (previousPageButton_ != nullptr) {
         MoveWindow(
-            previousPageButton_, sideMargin, buttonY,
-            navigationButtonWidth, navigationButtonHeight, TRUE);
+            previousPageButton_, sideMargin, navigationButtonY,
+            navigationButtonWidthScaled, navigationButtonHeightScaled, TRUE);
     }
     if (nextPageButton_ != nullptr) {
         MoveWindow(
             nextPageButton_,
             std::max(
                 sideMargin,
-                clientWidth - navigationButtonWidth - sideMargin),
-            buttonY, navigationButtonWidth, navigationButtonHeight, TRUE);
+                clientWidth - navigationButtonWidthScaled - sideMargin),
+            navigationButtonY, navigationButtonWidthScaled,
+            navigationButtonHeightScaled, TRUE);
     }
 
     std::vector<HWND> controls{
@@ -935,10 +945,21 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
 
     SetTextColor(deviceContext, RGB(0, 0, 0));
     const std::wstring pageLabel =
-        L"Strona " + std::to_wstring(currentPage_ + 1);
-    RECT pageBounds = clientArea;
-    pageBounds.top = tableArea.bottom;
-    pageBounds.bottom = clientArea.bottom;
+        L"Strona " + std::to_wstring(currentPage_ + 1) + L" z " +
+        std::to_wstring(std::max<std::size_t>(1, pageCount_));
+    const LONG pageLabelWidth =
+        WindowScale::size(parent_, navigationLabelWidth);
+    const LONG pageLabelHeight =
+        WindowScale::size(parent_, navigationLabelHeight);
+    const LONG pageLabelLeft =
+        clientArea.left +
+        (clientArea.right - clientArea.left - pageLabelWidth) / 2;
+    RECT pageBounds{
+        pageLabelLeft,
+        clientArea.bottom - WindowScale::size(parent_, 32),
+        pageLabelLeft + pageLabelWidth,
+        clientArea.bottom - WindowScale::size(parent_, 32) + pageLabelHeight
+    };
     DrawTextW(
         deviceContext, pageLabel.c_str(), -1, &pageBounds,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -953,12 +974,14 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
 void SignalsPage::loadCurrentPage() {
     std::vector<SignalReportEntry> receivedSignals;
     bool receivedHasNextPage = false;
+    std::size_t receivedPageCount = 1;
     std::string error;
     if (!CandleHistoryClient::fetchSignalPage(
             appliedStartDate_, appliedEndDate_, currentPage_, appliedFilters_,
-            receivedSignals, receivedHasNextPage, error)) {
+            receivedSignals, receivedHasNextPage, receivedPageCount, error)) {
         signals_.clear();
         hasNextPage_ = false;
+        pageCount_ = 1;
         ErrorLogger::error(error);
         status_ = std::move(error);
         createDetailsButtons();
@@ -968,6 +991,7 @@ void SignalsPage::loadCurrentPage() {
 
     signals_ = std::move(receivedSignals);
     hasNextPage_ = receivedHasNextPage;
+    pageCount_ = receivedPageCount;
     status_.clear();
     if (!createDetailsButtons()) {
         status_ = "Nie udało się utworzyć przycisków szczegółów.";
@@ -1251,12 +1275,12 @@ void SignalsPage::drawDetails(
     }
 
     HFONT regularFont = CreateFontW(
-        -WindowScale::size(parent_, 14), 0, 0, 0, FW_NORMAL,
+        -WindowScale::size(parent_, 8), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
     HFONT boldFont = CreateFontW(
-        -WindowScale::size(parent_, 14), 0, 0, 0, FW_BOLD,
+        -WindowScale::size(parent_, 8), 0, 0, 0, FW_BOLD,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
@@ -1272,12 +1296,21 @@ void SignalsPage::drawDetails(
             &clientArea, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
+    HFONT chartFont = CreateFontW(
+        -WindowScale::size(parent_, 14), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (chartFont == nullptr) {
+        ErrorLogger::warning(
+            "Nie udało się utworzyć czcionki wykresu szczegółów sygnału.");
+    }
 
     const HGDIOBJ previousFont = SelectObject(deviceContext, boldFont);
     SetTextColor(deviceContext, RGB(0, 0, 0));
     RECT titleBounds = clientArea;
     titleBounds.bottom =
-        titleBounds.top + WindowScale::size(parent_, 44);
+        titleBounds.top + WindowScale::size(parent_, 28);
     DrawTextW(
         deviceContext, L"Szczegóły sygnału", -1, &titleBounds,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1285,7 +1318,7 @@ void SignalsPage::drawDetails(
     RECT textBounds = clientArea;
     textBounds.left += WindowScale::size(parent_, 24);
     textBounds.right -= WindowScale::size(parent_, 24);
-    LONG nextLine = titleBounds.bottom + WindowScale::size(parent_, 20);
+    LONG nextLine = titleBounds.bottom + WindowScale::size(parent_, 8);
     const bool has20MinuteResult =
         !details_.deal100Pln20.empty() &&
         !details_.saldo20.empty() &&
@@ -1297,17 +1330,17 @@ void SignalsPage::drawDetails(
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
             {{L"Salda i wyniki zostaną obliczone po zebraniu danych z 60 minut.", false}},
-            regularFont, boldFont, WindowScale::size(parent_, 6));
+            regularFont, boldFont, WindowScale::size(parent_, 2));
     } else if (!has20MinuteResult) {
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
             {{L"Brak kompletnego wyniku dla okna 20-minutowego.", false}},
-            regularFont, boldFont, WindowScale::size(parent_, 6));
+            regularFont, boldFont, WindowScale::size(parent_, 2));
     } else if (sign20 == 2) {
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
             {{L"Wartość wyniku 20-minutowego jest nieprawidłowa.", false}},
-            regularFont, boldFont, WindowScale::size(parent_, 6));
+            regularFont, boldFont, WindowScale::size(parent_, 2));
     } else {
         const COLORREF resultColor = sign20 > 0
             ? RGB(0, 128, 0)
@@ -1337,16 +1370,16 @@ void SignalsPage::drawDetails(
                  {L"; wystąpiło w", false},
                  {bestCandle20Minute + L".", true},
                  {L"minucie.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
             nextLine = drawWrappedParagraph(
                 deviceContext, textBounds,
-                nextLine + WindowScale::size(parent_, 12),
+                nextLine + WindowScale::size(parent_, 3),
                 {{L"Przy inwestycji 100 zł zysk wyniósł", false},
                  {deal, true, resultColor},
                  {L"przy spreadzie wynoszącym", false},
                  {averageSpread, true},
                  {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
         } else if (sign20 < 0) {
             nextLine = drawWrappedParagraph(
                 deviceContext, textBounds, nextLine,
@@ -1355,27 +1388,27 @@ void SignalsPage::drawDetails(
                  {L"; wystąpiło w", false},
                  {bestCandle20Minute + L".", true},
                  {L"minucie.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
             nextLine = drawWrappedParagraph(
                 deviceContext, textBounds,
-                nextLine + WindowScale::size(parent_, 12),
+                nextLine + WindowScale::size(parent_, 3),
                 {{L"Przy inwestycji 100 zł strata wyniosła", false},
                  {deal, true, resultColor},
                  {L"przy spreadzie wynoszącym", false},
                  {averageSpread, true},
                  {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
         } else {
             nextLine = drawWrappedParagraph(
                 deviceContext, textBounds, nextLine,
                 {{L"Sygnał nie odnotował ani zysku, ani straty w najlepszym możliwym przypadku w ciągu 20 najbliższych minut przy spreadzie wynoszącym", false},
                  {averageSpread, true},
                  {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
         }
     }
 
-    nextLine += WindowScale::size(parent_, 16);
+    nextLine += WindowScale::size(parent_, 4);
     if (!details_.potentialCalculated ||
         details_.bestCandle60Minute.empty() ||
         details_.saldo60.empty() ||
@@ -1383,14 +1416,14 @@ void SignalsPage::drawDetails(
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
             {{L"Wynik agregowany dla 60 minut jest jeszcze niedostępny.", false}},
-            regularFont, boldFont, WindowScale::size(parent_, 6));
+            regularFont, boldFont, WindowScale::size(parent_, 2));
     } else {
         const int sign60 = decimalSign(details_.deal100Pln60);
         if (sign60 == 2) {
             nextLine = drawWrappedParagraph(
                 deviceContext, textBounds, nextLine,
                 {{L"Wartość wyniku dla 60 minut jest nieprawidłowa.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 6));
+                regularFont, boldFont, WindowScale::size(parent_, 2));
         } else {
             std::wstring bestCandle60Minute;
             std::wstring saldo60;
@@ -1414,7 +1447,7 @@ void SignalsPage::drawDetails(
                     {{L"Saldo agregowane dla 60 minut wyniosło", false},
                      {saldo60, true, resultColor60},
                      {L".", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 6));
+                    regularFont, boldFont, WindowScale::size(parent_, 2));
             } else {
                 nextLine = drawWrappedParagraph(
                     deviceContext, textBounds, nextLine,
@@ -1423,14 +1456,14 @@ void SignalsPage::drawDetails(
                      {L"; saldo wyniosło", false},
                      {saldo60, true, resultColor60},
                      {L".", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 6));
+                    regularFont, boldFont, WindowScale::size(parent_, 2));
                 nextLine = drawWrappedParagraph(
                     deviceContext, textBounds,
-                    nextLine + WindowScale::size(parent_, 8),
+                    nextLine + WindowScale::size(parent_, 2),
                     {{L"Szacowany wynik przy zaangażowaniu 100 zł wyniósł", false},
                      {deal100Pln60, true, resultColor60},
                      {L"zł.", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 6));
+                    regularFont, boldFont, WindowScale::size(parent_, 2));
             }
         }
     }
@@ -1438,14 +1471,19 @@ void SignalsPage::drawDetails(
     RECT chartArea = clientArea;
     chartArea.top = std::min(
         chartArea.bottom,
-        nextLine + WindowScale::size(parent_, 8));
+        nextLine + WindowScale::size(parent_, 2));
     chartArea.bottom = std::max(
         chartArea.top,
         clientArea.bottom -
             WindowScale::size(parent_, pageButtonHeight + 36));
+    SelectObject(
+        deviceContext,
+        chartFont == nullptr ? previousFont : chartFont);
     drawPotentialChart(deviceContext, chartArea);
-
     SelectObject(deviceContext, previousFont);
+    if (chartFont != nullptr) {
+        DeleteObject(chartFont);
+    }
     DeleteObject(regularFont);
     DeleteObject(boldFont);
 }
@@ -1467,8 +1505,36 @@ void SignalsPage::drawPotentialChart(
         deviceContext, chartTitle.c_str(), -1, &titleBounds,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    const std::string& averageSaldo = chartWindowMinutes_ == 20
+        ? details_.averageSaldo20Minutes
+        : details_.averageSaldo60Minutes;
+    std::wstring averageValue;
+    if (
+        averageSaldo.empty() ||
+        !convertUtf8ToWide(averageSaldo, averageValue)) {
+        averageValue = L"--";
+    } else {
+        std::replace(
+            averageValue.begin(), averageValue.end(), L'.', L',');
+    }
+    const std::wstring averageText =
+        L"Średnie saldo\n" + averageValue;
+    RECT averageBounds{
+        chartArea.right - WindowScale::size(parent_, 124),
+        chartArea.top + WindowScale::size(parent_, 26),
+        chartArea.right - WindowScale::size(parent_, 4),
+        std::max(
+            chartArea.top + WindowScale::size(parent_, 26),
+            chartArea.bottom - WindowScale::size(parent_, 42))
+    };
+    DrawTextW(
+        deviceContext, averageText.c_str(), -1, &averageBounds,
+        DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+
     RECT messageBounds = chartArea;
     messageBounds.top += WindowScale::size(parent_, 26);
+    messageBounds.right =
+        averageBounds.left - WindowScale::size(parent_, 6);
     if (!details_.potentialCalculated) {
         DrawTextW(
             deviceContext,
@@ -1520,7 +1586,7 @@ void SignalsPage::drawPotentialChart(
     RECT plotArea{
         chartArea.left + WindowScale::size(parent_, 92),
         chartArea.top + WindowScale::size(parent_, 34),
-        chartArea.right - WindowScale::size(parent_, 20),
+        chartArea.right - WindowScale::size(parent_, 132),
         chartArea.bottom - WindowScale::size(parent_, 48)
     };
     if (plotArea.right - plotArea.left < WindowScale::size(parent_, 120) ||

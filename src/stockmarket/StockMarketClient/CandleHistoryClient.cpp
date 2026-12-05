@@ -2457,14 +2457,26 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     std::size_t page,
     const std::vector<std::string>& columns,
     const std::map<std::string, std::vector<std::string>>& filters,
+    int candleMinute,
     TransactionReportPage& report,
     std::string& error) {
     if (page > 1000000) {
         error = "Numer strony raportu transakcji jest poza dozwolonym zakresem.";
         return false;
     }
-    if (columns.empty() || columns.size() > 20) {
-        error = "Raport transakcji musi zawierać od 1 do 20 kolumn.";
+    if (columns.empty() || columns.size() > 28) {
+        error = "Raport transakcji musi zawierać od 1 do 28 kolumn.";
+        return false;
+    }
+    const bool hasSelectedCandleColumn =
+        std::find(
+            columns.begin(), columns.end(), "selected_candle_balance") !=
+        columns.end();
+    if (
+        candleMinute < 0 || candleMinute > 60 ||
+        hasSelectedCandleColumn != (candleMinute != 0)) {
+        error =
+            "Saldo wybranej minuty wymaga numeru świecy od 1 do 60.";
         return false;
     }
 
@@ -2492,7 +2504,12 @@ bool CandleHistoryClient::fetchTransactionReportPage(
         }
         requestBody.push_back(']');
     }
-    requestBody += "}}";
+    requestBody += "}";
+    if (candleMinute != 0) {
+        requestBody += ",\"candle_minute\":" +
+            std::to_string(candleMinute);
+    }
+    requestBody += "}";
 
     const std::wstring requestPath =
         L"/api/reports/transactions/filtered?start_date=" +
@@ -2524,11 +2541,25 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     };
 
     std::string_view hasNextPageText;
+    std::string_view pageCountText;
     std::string_view rowCountText;
     if (!readLine(hasNextPageText) ||
         (hasNextPageText != "0" && hasNextPageText != "1") ||
+        !readLine(pageCountText) ||
         !readLine(rowCountText)) {
         error = "Lokalne API zwróciło nieprawidłowy nagłówek raportu.";
+        return false;
+    }
+
+    std::size_t pageCount = 0;
+    const auto pageCountResult = std::from_chars(
+        pageCountText.data(), pageCountText.data() + pageCountText.size(),
+        pageCount);
+    if (
+        pageCountResult.ec != std::errc{} ||
+        pageCountResult.ptr != pageCountText.data() + pageCountText.size() ||
+        pageCount == 0) {
+        error = "Lokalne API zwróciło nieprawidłową liczbę stron raportu.";
         return false;
     }
 
@@ -2545,6 +2576,7 @@ bool CandleHistoryClient::fetchTransactionReportPage(
 
     TransactionReportPage receivedReport;
     receivedReport.hasNextPage = hasNextPageText == "1";
+    receivedReport.pageCount = pageCount;
     receivedReport.rows.reserve(rowCount);
     for (std::size_t index = 0; index < rowCount; ++index) {
         std::string_view rowText;
@@ -2754,6 +2786,7 @@ bool CandleHistoryClient::fetchSignalPage(
     const std::map<std::string, std::vector<std::string>>& filters,
     std::vector<SignalReportEntry>& signals,
     bool& hasNextPage,
+    std::size_t& pageCount,
     std::string& error) {
     if (page > 1000000 ||
         page > static_cast<std::size_t>(
@@ -2836,10 +2869,33 @@ bool CandleHistoryClient::fetchSignalPage(
         return false;
     }
 
+    if (headerEnd == std::string::npos) {
+        error = "Lokalne API nie zwróciło liczby stron sygnałów.";
+        return false;
+    }
+    const std::size_t pageCountEnd =
+        response.find('\n', headerEnd + 1);
+    const std::string_view pageCountText =
+        pageCountEnd == std::string::npos
+            ? std::string_view(response).substr(headerEnd + 1)
+            : std::string_view(response).substr(
+                  headerEnd + 1, pageCountEnd - headerEnd - 1);
+    std::size_t receivedPageCount = 0;
+    const auto pageCountResult = std::from_chars(
+        pageCountText.data(), pageCountText.data() + pageCountText.size(),
+        receivedPageCount);
+    if (
+        pageCountResult.ec != std::errc{} ||
+        pageCountResult.ptr != pageCountText.data() + pageCountText.size() ||
+        receivedPageCount == 0) {
+        error = "Lokalne API zwróciło nieprawidłową liczbę stron sygnałów.";
+        return false;
+    }
+
     std::vector<SignalReportEntry> receivedSignals;
-    std::size_t lineStart = headerEnd == std::string::npos
+    std::size_t lineStart = pageCountEnd == std::string::npos
         ? response.size()
-        : headerEnd + 1;
+        : pageCountEnd + 1;
     while (lineStart < response.size()) {
         const std::size_t lineEnd = response.find('\n', lineStart);
         const std::size_t effectiveEnd =
@@ -2867,6 +2923,7 @@ bool CandleHistoryClient::fetchSignalPage(
 
     signals = std::move(receivedSignals);
     hasNextPage = hasNextPageText == "1";
+    pageCount = receivedPageCount;
     return true;
 }
 
@@ -2938,7 +2995,7 @@ bool CandleHistoryClient::fetchSignalPotential(
     }
 
     SignalPotentialDetails receivedDetails;
-    constexpr std::size_t summaryFieldCount = 7;
+    constexpr std::size_t summaryFieldCount = 9;
     constexpr std::size_t candleBalanceCount = 60;
     std::array<std::string*, summaryFieldCount> summaryFields = {
         &receivedDetails.saldo20,
@@ -2947,7 +3004,9 @@ bool CandleHistoryClient::fetchSignalPotential(
         &receivedDetails.averageSpread,
         &receivedDetails.bestCandle60Minute,
         &receivedDetails.saldo60,
-        &receivedDetails.deal100Pln60
+        &receivedDetails.deal100Pln60,
+        &receivedDetails.averageSaldo20Minutes,
+        &receivedDetails.averageSaldo60Minutes
     };
     constexpr std::size_t statusFieldIndex = summaryFieldCount;
     constexpr std::size_t candleBalanceStartIndex = statusFieldIndex + 1;

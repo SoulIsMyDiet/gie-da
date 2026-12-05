@@ -37,6 +37,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertIsNone(result["saldo60can"])
         self.assertIsNone(result["saldo_10aggr_candles"])
         self.assertIsNone(result["saldo_20_aggr_candles"])
+        self.assertIsNone(result["average_saldo_20_minutes"])
 
     def test_long_aggregates_highest_high_and_records_candle_number(self) -> None:
         """Salda agregowane LONG wybierają najwyższe high w oknie."""
@@ -50,6 +51,9 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
 
         self.assertEqual(result["saldo_10aggr_candles"], Decimal("-0.0002"))
         self.assertEqual(result["saldo_20_aggr_candles"], Decimal("0.0017"))
+        self.assertEqual(
+            result["average_saldo_20_minutes"], Decimal("-0.00010")
+        )
         self.assertEqual(result["best_candle_20_minute"], 13)
         self.assertEqual(result["100zl_deal_20"], Decimal("4.63636"))
 
@@ -80,6 +84,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(result["saldo5can"], Decimal("-0.0002"))
         self.assertEqual(result["saldo_10aggr_candles"], Decimal("-0.0002"))
         self.assertIsNone(result["saldo_20_aggr_candles"])
+        self.assertIsNone(result["average_saldo_20_minutes"])
         self.assertIsNone(result["best_candle_20_minute"])
         self.assertIsNone(result["100zl_deal_20"])
         self.assertIsNone(result["saldo_60_aggr_candles"])
@@ -100,6 +105,12 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
 
         self.assertEqual(result["saldo1can"], Decimal("-0.0002"))
         self.assertEqual(result["saldo60can"], Decimal("0.0017"))
+        self.assertEqual(
+            result["average_saldo_20_minutes"], Decimal("-0.00020")
+        )
+        self.assertEqual(
+            result["average_saldo_60_minutes"], Decimal("-0.00016")
+        )
         self.assertEqual(
             [
                 key
@@ -131,6 +142,23 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(result["saldo_10aggr_candles"], Decimal("-0.0002"))
         self.assertEqual(result["best_candle_20_minute"], 13)
         self.assertEqual(result["best_candle_60_minute"], 43)
+        self.assertEqual(
+            result["average_saldo_20_minutes"], Decimal("-0.00009")
+        )
+        self.assertEqual(
+            result["average_saldo_60_minutes"], Decimal("-0.00011")
+        )
+
+    def test_empty_windows_keep_average_balances_null(self) -> None:
+        """Okno bez żadnego dostępnego salda nie zapisuje sztucznego zera."""
+        result = self.calculator.calculate(
+            "long",
+            self.entry_price,
+            [None] * 60,
+        )
+
+        self.assertIsNone(result["average_saldo_20_minutes"])
+        self.assertIsNone(result["average_saldo_60_minutes"])
 
     def test_60_candle_window_records_best_candle_number(self) -> None:
         """Okno 60 świec zapisuje numer świecy z najlepszym ekstremum."""
@@ -153,6 +181,12 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(result["saldo_60_aggr_candles"], Decimal("0.0027"))
         self.assertEqual(result["best_candle_60_minute"], 43)
         self.assertEqual(result["100zl_deal_60"], Decimal("7.36363"))
+        self.assertEqual(
+            result["average_saldo_20_minutes"], Decimal("-0.00010")
+        )
+        self.assertEqual(
+            result["average_saldo_60_minutes"], Decimal("-0.00012")
+        )
 
     def test_60_candle_window_uses_lowest_low_for_short(self) -> None:
         """Okno 60 świec SHORT wybiera najniższe low."""
@@ -271,6 +305,12 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(legacy_update_values[59], Decimal("-0.00020"))
         self.assertEqual(legacy_update_values[65], Decimal("0.0027"))
         self.assertEqual(legacy_update_values[62], 13)
+        self.assertEqual(
+            legacy_update_values[67], Decimal("-0.00010")
+        )
+        self.assertEqual(
+            legacy_update_values[68], Decimal("-0.00011")
+        )
         self.assertEqual(legacy_update_values[-1], 5230)
         self.assertEqual(ibkr_update_values[-1], 5231)
 
