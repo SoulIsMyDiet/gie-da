@@ -56,6 +56,13 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
+     * Ustawia kursor w formie łapki nad nagłówkiem lub podsumowaniem tabeli.
+     * @param window Okno, nad którym znajduje się kursor.
+     * @return true, jeśli kursor znajduje się nad obsługiwanym obszarem tabeli.
+     */
+    bool handleSetCursor(HWND window) const;
+
+    /**
      * Dopasowuje układ i czcionki kontrolek do rozmiaru okna.
      * @return Brak (funkcja zmienia położenie kontrolek).
      */

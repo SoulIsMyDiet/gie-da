@@ -66,12 +66,12 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status",
      L"Status sygnału\nprocentowo udane", 2, true},
-    {"saldo_20_aggr_candles", L"Najwyższa wartość 20 minut", 4, false},
+    {"saldo_20_aggr_candles", L"Najwyższa wartość 20 minut", 2, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
-    {"deal_20", L"Wartość z 20 minut (100 zł)", 4, true},
-    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 4, false},
+    {"deal_20", L"Wartość z 20 minut (100 zł)", 2, true},
+    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 2, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
-    {"deal_60", L"Wartość z 60 minut (100 zł)", 4, false},
+    {"deal_60", L"Wartość z 60 minut (100 zł)", 2, false},
     {"ai_name", L"Nazwa AI weryfikującego", 4, true},
     {"mode", L"Mode", 2, true},
     {"ai_decision_status", L"Status według AI", 2, false},
@@ -79,7 +79,7 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"ai_decision", L"Decyzja AI", 2, true},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
-    {"transaction_100zl_deal", L"Wartość transakcji (100 zł)", 4, true},
+    {"transaction_100zl_deal", L"Wartość transakcji (100 zł)", 2, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
     {"time_from_open_to_close", L"Czas od otwarcia do zamknięcia", 1, false},
     {"transaction_status",
@@ -88,8 +88,8 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"transaction_id", L"ID transakcji", 2, false, false},
     {"average_spread", L"Spread stały", 4, false, false},
     {"true_spread", L"Spread rzeczywisty", 4, false, false},
-    {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
-    {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
+    {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 2, false, false},
+    {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 2, false, false},
     {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
 }};
 
@@ -676,6 +676,62 @@ bool TransactionsPage::handleCommand(
 }
 
 /**
+ * Ustawia kursor nad nagłówkiem lub podsumowaniem, które mają tooltipy.
+ * @param window Okno, nad którym znajduje się kursor.
+ * @return true, jeśli kursor znajduje się nad obsługiwanym obszarem tabeli.
+ */
+bool TransactionsPage::handleSetCursor(HWND window) const {
+    if (
+        !visible_ || !generated_ || !status_.empty() ||
+        window != parent_ || appliedColumns_.empty()) {
+        return false;
+    }
+
+    POINT cursorPosition{};
+    if (!GetCursorPos(&cursorPosition) ||
+        !ScreenToClient(parent_, &cursorPosition)) {
+        return false;
+    }
+
+    RECT clientArea{};
+    GetClientRect(parent_, &clientArea);
+    const LONG tableTop =
+        clientArea.top + calculateTableTop(parent_, openFilterLists_);
+    const LONG tableBottom = std::max(
+        tableTop,
+        clientArea.bottom - WindowScale::size(parent_, formMargin));
+    const LONG rowHeight = std::max<LONG>(
+        1, (tableBottom - tableTop) / 12);
+    int totalWeight = 0;
+    for (const std::string& key : appliedColumns_) {
+        totalWeight += reportColumnWidthWeight(key);
+    }
+    LONG left = clientArea.left;
+    LONG assignedWidth = 0;
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        const LONG width = index + 1 == appliedColumns_.size()
+            ? clientArea.right - clientArea.left - assignedWidth
+            : (clientArea.right - clientArea.left) *
+                reportColumnWidthWeight(appliedColumns_[index]) /
+                totalWeight;
+        const bool inTargetRow =
+            (cursorPosition.y >= tableTop &&
+             cursorPosition.y < tableTop + rowHeight) ||
+            (cursorPosition.y >= tableTop + rowHeight * 11 &&
+             cursorPosition.y < tableTop + rowHeight * 12);
+        if (
+            inTargetRow && cursorPosition.x >= left &&
+            cursorPosition.x < left + width) {
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+            return true;
+        }
+        left += width;
+        assignedWidth += width;
+    }
+    return false;
+}
+
+/**
  * Rozmieszcza daty, siatkę filtrów, otwarte listy opcji i przyciski nawigacji.
  */
 void TransactionsPage::positionControls() {
@@ -892,8 +948,8 @@ void TransactionsPage::updateHeaderTooltips() {
         totalWeight += reportColumnWidthWeight(key);
     }
 
-    tooltipTexts_.reserve(appliedColumns_.size());
-    activeTooltipIds_.reserve(appliedColumns_.size());
+    tooltipTexts_.reserve(appliedColumns_.size() * 2);
+    activeTooltipIds_.reserve(appliedColumns_.size() * 2);
     LONG columnLeft = clientArea.left;
     LONG assignedWidth = 0;
     for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
@@ -940,6 +996,54 @@ void TransactionsPage::updateHeaderTooltips() {
         } else {
             ErrorLogger::warning(
                 "Nie udało się dodać tooltipu nagłówka tabeli.");
+        }
+        columnLeft += columnWidth;
+        assignedWidth += columnWidth;
+    }
+
+    const LONG summaryTop = tableTop + rowHeight * 11;
+    columnLeft = clientArea.left;
+    assignedWidth = 0;
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        const LONG columnWidth = index + 1 == appliedColumns_.size()
+            ? totalWidth - assignedWidth
+            : totalWidth * reportColumnWidthWeight(appliedColumns_[index]) /
+                totalWeight;
+        const std::string value =
+            index < report_.summary.size() ? report_.summary[index] : "";
+        std::wstring summaryText;
+        if (!value.empty() && convertUtf8ToWide(value, summaryText)) {
+            const auto key = appliedColumns_[index];
+            if (key == "signal_status" || key == "transaction_status") {
+                const std::size_t percentPosition = summaryText.find(L'%');
+                if (percentPosition != std::wstring::npos) {
+                    summaryText = summaryText.substr(0, percentPosition);
+                    if (!summaryText.empty() && summaryText.front() == L'+') {
+                        summaryText.erase(summaryText.begin());
+                    }
+                    summaryText += L'%';
+                }
+            }
+            tooltipTexts_.push_back(std::move(summaryText));
+            TOOLINFOW toolInfo{};
+            toolInfo.cbSize = sizeof(toolInfo);
+            toolInfo.uFlags = TTF_SUBCLASS;
+            toolInfo.hwnd = parent_;
+            toolInfo.uId = static_cast<UINT_PTR>(
+                appliedColumns_.size() + index + 1);
+            toolInfo.rect = {
+                columnLeft, summaryTop,
+                columnLeft + columnWidth, summaryTop + rowHeight};
+            toolInfo.lpszText = const_cast<LPWSTR>(
+                tooltipTexts_.back().c_str());
+            if (SendMessageW(
+                    tooltipWindow_, TTM_ADDTOOLW, 0,
+                    reinterpret_cast<LPARAM>(&toolInfo))) {
+                activeTooltipIds_.push_back(toolInfo.uId);
+            } else {
+                ErrorLogger::warning(
+                    "Nie udało się dodać tooltipu podsumowania tabeli.");
+            }
         }
         columnLeft += columnWidth;
         assignedWidth += columnWidth;
@@ -1175,6 +1279,18 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         std::wstring wideValue;
         if (!convertUtf8ToWide(value, wideValue)) {
             wideValue = L"Nieprawidłowy tekst";
+        }
+        if (
+            appliedColumns_[columnIndex] == "signal_status" ||
+            appliedColumns_[columnIndex] == "transaction_status") {
+            const std::size_t percentPosition = wideValue.find(L'%');
+            if (percentPosition != std::wstring::npos) {
+                wideValue = wideValue.substr(0, percentPosition);
+                if (!wideValue.empty() && wideValue.front() == L'+') {
+                    wideValue.erase(wideValue.begin());
+                }
+                wideValue += L'%';
+            }
         }
         RECT cell{
             columnLeft + padding, summaryTop,
