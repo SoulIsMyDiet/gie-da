@@ -5,6 +5,7 @@
 
 #include <string>
 #include <vector>
+#include <map>
 
 #include "CandleHistoryClient.h"
 
@@ -13,7 +14,7 @@ public:
     ~SignalsPage();
 
     /**
-     * Tworzy przyciski paginacji widoku sygnałów.
+     * Tworzy kontrolki filtrów, dat, tabeli i paginacji sygnałów.
      * @param instance Instancja aplikacji Windows.
      * @param parent Okno nadrzędne dla utworzonych kontrolek.
      * @return true, jeśli oba przyciski utworzono poprawnie.
@@ -21,7 +22,7 @@ public:
     bool create(HINSTANCE instance, HWND parent);
 
     /**
-     * Otwiera widok i pobiera najnowszą stronę sygnałów.
+     * Otwiera widok, ładuje filtry i pobiera stronę sygnałów.
      */
     void open();
 
@@ -36,7 +37,7 @@ public:
     bool isVisible() const;
 
     /**
-     * Obsługuje kliknięcia przycisków poprzedniej i następnej strony.
+     * Obsługuje filtry, generowanie raportu i zmianę strony.
      * @param controlId Identyfikator klikniętej kontrolki.
      * @param notificationCode Kod powiadomienia Windows.
      * @return true, jeśli komunikat należał do tego widoku.
@@ -44,7 +45,7 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
-     * Ustawia przyciski paginacji na dole okna.
+     * Rozmieszcza filtry, tabelę, szczegóły i przyciski paginacji.
      */
     void positionControls();
 
@@ -58,6 +59,17 @@ private:
      * Pobiera aktualną stronę sygnałów i aktualizuje stan widoku.
      */
     void loadCurrentPage();
+
+    /**
+     * Pobiera opcje list i wypełnia nimi multiselecty.
+     * @return true, jeśli wszystkie listy zostały przygotowane.
+     */
+    bool loadFilterOptions();
+
+    /**
+     * Odczytuje zakres dat i zaznaczenia, po czym pobiera pierwszą stronę.
+     */
+    void generateReport();
 
     /**
      * Pokazuje lub ukrywa przyciski paginacji.
@@ -91,10 +103,24 @@ private:
     HWND parent_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
+    HWND fromDateLabel_ = nullptr;
+    HWND fromDatePicker_ = nullptr;
+    HWND toDateLabel_ = nullptr;
+    HWND toDatePicker_ = nullptr;
+    HWND generateButton_ = nullptr;
     HWND backButton_ = nullptr;
     HWND chart20Button_ = nullptr;
     HWND chart60Button_ = nullptr;
     std::vector<HWND> detailsButtons_;
+    std::vector<HWND> filterButtons_;
+    std::vector<HWND> filterLists_;
+    std::vector<bool> openFilterLists_;
+    std::map<std::string, std::vector<TransactionReportFilterOption>>
+        filterOptions_;
+    std::map<std::string, std::vector<std::string>> appliedFilters_;
+    std::string appliedStartDate_;
+    std::string appliedEndDate_;
+    bool filterOptionsLoaded_ = false;
     bool visible_ = false;
     bool detailsVisible_ = false;
     bool hasNextPage_ = false;
@@ -106,4 +132,6 @@ private:
     std::string status_;
     HFONT buttonFont_ = nullptr;
     int buttonFontHeight_ = 0;
+    HFONT filterFont_ = nullptr;
+    int filterFontHeight_ = 0;
 };

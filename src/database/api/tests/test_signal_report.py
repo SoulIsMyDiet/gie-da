@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -29,7 +29,7 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
             "EUR/USD",
             "long",
             "Chat-gpt6/EURUSDStrategyV1",
-            "ZGODA",
+            '{"Qwen":"TAK","Claude":"NIE"}',
             "--",
             250,
             '{"reason":"test"}',
@@ -50,7 +50,7 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
             "EUR/USD",
             "long",
             "Chat-gpt6/EURUSDStrategyV1",
-            "ZGODA",
+            '{"Qwen":"TAK","Claude":"NIE"}',
             "--",
             "250",
             '{"reason":"test"}',
@@ -61,12 +61,11 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
     assert "LEFT JOIN signal_potention AS p ON p.signal_id = s.id" in query
     assert "p.`100zl_deal_20`" in query
     assert "CAST(s.price AS CHAR)" not in query
-    assert "LEFT JOIN ai_decisions AS ad" in query
-    assert "GROUP BY t.signal_id" in query
-    assert "ai_summary.accept_count, 0) > 0" in query
-    assert "verification_job.status = 'completed'" in query
+    assert "JSON_OBJECTAGG" in query
+    assert "GROUP BY t.signal_id, t.verifier_id, verifier_name" in query
+    assert "ad.ai_decision = 'accept'" in query
+    assert "WHEN SUM(verifier_totals.accept_count) > 0" in query
     assert "ELSE 'OCZEKUJE'" in query
-    assert "THEN 'ODRZUCENIE'" in query
 
 
 def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
@@ -102,6 +101,71 @@ def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
     assert "REGEXP '^[0-9]+([.][0-9]+)?$'" in query
     assert "JSON_CONTAINS_PATH" in query
     assert parameters[0] == GROK45_V2_STRATEGY_NAME
+
+
+def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() -> None:
+    """Filtruje sygnały po datach, opcjach i dodatnim wyniku obejmującym zero."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, has_next_page = repository.fetch_signal_page(
+            2,
+            date(2026, 11, 1),
+            date(2026, 11, 30),
+            {
+                "product": ["USD/MXN"],
+                "algorithm": ["Claude-sonnet55/USDJPYStrategyV1"],
+                "ai_decision": ["any_yes"],
+                "deal_20_sign": ["positive"],
+            },
+        )
+
+    query, parameters = cursor.execute.call_args.args
+    assert "s.`datetime` >= %s" in query
+    assert "s.`datetime` < %s" in query
+    assert "s.product IN (%s)" in query
+    assert "ELSE s.algorithm_name" in query and "IN (%s)" in query
+    assert "JSON_SEARCH(ai_verifier_summary.decisions" in query
+    assert "p.`100zl_deal_20` >= 0" in query
+    assert parameters == (
+        GROK45_V2_STRATEGY_NAME,
+        date(2026, 11, 1),
+        date(2026, 12, 1),
+        "USD/MXN",
+        GROK45_V2_STRATEGY_NAME,
+        "Claude-sonnet55/USDJPYStrategyV1",
+        16,
+        30,
+    )
+    assert rows == []
+    assert not has_next_page
+
+
+def test_signal_report_options_returns_distinct_products_and_algorithms() -> None:
+    """Udostępnia listy instrumentów i nazw algorytmów do multiselectów."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.side_effect = [
+        [("EUR/USD",), ("USD/MXN",)],
+        [("Claude-sonnet55/USDJPYStrategyV1",)],
+    ]
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        options = repository.fetch_signal_report_options()
+
+    assert options == {
+        "product": ["EUR/USD", "USD/MXN"],
+        "algorithm": ["Claude-sonnet55/USDJPYStrategyV1"],
+    }
+    assert cursor.execute.call_count == 2
 
 
 def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:

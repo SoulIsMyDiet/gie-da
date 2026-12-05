@@ -1,20 +1,25 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commctrl.h>
 
 #include "SignalsPage.h"
 #include "ErrorLogger.h"
 #include "../WindowScale.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <locale>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -25,12 +30,36 @@ constexpr int detailsButtonIdBase = 1400;
 constexpr int backButtonId = 1415;
 constexpr int chart20ButtonId = 1416;
 constexpr int chart60ButtonId = 1417;
+constexpr int fromDateLabelId = 1800;
+constexpr int toDateLabelId = 1801;
+constexpr int fromDatePickerId = 1802;
+constexpr int toDatePickerId = 1803;
+constexpr int generateButtonId = 1804;
+constexpr int firstFilterButtonId = 1810;
+constexpr int firstFilterListId = 1820;
+constexpr int filterButtonHeight = 24;
+constexpr int filterListHeight = 90;
+constexpr int filterButtonGap = 6;
+constexpr int filterMargin = 8;
+constexpr int filterCount = 4;
+constexpr int filterFontHeight = 9;
+constexpr int filterHeaderHeight = 16;
+constexpr int datePickerHeight = 24;
+constexpr int datePickerWidth = 128;
+constexpr int generateButtonWidth = 88;
+constexpr int filterControlTop = 6;
 constexpr int pageButtonWidth = 112;
 constexpr int pageButtonHeight = 36;
 constexpr int detailsButtonHeight = 22;
 constexpr int pageContentBottomMargin = pageButtonHeight + 32;
 constexpr int pageLabelHeight = 20;
-constexpr int signalColumnWidths[] = {20, 12, 22, 18, 16, 12};
+constexpr int signalColumnWidths[] = {14, 10, 14, 32, 18, 12};
+constexpr std::array<const char*, filterCount> signalFilterKeys{{
+    "product", "algorithm", "ai_decision", "deal_20_sign"
+}};
+constexpr std::array<const wchar_t*, filterCount> signalFilterLabels{{
+    L"Produkt", L"Algorytm", L"Decyzja AI", L"Wynik 20 min"
+}};
 
 struct StyledText {
     std::wstring value;
@@ -68,6 +97,118 @@ void drawCell(HDC deviceContext, const std::wstring& text, RECT bounds) {
     DrawTextW(
         deviceContext, text.c_str(), static_cast<int>(text.size()),
         &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/**
+ * Oblicza początek tabeli, zostawiając miejsce na otwartą listę filtrów.
+ */
+LONG calculateSignalTableTop(HWND parent, bool hasOpenFilter) {
+    const LONG labelTop = WindowScale::size(parent, filterControlTop);
+    const LONG labelHeight = WindowScale::size(parent, filterHeaderHeight);
+    const LONG pickerHeight = WindowScale::size(parent, datePickerHeight);
+    const LONG controlGap = WindowScale::size(parent, filterButtonGap);
+    const LONG filterButtonHeightScaled =
+        WindowScale::size(parent, filterButtonHeight);
+    LONG tableTop =
+        labelTop + labelHeight + pickerHeight + controlGap +
+        filterButtonHeightScaled + controlGap;
+    if (hasOpenFilter) {
+        tableTop += WindowScale::size(parent, filterListHeight) + controlGap;
+    }
+    return tableTop;
+}
+
+/**
+ * Formatuje datę kontrolki Windows do formatu YYYY-MM-DD używanego przez API.
+ */
+std::string formatDate(const SYSTEMTIME& date) {
+    char formattedDate[11]{};
+    std::snprintf(
+        formattedDate, sizeof(formattedDate), "%04u-%02u-%02u",
+        static_cast<unsigned int>(date.wYear),
+        static_cast<unsigned int>(date.wMonth),
+        static_cast<unsigned int>(date.wDay));
+    return formattedDate;
+}
+
+/**
+ * Rysuje JSON decyzji z zielonym TAK i czerwonym NIE w jednym wierszu.
+ */
+void drawAiDecisions(
+    HDC deviceContext,
+    const std::string& json,
+    RECT bounds) {
+    std::wstring wideJson;
+    if (!convertUtf8ToWide(json, wideJson)) {
+        SetTextColor(deviceContext, RGB(0, 0, 0));
+        DrawTextW(
+            deviceContext, L"Nieprawidłowy JSON", -1, &bounds,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        return;
+    }
+
+    const int savedContext = SaveDC(deviceContext);
+    if (savedContext != 0) {
+        IntersectClipRect(
+            deviceContext, bounds.left, bounds.top,
+            bounds.right, bounds.bottom);
+    }
+    TEXTMETRICW textMetrics{};
+    GetTextMetricsW(deviceContext, &textMetrics);
+    const LONG textY = bounds.top + std::max<LONG>(
+        0, (bounds.bottom - bounds.top - textMetrics.tmHeight) / 2);
+    LONG textX = bounds.left;
+    std::size_t textStart = 0;
+    while (textStart < wideJson.size()) {
+        const std::size_t yesPosition = wideJson.find(L"TAK", textStart);
+        const std::size_t noPosition = wideJson.find(L"NIE", textStart);
+        const bool hasYes = yesPosition != std::wstring::npos;
+        const bool hasNo = noPosition != std::wstring::npos;
+        const std::size_t decisionPosition =
+            !hasYes ? noPosition
+            : !hasNo ? yesPosition
+            : std::min(yesPosition, noPosition);
+        if (decisionPosition == std::wstring::npos) {
+            const std::wstring remaining = wideJson.substr(textStart);
+            SetTextColor(deviceContext, RGB(0, 0, 0));
+            TextOutW(
+                deviceContext, textX, textY, remaining.c_str(),
+                static_cast<int>(remaining.size()));
+            break;
+        }
+
+        const std::wstring prefix =
+            wideJson.substr(textStart, decisionPosition - textStart);
+        SetTextColor(deviceContext, RGB(0, 0, 0));
+        if (!prefix.empty()) {
+            TextOutW(
+                deviceContext, textX, textY, prefix.c_str(),
+                static_cast<int>(prefix.size()));
+            SIZE prefixSize{};
+            GetTextExtentPoint32W(
+                deviceContext, prefix.c_str(),
+                static_cast<int>(prefix.size()), &prefixSize);
+            textX += prefixSize.cx;
+        }
+
+        const bool isYes = decisionPosition == yesPosition;
+        const std::wstring_view decision = isYes ? L"TAK" : L"NIE";
+        SetTextColor(
+            deviceContext,
+            isYes ? RGB(0, 128, 0) : RGB(200, 0, 0));
+        TextOutW(
+            deviceContext, textX, textY, decision.data(),
+            static_cast<int>(decision.size()));
+        SIZE decisionSize{};
+        GetTextExtentPoint32W(
+            deviceContext, decision.data(),
+            static_cast<int>(decision.size()), &decisionSize);
+        textX += decisionSize.cx;
+        textStart = decisionPosition + decision.size();
+    }
+    if (savedContext != 0) {
+        RestoreDC(deviceContext, savedContext);
+    }
 }
 
 /**
@@ -232,6 +373,9 @@ SignalsPage::~SignalsPage() {
     if (buttonFont_ != nullptr) {
         DeleteObject(buttonFont_);
     }
+    if (filterFont_ != nullptr) {
+        DeleteObject(filterFont_);
+    }
 }
 
 /**
@@ -240,6 +384,83 @@ SignalsPage::~SignalsPage() {
 bool SignalsPage::create(HINSTANCE instance, HWND parent) {
     instance_ = instance;
     parent_ = parent;
+    INITCOMMONCONTROLSEX commonControls{};
+    commonControls.dwSize = sizeof(commonControls);
+    commonControls.dwICC = ICC_DATE_CLASSES;
+    if (!InitCommonControlsEx(&commonControls)) {
+        return false;
+    }
+
+    filterButtons_.resize(filterCount, nullptr);
+    filterLists_.resize(filterCount, nullptr);
+    openFilterLists_.resize(filterCount, false);
+
+    fromDateLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Data od", WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(fromDateLabelId)),
+        instance, nullptr);
+    fromDatePicker_ = CreateWindowExW(
+        0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_SHORTDATECENTURYFORMAT,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(fromDatePickerId)),
+        instance, nullptr);
+    toDateLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Data do", WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(toDateLabelId)),
+        instance, nullptr);
+    toDatePicker_ = CreateWindowExW(
+        0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_SHORTDATECENTURYFORMAT,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(toDatePickerId)),
+        instance, nullptr);
+    generateButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Generuj",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(generateButtonId)),
+        instance, nullptr);
+    if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
+        toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
+        generateButton_ == nullptr) {
+        return false;
+    }
+
+    constexpr wchar_t dateFormat[] = L"dd.MM.yyyy";
+    if (!SendMessageW(
+            fromDatePicker_, DTM_SETFORMATW, 0,
+            reinterpret_cast<LPARAM>(dateFormat)) ||
+        !SendMessageW(
+            toDatePicker_, DTM_SETFORMATW, 0,
+            reinterpret_cast<LPARAM>(dateFormat))) {
+        return false;
+    }
+
+    for (std::size_t index = 0; index < filterCount; ++index) {
+        filterButtons_[index] = CreateWindowExW(
+            0, L"BUTTON", signalFilterLabels[index],
+            WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(
+                firstFilterButtonId + static_cast<int>(index))),
+            instance, nullptr);
+        filterLists_[index] = CreateWindowExW(
+            0, L"LISTBOX", L"",
+            WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_BORDER |
+                LBS_EXTENDEDSEL | LBS_NOTIFY | LBS_HASSTRINGS,
+            0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(
+                firstFilterListId + static_cast<int>(index))),
+            instance, nullptr);
+        if (filterButtons_[index] == nullptr ||
+            filterLists_[index] == nullptr) {
+            return false;
+        }
+    }
+
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"Poprzednia",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
@@ -331,6 +552,7 @@ void SignalsPage::open() {
     visible_ = true;
     detailsVisible_ = false;
     currentPage_ = 0;
+    loadFilterOptions();
     loadCurrentPage();
     updateControls();
 }
@@ -354,8 +576,29 @@ bool SignalsPage::isVisible() const {
  * Obsługuje kliknięcia przycisków poprzedniej i następnej strony.
  */
 bool SignalsPage::handleCommand(int controlId, int notificationCode) {
+    if (notificationCode == LBN_SELCHANGE) {
+        return controlId >= firstFilterListId &&
+            controlId < firstFilterListId + filterCount;
+    }
     if (notificationCode != BN_CLICKED) {
         return false;
+    }
+
+    if (controlId == generateButtonId) {
+        generateReport();
+        return true;
+    }
+    if (controlId >= firstFilterButtonId &&
+        controlId < firstFilterButtonId + filterCount) {
+        const std::size_t filterIndex =
+            static_cast<std::size_t>(controlId - firstFilterButtonId);
+        const bool willOpen = !openFilterLists_[filterIndex];
+        std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
+        openFilterLists_[filterIndex] = willOpen;
+        positionControls();
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return true;
     }
 
     if (controlId == backButtonId) {
@@ -418,6 +661,62 @@ void SignalsPage::positionControls() {
     const int buttonGap = WindowScale::size(parent_, 8);
     const int buttonY = std::max(
         0, clientHeight - navigationButtonHeight - bottomMargin);
+    const int filterMarginScaled = WindowScale::size(parent_, filterMargin);
+    const int filterGapScaled = WindowScale::size(parent_, filterButtonGap);
+    const int labelTop = WindowScale::size(parent_, filterControlTop);
+    const int labelHeightScaled =
+        WindowScale::size(parent_, filterHeaderHeight);
+    const int pickerHeightScaled =
+        WindowScale::size(parent_, datePickerHeight);
+    const int pickerWidthScaled =
+        WindowScale::size(parent_, datePickerWidth);
+    const int pickerY = labelTop + labelHeightScaled;
+    const int generateWidthScaled =
+        WindowScale::size(parent_, generateButtonWidth);
+    const int filterTop =
+        pickerY + pickerHeightScaled + filterGapScaled;
+    const int filterButtonHeightScaled =
+        WindowScale::size(parent_, filterButtonHeight);
+    const int filterListHeightScaled =
+        WindowScale::size(parent_, filterListHeight);
+    const int filterAreaWidth =
+        std::max(1, clientWidth - 2 * filterMarginScaled);
+    const int filterButtonWidth = std::max(
+        1, (filterAreaWidth -
+            filterGapScaled * (filterCount - 1)) / filterCount);
+
+    MoveWindow(
+        fromDateLabel_, filterMarginScaled, labelTop,
+        pickerWidthScaled, labelHeightScaled, TRUE);
+    MoveWindow(
+        fromDatePicker_, filterMarginScaled, pickerY,
+        pickerWidthScaled, pickerHeightScaled, TRUE);
+    const int toDateX =
+        filterMarginScaled + pickerWidthScaled + filterGapScaled;
+    MoveWindow(
+        toDateLabel_, toDateX, labelTop,
+        pickerWidthScaled, labelHeightScaled, TRUE);
+    MoveWindow(
+        toDatePicker_, toDateX, pickerY,
+        pickerWidthScaled, pickerHeightScaled, TRUE);
+    const int generateX = toDateX + pickerWidthScaled + filterGapScaled;
+    MoveWindow(
+        generateButton_, generateX, labelTop,
+        generateWidthScaled,
+        labelHeightScaled + pickerHeightScaled, TRUE);
+
+    for (std::size_t index = 0; index < filterCount; ++index) {
+        const int x = filterMarginScaled +
+            static_cast<int>(index) *
+                (filterButtonWidth + filterGapScaled);
+        MoveWindow(
+            filterButtons_[index], x, filterTop,
+            filterButtonWidth, filterButtonHeightScaled, TRUE);
+        MoveWindow(
+            filterLists_[index], x,
+            filterTop + filterButtonHeightScaled + filterGapScaled,
+            filterButtonWidth, filterListHeightScaled, TRUE);
+    }
 
     if (backButton_ != nullptr) {
         MoveWindow(
@@ -461,12 +760,33 @@ void SignalsPage::positionControls() {
         controls.end(), detailsButtons_.begin(), detailsButtons_.end());
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14, controls);
+    std::vector<HWND> filterControls{
+        fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
+        generateButton_};
+    filterControls.insert(
+        filterControls.end(), filterButtons_.begin(), filterButtons_.end());
+    filterControls.insert(
+        filterControls.end(), filterLists_.begin(), filterLists_.end());
+    WindowScale::updateFont(
+        parent_, filterFont_, filterFontHeight_,
+        filterFontHeight, filterControls);
+    for (HWND list : filterLists_) {
+        SendMessageW(
+            list, WM_SETFONT, reinterpret_cast<WPARAM>(filterFont_), TRUE);
+    }
 
-    const LONG contentBottom = std::max(
-        0, clientHeight - WindowScale::size(parent_, pageContentBottomMargin) -
-               WindowScale::size(parent_, pageLabelHeight));
+    const bool hasOpenFilter = std::any_of(
+        openFilterLists_.begin(), openFilterLists_.end(),
+        [](bool isOpen) { return isOpen; });
+    const LONG tableTop =
+        calculateSignalTableTop(parent_, hasOpenFilter);
+    const LONG contentBottom = std::max<LONG>(
+        tableTop,
+        clientHeight -
+            WindowScale::size(parent_, pageContentBottomMargin));
     const LONG rowHeight = std::max<LONG>(
-        1, contentBottom / static_cast<LONG>(signals_.size() + 1));
+        1, (contentBottom - tableTop) /
+                static_cast<LONG>(signals_.size() + 1));
     const LONG buttonHeight =
         std::min<LONG>(
             WindowScale::size(parent_, detailsButtonHeight),
@@ -481,7 +801,8 @@ void SignalsPage::positionControls() {
             1, clientWidth * signalColumnWidths[5] / 100 -
                    WindowScale::size(parent_, 8));
     for (std::size_t index = 0; index < detailsButtons_.size(); ++index) {
-        const LONG rowTop = rowHeight * static_cast<LONG>(index + 1);
+        const LONG rowTop = tableTop +
+            rowHeight * static_cast<LONG>(index + 1);
         const LONG buttonTop = rowTop + (rowHeight - buttonHeight) / 2;
         MoveWindow(
             detailsButtons_[index], buttonX, buttonTop,
@@ -506,8 +827,15 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
         if (!convertUtf8ToWide(message, wideMessage)) {
             wideMessage = L"Nie można wyświetlić tabeli sygnałów.";
         }
+        RECT messageArea = clientArea;
+        const bool hasOpenFilter = std::any_of(
+            openFilterLists_.begin(), openFilterLists_.end(),
+            [](bool isOpen) { return isOpen; });
+        messageArea.top += calculateSignalTableTop(parent_, hasOpenFilter);
+        messageArea.bottom -= WindowScale::size(
+            parent_, pageContentBottomMargin);
         WindowScale::drawText(
-            deviceContext, parent_, wideMessage, clientArea,
+            deviceContext, parent_, wideMessage, messageArea,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
@@ -526,13 +854,18 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
 
     const HGDIOBJ previousFont = SelectObject(deviceContext, tableFont);
     RECT tableArea = clientArea;
+    const bool hasOpenFilter = std::any_of(
+        openFilterLists_.begin(), openFilterLists_.end(),
+        [](bool isOpen) { return isOpen; });
+    tableArea.top += calculateSignalTableTop(parent_, hasOpenFilter);
     tableArea.bottom = std::max(
-        tableArea.top, tableArea.bottom - WindowScale::size(parent_, 20));
+        tableArea.top,
+        tableArea.bottom - WindowScale::size(parent_, pageContentBottomMargin));
     const LONG rowHeight = std::max<LONG>(
         1, (tableArea.bottom - tableArea.top) /
                static_cast<LONG>(signals_.size() + 1));
     const wchar_t* columnNames[] = {
-        L"Czas (Polska)", L"Produkt", L"Algorytm", L"Decyzja AI",
+        L"Czas (Polska)", L"Produkt", L"Algorytm", L"Weryfikacja AI",
         L"Max zysk (po 20 min)", L""
     };
     const UINT textFormat =
@@ -570,23 +903,30 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
             if (!convertUtf8ToWide(values[column], wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
-            if (column == 4) {
-                const int sign = decimalSign(signal.maxProfitAfter20Minutes);
-                SetTextColor(
-                    deviceContext,
-                    sign > 0 ? RGB(0, 128, 0)
-                    : sign < 0 ? RGB(200, 0, 0)
-                    : sign == 0 ? RGB(128, 128, 128)
-                                : RGB(0, 0, 0));
-            } else {
-                SetTextColor(deviceContext, RGB(0, 0, 0));
-            }
             const LONG columnWidth =
                 totalWidth * signalColumnWidths[column] / 100;
             const LONG padding = WindowScale::size(parent_, 2);
-            RECT cell{columnLeft + padding, rowTop, columnLeft + columnWidth - padding,
-                      rowTop + rowHeight};
-            drawCell(deviceContext, wideValue, cell);
+            RECT cell{
+                columnLeft + padding, rowTop,
+                columnLeft + columnWidth - padding,
+                rowTop + rowHeight};
+            if (column == 3) {
+                drawAiDecisions(deviceContext, signal.aiDecision, cell);
+            } else {
+                if (column == 4) {
+                    const int sign =
+                        decimalSign(signal.maxProfitAfter20Minutes);
+                    SetTextColor(
+                        deviceContext,
+                        sign > 0 ? RGB(0, 128, 0)
+                        : sign < 0 ? RGB(200, 0, 0)
+                        : sign == 0 ? RGB(128, 128, 128)
+                                    : RGB(0, 0, 0));
+                } else {
+                    SetTextColor(deviceContext, RGB(0, 0, 0));
+                }
+                drawCell(deviceContext, wideValue, cell);
+            }
             columnLeft += columnWidth;
         }
 
@@ -615,7 +955,8 @@ void SignalsPage::loadCurrentPage() {
     bool receivedHasNextPage = false;
     std::string error;
     if (!CandleHistoryClient::fetchSignalPage(
-            currentPage_, receivedSignals, receivedHasNextPage, error)) {
+            appliedStartDate_, appliedEndDate_, currentPage_, appliedFilters_,
+            receivedSignals, receivedHasNextPage, error)) {
         signals_.clear();
         hasNextPage_ = false;
         ErrorLogger::error(error);
@@ -636,9 +977,172 @@ void SignalsPage::loadCurrentPage() {
 }
 
 /**
+ * Pobiera opcje dynamiczne z API i dodaje dostępne decyzje oraz wyniki.
+ */
+bool SignalsPage::loadFilterOptions() {
+    if (filterOptionsLoaded_) {
+        return true;
+    }
+
+    std::map<std::string, std::vector<TransactionReportFilterOption>>
+        receivedOptions;
+    std::string error;
+    if (!CandleHistoryClient::fetchSignalReportOptions(
+            receivedOptions, error)) {
+        ErrorLogger::error(error);
+        return false;
+    }
+    receivedOptions["ai_decision"] = {
+        {"waiting", "Oczekuje"},
+        {"any_yes", "Jakiekolwiek: TAK"},
+        {"any_no", "Jakikolwiek: NIE"},
+        {"all_yes", "Wszystkie: TAK"},
+        {"all_no", "Wszystkie: NIE"},
+    };
+    receivedOptions["deal_20_sign"] = {
+        {"positive", "Dodatnia (0 i więcej)"},
+        {"negative", "Ujemna"},
+    };
+
+    for (std::size_t filterIndex = 0;
+         filterIndex < signalFilterKeys.size(); ++filterIndex) {
+        const auto options = receivedOptions.find(
+            signalFilterKeys[filterIndex]);
+        if (options == receivedOptions.end()) {
+            error = "Lokalne API nie zwróciło opcji filtra sygnałów.";
+            ErrorLogger::error(error);
+            return false;
+        }
+
+        SendMessageW(filterLists_[filterIndex], LB_RESETCONTENT, 0, 0);
+        for (const TransactionReportFilterOption& option : options->second) {
+            std::wstring wideLabel;
+            if (!convertUtf8ToWide(option.label, wideLabel)) {
+                error = "Nie można wyświetlić opcji filtra sygnałów.";
+                ErrorLogger::error(error);
+                return false;
+            }
+            const LRESULT itemIndex = SendMessageW(
+                filterLists_[filterIndex], LB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(wideLabel.c_str()));
+            if (itemIndex == LB_ERR || itemIndex == LB_ERRSPACE) {
+                error = "Nie udało się dodać opcji filtra sygnałów.";
+                ErrorLogger::error(error);
+                return false;
+            }
+        }
+    }
+
+    filterOptions_ = std::move(receivedOptions);
+    filterOptionsLoaded_ = true;
+    return true;
+}
+
+/**
+ * Sprawdza daty i zaznaczenia filtrów, a potem pobiera pierwszą stronę.
+ */
+void SignalsPage::generateReport() {
+    SYSTEMTIME startDate{};
+    SYSTEMTIME endDate{};
+    if (SendMessageW(
+            fromDatePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&startDate)) != GDT_VALID ||
+        SendMessageW(
+            toDatePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&endDate)) != GDT_VALID) {
+        status_ = "Nie udało się odczytać wybranego zakresu dat.";
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+
+    appliedStartDate_ = formatDate(startDate);
+    appliedEndDate_ = formatDate(endDate);
+    if (appliedEndDate_ < appliedStartDate_) {
+        status_ = "Data „do” nie może być wcześniejsza niż data „od”.";
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+
+    std::map<std::string, std::vector<std::string>> selectedFilters;
+    for (std::size_t filterIndex = 0;
+         filterIndex < signalFilterKeys.size(); ++filterIndex) {
+        const LRESULT selectedCount = SendMessageW(
+            filterLists_[filterIndex], LB_GETSELCOUNT, 0, 0);
+        if (selectedCount == LB_ERR) {
+            status_ = "Nie udało się odczytać zaznaczeń filtrów.";
+            ErrorLogger::error(status_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return;
+        }
+        if (selectedCount == 0) {
+            continue;
+        }
+
+        std::vector<int> selectedIndexes(
+            static_cast<std::size_t>(selectedCount));
+        if (SendMessageW(
+                filterLists_[filterIndex], LB_GETSELITEMS,
+                static_cast<WPARAM>(selectedIndexes.size()),
+                reinterpret_cast<LPARAM>(selectedIndexes.data())) ==
+            LB_ERR) {
+            status_ = "Nie udało się odczytać zaznaczonych opcji filtrów.";
+            ErrorLogger::error(status_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return;
+        }
+
+        const auto& availableOptions =
+            filterOptions_.at(signalFilterKeys[filterIndex]);
+        for (const int selectedIndex : selectedIndexes) {
+            if (selectedIndex < 0 ||
+                static_cast<std::size_t>(selectedIndex) >=
+                    availableOptions.size()) {
+                status_ = "Lista filtra zawiera nieprawidłową opcję.";
+                ErrorLogger::error(status_);
+                InvalidateRect(parent_, nullptr, TRUE);
+                return;
+            }
+            selectedFilters[signalFilterKeys[filterIndex]].push_back(
+                availableOptions[static_cast<std::size_t>(selectedIndex)].value);
+        }
+    }
+
+    appliedFilters_ = std::move(selectedFilters);
+    currentPage_ = 0;
+    status_.clear();
+    std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
+    loadCurrentPage();
+    updateControls();
+    InvalidateRect(parent_, nullptr, TRUE);
+}
+
+/**
  * Pokazuje lub ukrywa przyciski paginacji.
  */
 void SignalsPage::updateControls() {
+    const int filterVisibility =
+        visible_ && !detailsVisible_ ? SW_SHOW : SW_HIDE;
+    for (HWND control : {
+             fromDateLabel_, fromDatePicker_, toDateLabel_,
+             toDatePicker_, generateButton_}) {
+        if (control != nullptr) {
+            ShowWindow(control, filterVisibility);
+        }
+    }
+    for (HWND button : filterButtons_) {
+        if (button != nullptr) {
+            ShowWindow(button, filterVisibility);
+        }
+    }
+    for (std::size_t index = 0; index < filterLists_.size(); ++index) {
+        if (filterLists_[index] != nullptr) {
+            ShowWindow(
+                filterLists_[index],
+                visible_ && !detailsVisible_ && openFilterLists_[index]
+                    ? SW_SHOW
+                    : SW_HIDE);
+        }
+    }
     if (previousPageButton_ != nullptr) {
         ShowWindow(
             previousPageButton_,

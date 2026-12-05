@@ -1432,8 +1432,10 @@ bool splitSignalReportRow(
     fields[9] = row.substr(fieldStart);
 
     for (std::size_t index = 0; index < 10; ++index) {
+        const std::size_t maximumFieldSize =
+            index == 8 ? 8192 : index == 5 ? 4096 : 512;
         if ((index != 9 && fields[index].empty()) ||
-            fields[index].size() > (index == 8 ? 8192 : 512)) {
+            fields[index].size() > maximumFieldSize) {
             return false;
         }
     }
@@ -1449,6 +1451,30 @@ bool splitSignalReportRow(
     signal.signalParameters.assign(fields[8]);
     signal.maxProfitAfter20Minutes.assign(fields[9]);
     return true;
+}
+
+/**
+ * Koduje wartość UTF-8 do bezpiecznego składnika adresu URL.
+ */
+std::string percentEncode(std::string_view value) {
+    constexpr char hexadecimalDigits[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (const unsigned char character : value) {
+        const bool isUnreserved =
+            (character >= 'A' && character <= 'Z') ||
+            (character >= 'a' && character <= 'z') ||
+            (character >= '0' && character <= '9') ||
+            character == '-' || character == '_' ||
+            character == '.' || character == '~';
+        if (isUnreserved) {
+            encoded.push_back(static_cast<char>(character));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hexadecimalDigits[character >> 4]);
+            encoded.push_back(hexadecimalDigits[character & 0x0F]);
+        }
+    }
+    return encoded;
 }
 
 } // namespace
@@ -2653,10 +2679,79 @@ bool CandleHistoryClient::fetchCandleGapPage(
 }
 
 /**
+ * Pobiera unikalne instrumenty i nazwy algorytmów do multiselectów sygnałów.
+ */
+bool CandleHistoryClient::fetchSignalReportOptions(
+    std::map<std::string, std::vector<TransactionReportFilterOption>>& options,
+    std::string& error) {
+    std::string response;
+    if (!fetchApiResponse(
+            L"/api/signals/report/options", response, error,
+            4 * 1024 * 1024)) {
+        return false;
+    }
+
+    std::map<std::string, std::vector<TransactionReportFilterOption>>
+        receivedOptions;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(response.data() + lineStart,
+                              effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        const std::size_t firstSeparator = line.find('\t');
+        const std::size_t secondSeparator =
+            firstSeparator == std::string_view::npos
+                ? std::string_view::npos
+                : line.find('\t', firstSeparator + 1);
+        if (firstSeparator == std::string_view::npos ||
+            secondSeparator == std::string_view::npos ||
+            line.find('\t', secondSeparator + 1) != std::string_view::npos) {
+            error = "Lokalne API zwróciło nieprawidłowe opcje filtrów sygnałów.";
+            return false;
+        }
+
+        const std::string filterName(line.substr(0, firstSeparator));
+        if (filterName != "product" && filterName != "algorithm") {
+            error = "Lokalne API zwróciło nieznany filtr sygnałów.";
+            return false;
+        }
+
+        TransactionReportFilterOption option;
+        if (!decodePercentEncoded(
+                line.substr(firstSeparator + 1,
+                            secondSeparator - firstSeparator - 1),
+                option.value) ||
+            !decodePercentEncoded(
+                line.substr(secondSeparator + 1), option.label)) {
+            error = "Lokalne API zwróciło nieprawidłowy tekst opcji sygnału.";
+            return false;
+        }
+        receivedOptions[filterName].push_back(std::move(option));
+
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+
+    options = std::move(receivedOptions);
+    return true;
+}
+
+/**
  * Pobiera i waliduje stronę historii sygnałów z lokalnego API.
  */
 bool CandleHistoryClient::fetchSignalPage(
+    const std::string& startDate,
+    const std::string& endDate,
     std::size_t page,
+    const std::map<std::string, std::vector<std::string>>& filters,
     std::vector<SignalReportEntry>& signals,
     bool& hasNextPage,
     std::string& error) {
@@ -2683,10 +2778,22 @@ bool CandleHistoryClient::fetchSignalPage(
         return false;
     }
 
-    const std::wstring requestPath =
-        L"/api/signals/report?page=" + std::to_wstring(page);
+    std::string requestPath =
+        "/api/signals/report?page=" + std::to_string(page);
+    if (!startDate.empty() && !endDate.empty()) {
+        requestPath += "&start_date=" + percentEncode(startDate);
+        requestPath += "&end_date=" + percentEncode(endDate);
+    }
+    for (const auto& [filterName, selectedValues] : filters) {
+        for (const std::string& selectedValue : selectedValues) {
+            requestPath += "&" + filterName + "=" +
+                percentEncode(selectedValue);
+        }
+    }
+    const std::wstring wideRequestPath(
+        requestPath.begin(), requestPath.end());
     InternetHandle request{WinHttpOpenRequest(
-        connection.value, L"GET", requestPath.c_str(), nullptr,
+        connection.value, L"GET", wideRequestPath.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0)};
     if (request.value == nullptr ||
         !WinHttpSendRequest(

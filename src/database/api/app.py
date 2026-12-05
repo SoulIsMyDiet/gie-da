@@ -3919,7 +3919,7 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
                         symbol,
                         datetime,
@@ -4516,18 +4516,242 @@ class MarketDataRepository:
         finally:
             connection.close()
 
-    def fetch_signal_page(
-        self, page: int
-    ) -> tuple[list[tuple[str, ...]], bool]:
-        """Pobiera sygnały, decyzję AI i wynik potencjału po 20 świecach."""
-        page_size = 15
-        offset = page * page_size
+    def fetch_signal_report_options(self) -> dict[str, list[str]]:
+        """Pobiera unikalne instrumenty i nazwy algorytmów raportu sygnałów."""
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
                 cursor.execute(
                     """
+                    SELECT DISTINCT product
+                    FROM signals
+                    WHERE product IS NOT NULL AND product <> ''
+                    ORDER BY product
+                    """
+                )
+                products = [str(row[0]) for row in cursor.fetchall()]
+                cursor.execute(
+                    """
+                    SELECT DISTINCT
+                        CASE
+                            WHEN algorithm_name
+                                REGEXP '^[0-9]+([.][0-9]+)?$'
+                                AND JSON_UNQUOTE(JSON_EXTRACT(
+                                    signal_parameters, '$.instrument'
+                                )) = product
+                                AND JSON_CONTAINS_PATH(
+                                    signal_parameters, 'one', '$.parameters'
+                                ) = 1
+                                THEN %s
+                            ELSE algorithm_name
+                        END AS display_algorithm
+                    FROM signals
+                    WHERE algorithm_name IS NOT NULL
+                    ORDER BY display_algorithm
+                    """,
+                    (GROK45_V2_STRATEGY_NAME,),
+                )
+                algorithms = [
+                    str(row[0]) for row in cursor.fetchall()
+                    if row[0] is not None
+                ]
+                return {"product": products, "algorithm": algorithms}
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_signal_page(
+        self,
+        page: int,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        filters: dict[str, list[str]] | None = None,
+    ) -> tuple[list[tuple[str, ...]], bool]:
+        """Pobiera stronę sygnałów z filtrami, decyzjami AI i wynikiem 20 min."""
+        page_size = 15
+        offset = page * page_size
+        if (start_date is None) != (end_date is None):
+            raise ValueError("Należy podać obie daty zakresu sygnałów.")
+        if start_date is not None and end_date < start_date:
+            raise ValueError("Data końcowa nie może być wcześniejsza.")
+
+        report_filters = filters or {}
+        conditions = []
+        query_values: list[Any] = []
+        if start_date is not None and end_date is not None:
+            conditions.extend(["s.`datetime` >= %s", "s.`datetime` < %s"])
+            query_values.extend(
+                (start_date, end_date + timedelta(days=1))
+            )
+        for filter_name in ("product", "algorithm"):
+            selected_values = report_filters.get(filter_name, [])
+            if selected_values:
+                if filter_name == "product":
+                    expression = "s.product"
+                else:
+                    expression = """
+                        CASE
+                            WHEN s.algorithm_name
+                                REGEXP '^[0-9]+([.][0-9]+)?$'
+                                AND JSON_UNQUOTE(JSON_EXTRACT(
+                                    s.signal_parameters, '$.instrument'
+                                )) = s.product
+                                AND JSON_CONTAINS_PATH(
+                                    s.signal_parameters, 'one', '$.parameters'
+                                ) = 1
+                                THEN %s
+                            ELSE s.algorithm_name
+                        END
+                    """
+                    query_values.append(GROK45_V2_STRATEGY_NAME)
+                placeholders = ", ".join(["%s"] * len(selected_values))
+                conditions.append(f"{expression} IN ({placeholders})")
+                query_values.extend(selected_values)
+
+        decision_options = {
+            "waiting",
+            "any_yes",
+            "any_no",
+            "all_yes",
+            "all_no",
+        }
+        selected_decisions = report_filters.get("ai_decision", [])
+        if selected_decisions:
+            if not set(selected_decisions).issubset(decision_options):
+                raise ValueError("Filtr decyzji AI zawiera nieznaną opcję.")
+            decision_conditions = []
+            if "waiting" in selected_decisions:
+                decision_conditions.append(
+                    "(verification_job.status IS NULL "
+                    "OR verification_job.status <> 'completed')"
+                )
+            if "any_yes" in selected_decisions:
+                decision_conditions.append(
+                    "JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'TAK') IS NOT NULL"
+                )
+            if "any_no" in selected_decisions:
+                decision_conditions.append(
+                    "JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'NIE') IS NOT NULL"
+                )
+            if "all_yes" in selected_decisions:
+                decision_conditions.append(
+                    "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'TAK') IS NOT NULL "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'NIE') IS NULL "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'OCZEKUJE') IS NULL"
+                )
+            if "all_no" in selected_decisions:
+                decision_conditions.append(
+                    "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'NIE') IS NOT NULL "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'TAK') IS NULL "
+                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+                    "'one', 'OCZEKUJE') IS NULL"
+                )
+            conditions.append(
+                "(" + " OR ".join(
+                    f"({condition})" for condition in decision_conditions
+                ) + ")"
+            )
+
+        selected_profit_signs = report_filters.get("deal_20_sign", [])
+        if selected_profit_signs:
+            if not set(selected_profit_signs).issubset(
+                {"positive", "negative"}
+            ):
+                raise ValueError("Filtr wyniku sygnału zawiera nieznaną opcję.")
+            sign_conditions = []
+            if "positive" in selected_profit_signs:
+                sign_conditions.append("p.`100zl_deal_20` >= 0")
+            if "negative" in selected_profit_signs:
+                sign_conditions.append("p.`100zl_deal_20` < 0")
+            conditions.append(
+                "(" + " OR ".join(sign_conditions) + ")"
+            )
+
+        where_clause = (
+            "WHERE " + " AND ".join(conditions) if conditions else ""
+        )
+        latest_ai_decisions = """
+            SELECT current_decision.*
+            FROM ai_decisions AS current_decision
+            JOIN (
+                SELECT transaction_id, MAX(`version`) AS latest_version
+                FROM ai_decisions
+                GROUP BY transaction_id
+            ) AS latest
+                ON latest.transaction_id = current_decision.transaction_id
+                AND latest.latest_version = current_decision.`version`
+        """
+        ai_verifier_summary = f"""
+            LEFT JOIN (
+                SELECT verifier_results.signal_id,
+                       JSON_OBJECTAGG(
+                           verifier_results.verifier_name,
+                           verifier_results.verdict
+                       ) AS decisions
+                FROM (
+                    SELECT verifier_totals.signal_id,
+                           verifier_totals.verifier_name,
+                           CASE
+                               WHEN SUM(verifier_totals.accept_count) > 0
+                                   THEN 'TAK'
+                               WHEN SUM(verifier_totals.decision_count) > 0
+                                   THEN 'NIE'
+                               ELSE 'OCZEKUJE'
+                           END AS verdict
+                    FROM (
+                        SELECT t.signal_id,
+                               CASE
+                                   WHEN LOWER(COALESCE(
+                                       ad.ai_name, t.verifier_id
+                                   )) LIKE '%claude%' THEN 'Claude'
+                                   WHEN LOWER(COALESCE(
+                                       ad.ai_name, t.verifier_id
+                                   )) LIKE '%qwen%'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%groq%' THEN 'Qwen'
+                                   WHEN LOWER(COALESCE(
+                                       ad.ai_name, t.verifier_id
+                                   )) LIKE '%grok%' THEN 'Grok'
+                                   ELSE SUBSTRING_INDEX(
+                                       COALESCE(ad.ai_name, t.verifier_id),
+                                       ' ', 1
+                                   )
+                               END AS verifier_name,
+                               SUM(CASE
+                                   WHEN ad.ai_decision = 'accept' THEN 1
+                                   ELSE 0
+                               END) AS accept_count,
+                               COUNT(ad.id) AS decision_count
+                        FROM transactions AS t
+                        LEFT JOIN ({latest_ai_decisions}) AS ad
+                            ON ad.transaction_id = t.id
+                        GROUP BY t.signal_id, t.verifier_id, verifier_name
+                    ) AS verifier_totals
+                    GROUP BY verifier_totals.signal_id,
+                             verifier_totals.verifier_name
+                ) AS verifier_results
+                GROUP BY verifier_results.signal_id
+            ) AS ai_verifier_summary
+                ON ai_verifier_summary.signal_id = s.id
+        """
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f"""
                     SELECT
                         s.id,
                         s.`datetime`,
@@ -4545,53 +4769,28 @@ class MarketDataRepository:
                                 THEN %s
                             ELSE s.algorithm_name
                         END,
-                        CASE
-                            WHEN COALESCE(ai_summary.accept_count, 0) > 0
-                                THEN 'ZGODA'
-                            WHEN verification_job.status = 'completed'
-                                AND ai_summary.transaction_count > 0
-                                AND ai_summary.complete_transaction_count =
-                                    ai_summary.transaction_count
-                                AND ai_summary.decision_count > 0
-                                AND ai_summary.decline_count =
-                                    ai_summary.decision_count
-                                THEN 'ODRZUCENIE'
-                            ELSE 'OCZEKUJE'
-                        END,
+                        CAST(COALESCE(
+                            ai_verifier_summary.decisions, JSON_OBJECT()
+                        ) AS CHAR),
                         COALESCE(CAST(s.transaction_id AS CHAR), '--'),
                         s.candles_count,
                         CAST(s.signal_parameters AS CHAR),
                         COALESCE(CAST(p.`100zl_deal_20` AS CHAR), '')
                     FROM signals AS s
                     LEFT JOIN signal_potention AS p ON p.signal_id = s.id
-                    LEFT JOIN (
-                        SELECT
-                            t.signal_id,
-                            COUNT(DISTINCT t.id) AS transaction_count,
-                            COUNT(DISTINCT CASE
-                                WHEN ad.ai_decision IN ('accept', 'decline')
-                                    THEN t.id
-                            END) AS complete_transaction_count,
-                            COUNT(ad.id) AS decision_count,
-                            SUM(CASE
-                                WHEN ad.ai_decision = 'accept' THEN 1
-                                ELSE 0
-                            END) AS accept_count,
-                            SUM(CASE
-                                WHEN ad.ai_decision = 'decline' THEN 1
-                                ELSE 0
-                            END) AS decline_count
-                        FROM transactions AS t
-                        LEFT JOIN ai_decisions AS ad
-                            ON ad.transaction_id = t.id
-                        GROUP BY t.signal_id
-                    ) AS ai_summary ON ai_summary.signal_id = s.id
                     LEFT JOIN ai_verification_jobs AS verification_job
                         ON verification_job.signal_id = s.id
+                    {ai_verifier_summary}
+                    {where_clause}
                     ORDER BY s.`datetime` DESC, s.id DESC
                     LIMIT %s OFFSET %s
                     """,
-                    (GROK45_V2_STRATEGY_NAME, page_size + 1, offset),
+                    (
+                        GROK45_V2_STRATEGY_NAME,
+                        *query_values,
+                        page_size + 1,
+                        offset,
+                    ),
                 )
                 rows = cursor.fetchall()
                 has_next_page = len(rows) > page_size
@@ -7421,10 +7620,28 @@ def acknowledge_usdjpy_notification(
 def signal_report(
     request: Request,
     page: int = Query(ge=0, le=1000000),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    product: list[str] = Query(default=[]),
+    algorithm: list[str] = Query(default=[]),
+    ai_decision: list[str] = Query(default=[]),
+    deal_20_sign: list[str] = Query(default=[]),
 ) -> Response:
-    """Zwraca sygnały, decyzję AI i wynik po 20 świecach jako dane TSV."""
+    """Zwraca filtrowane sygnały wraz z decyzjami AI jako dane TSV."""
     try:
-        rows, has_next_page = request.app.state.repository.fetch_signal_page(page)
+        rows, has_next_page = request.app.state.repository.fetch_signal_page(
+            page,
+            start_date,
+            end_date,
+            {
+                "product": product,
+                "algorithm": algorithm,
+                "ai_decision": ai_decision,
+                "deal_20_sign": deal_20_sign,
+            },
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except mysql.connector.Error as error:
         raise HTTPException(
             status_code=503,
@@ -7435,6 +7652,28 @@ def signal_report(
     report_lines.extend("\t".join(row) for row in rows)
     return Response(
         content="\n".join(report_lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get("/api/signals/report/options", response_class=Response)
+def signal_report_options(request: Request) -> Response:
+    """Zwraca unikalne instrumenty i algorytmy jako opcje filtrów TSV."""
+    try:
+        options = request.app.state.repository.fetch_signal_report_options()
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać opcji filtrów sygnałów.",
+        ) from error
+
+    option_lines = [
+        "\t".join((field, quote(value, safe=""), quote(value, safe="")))
+        for field in ("product", "algorithm")
+        for value in options[field]
+    ]
+    return Response(
+        content="\n".join(option_lines),
         media_type="text/tab-separated-values; charset=utf-8",
     )
 

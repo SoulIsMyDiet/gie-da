@@ -439,17 +439,33 @@ public:
         std::string& error);
 
     /**
-     * Pobiera 15 najnowszych sygnałów wraz z decyzją AI i wynikiem po 20 minutach.
+     * Pobiera stronę sygnałów z datami, multiselectami i wynikiem po 20 minutach.
+     * @param startDate Początkowa data YYYY-MM-DD albo pusty tekst bez filtra.
+     * @param endDate Końcowa data YYYY-MM-DD albo pusty tekst bez filtra.
      * @param page Numer strony liczony od zera.
+     * @param filters Zaznaczone wartości filtrów.
      * @param signals Otrzymuje wpisy sygnałów z bazy.
      * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
      * @param error Otrzymuje opis błędu, jeśli pobranie się nie powiedzie.
      * @return true, jeśli lokalne API zwróciło poprawną stronę.
      */
     static bool fetchSignalPage(
+        const std::string& startDate,
+        const std::string& endDate,
         std::size_t page,
+        const std::map<std::string, std::vector<std::string>>& filters,
         std::vector<SignalReportEntry>& signals,
         bool& hasNextPage,
+        std::string& error);
+
+    /**
+     * Pobiera instrumenty i algorytmy dostępne w filtrach widoku sygnałów.
+     * @param options Otrzymuje listy opcji pogrupowane według nazwy filtra.
+     * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
+     * @return true, jeśli API zwróciło poprawne listy opcji.
+     */
+    static bool fetchSignalReportOptions(
+        std::map<std::string, std::vector<TransactionReportFilterOption>>& options,
         std::string& error);
 
     /**
