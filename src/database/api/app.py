@@ -526,6 +526,7 @@ from market_products import (  # noqa: E402
     is_monitored_product,
 )
 from prompt_templates import (  # noqa: E402
+    ALGORITHM_PROMPT_SEEDS,
     INITIAL_SIGNAL_REVIEW_PROMPT,
     PROMPT_TEMPLATE_VERSION,
 )
@@ -1276,6 +1277,7 @@ class MarketDataRepository:
                     (1, INITIAL_SIGNAL_REVIEW_PROMPT, True, True, True, True),
                 )
                 self._migrate_prompt_template(cursor)
+                self._initialize_algorithm_prompts(cursor)
                 cursor.execute("DROP TABLE IF EXISTS price_history")
                 cursor.execute(
                     """
@@ -1549,6 +1551,40 @@ class MarketDataRepository:
             cursor.execute(
                 "UPDATE prompts SET used_candles = TRUE WHERE id = %s",
                 (1,),
+            )
+
+    @staticmethod
+    def _initialize_algorithm_prompts(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Tworzy tabelę promptów algorytmów i dodaje brakujące wpisy startowe.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+
+        Returns:
+            None.
+
+        Raises:
+            mysql.connector.Error: Gdy utworzenie tabeli lub zapis promptów się nie uda.
+        """
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS algorithm_prompts (
+                id INT UNSIGNED NOT NULL PRIMARY KEY,
+                prompt LONGTEXT NOT NULL
+            ) ENGINE=InnoDB
+            DEFAULT CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci
+            """
+        )
+        for prompt_id, prompt_text in ALGORITHM_PROMPT_SEEDS:
+            cursor.execute(
+                """
+                INSERT IGNORE INTO algorithm_prompts (id, prompt)
+                VALUES (%s, %s)
+                """,
+                (prompt_id, prompt_text),
             )
 
     @staticmethod

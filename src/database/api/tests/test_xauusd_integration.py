@@ -294,6 +294,10 @@ def test_initialize_creates_and_seeds_active_prompt():
     calls = [call.args for call in cursor.execute.call_args_list]
     assert any("CREATE TABLE IF NOT EXISTS prompts" in call[0] for call in calls)
     assert any(
+        "CREATE TABLE IF NOT EXISTS algorithm_prompts" in call[0]
+        for call in calls
+    )
+    assert any(
         "CREATE TABLE IF NOT EXISTS candle_strategy_batch_jobs" in call[0]
         for call in calls
     )
@@ -307,6 +311,13 @@ def test_initialize_creates_and_seeds_active_prompt():
         True,
         True,
         True,
+    )
+    algorithm_prompt_calls = [
+        call for call in calls
+        if "INSERT IGNORE INTO algorithm_prompts" in call[0]
+    ]
+    assert [call[1] for call in algorithm_prompt_calls] == list(
+        app.ALGORITHM_PROMPT_SEEDS
     )
 
 
