@@ -6935,7 +6935,7 @@ def save_ibkr_candle(candle: IBKRCandleRecord, request: Request) -> Response:
 def save_ibkr_candle_batch(
     batch: IBKRCandleBatch, request: Request
 ) -> Response:
-    """Zapisuje paczkę świec IBKR i ocenia algorytmy wzorcowe.
+    """Zapisuje paczkę świec IBKR i od razu potwierdza jej zapis.
 
     Args:
         batch: Zweryfikowana paczka świec jednego lub wielu instrumentów.
@@ -6966,21 +6966,6 @@ def save_ibkr_candle_batch(
     saved_candle_count = request.app.state.repository.save_ibkr_candles(
         batch.candles
     )
-    now_utc = datetime.now(timezone.utc)
-    for candle in sorted(
-        batch.candles,
-        key=lambda item: (
-            item.symbol,
-            item.datetime.astimezone(timezone.utc),
-        ),
-    ):
-        _process_human_reference_candle(
-            request,
-            candle.symbol,
-            candle.datetime,
-            now_utc,
-            source="ibkr",
-        )
     return Response(
         content=f"{saved_candle_count}\n",
         media_type="text/plain; charset=utf-8",

@@ -293,7 +293,7 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
         connection.close.assert_called_once()
 
     def test_ibkr_batch_endpoint_uses_the_batch_repository_method(self) -> None:
-        """Endpoint paczkowy nie wywołuje logiki przetwarzania strategii."""
+        """Endpoint paczkowy zapisuje świece bez uruchamiania strategii."""
         candle = app.IBKRCandleRecord(
             symbol="EUR/USD",
             datetime=datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc),
@@ -306,12 +306,16 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
         request = Mock()
         request.app.state.repository.save_ibkr_candles.return_value = 1
 
-        response = app.save_ibkr_candle_batch(batch, request)
+        with patch(
+            "app._process_human_reference_candle"
+        ) as process_reference:
+            response = app.save_ibkr_candle_batch(batch, request)
 
         self.assertEqual(response.body, b"1\n")
         request.app.state.repository.save_ibkr_candles.assert_called_once_with(
             [candle]
         )
+        process_reference.assert_not_called()
 
 
 class IBKRCandleReportTests(unittest.TestCase):
