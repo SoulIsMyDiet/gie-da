@@ -122,6 +122,7 @@ private:
     HWND backButton_ = nullptr;
     HWND chart20Button_ = nullptr;
     HWND chart60Button_ = nullptr;
+    HWND aiVerificationToggleButton_ = nullptr;
     std::vector<HWND> detailsButtons_;
     std::vector<HWND> filterButtons_;
     std::vector<HWND> filterLists_;
@@ -134,6 +135,7 @@ private:
     bool filterOptionsLoaded_ = false;
     bool visible_ = false;
     bool detailsVisible_ = false;
+    bool aiVerificationsVisible_ = false;
     bool hasNextPage_ = false;
     std::size_t currentPage_ = 0;
     std::size_t pageCount_ = 1;

@@ -30,6 +30,7 @@ constexpr int detailsButtonIdBase = 1400;
 constexpr int backButtonId = 1415;
 constexpr int chart20ButtonId = 1416;
 constexpr int chart60ButtonId = 1417;
+constexpr int aiVerificationToggleButtonId = 1418;
 constexpr int aiReasonButtonIdBase = 2000;
 constexpr int fromDateLabelId = 1800;
 constexpr int toDateLabelId = 1801;
@@ -51,6 +52,8 @@ constexpr int generateButtonWidth = 88;
 constexpr int filterControlTop = 6;
 constexpr int pageButtonWidth = 112;
 constexpr int pageButtonHeight = 36;
+constexpr int aiVerificationToggleButtonWidth = 140;
+constexpr int aiVerificationToggleButtonHeight = 20;
 constexpr int minimumPotentialChartHeight = 120;
 constexpr int navigationButtonWidth = 24;
 constexpr int navigationButtonHeight = 16;
@@ -887,6 +890,28 @@ bool SignalsPage::create(HINSTANCE instance, HWND parent) {
         return false;
     }
 
+    aiVerificationToggleButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Wyświetl decyzje AI",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, WindowScale::size(parent_, aiVerificationToggleButtonWidth),
+        WindowScale::size(parent_, aiVerificationToggleButtonHeight),
+        parent_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(
+            aiVerificationToggleButtonId)),
+        instance_, nullptr);
+    if (aiVerificationToggleButton_ == nullptr) {
+        DestroyWindow(chart60Button_);
+        DestroyWindow(chart20Button_);
+        DestroyWindow(backButton_);
+        DestroyWindow(previousPageButton_);
+        DestroyWindow(nextPageButton_);
+        chart60Button_ = nullptr;
+        chart20Button_ = nullptr;
+        backButton_ = nullptr;
+        previousPageButton_ = nullptr;
+        nextPageButton_ = nullptr;
+        return false;
+    }
+
     updateControls();
     return true;
 }
@@ -954,10 +979,23 @@ bool SignalsPage::handleCommand(int controlId, int notificationCode) {
 
     if (controlId == backButtonId) {
         detailsVisible_ = false;
+        aiVerificationsVisible_ = false;
         detailsStatus_.clear();
         detailsSignalDatetime_.clear();
         detailsAlgorithmName_.clear();
         destroyAIReasonControls();
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return true;
+    }
+    if (controlId == aiVerificationToggleButtonId && detailsVisible_) {
+        aiVerificationsVisible_ = !aiVerificationsVisible_;
+        SetWindowTextW(
+            aiVerificationToggleButton_,
+            aiVerificationsVisible_
+                ? L"Ukryj decyzje AI"
+                : L"Wyświetl decyzje AI");
+        positionControls();
         updateControls();
         InvalidateRect(parent_, nullptr, TRUE);
         return true;
@@ -982,6 +1020,7 @@ bool SignalsPage::handleCommand(int controlId, int notificationCode) {
     if (controlId == chart20ButtonId || controlId == chart60ButtonId) {
         chartWindowMinutes_ =
             controlId == chart20ButtonId ? 20 : 60;
+        positionControls();
         InvalidateRect(parent_, nullptr, TRUE);
         return true;
     }
@@ -1138,9 +1177,13 @@ void SignalsPage::positionControls() {
         controls.end(), detailsButtons_.begin(), detailsButtons_.end());
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14, controls);
+    std::vector<HWND> aiControls{aiVerificationToggleButton_};
+    aiControls.insert(
+        aiControls.end(),
+        aiReasonButtons_.begin(), aiReasonButtons_.end());
     WindowScale::updateFont(
         parent_, aiReasonButtonFont_, aiReasonButtonFontHeight_, 8,
-        aiReasonButtons_);
+        aiControls);
     std::vector<HWND> filterControls{
         fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
         generateButton_};
@@ -1227,55 +1270,73 @@ void SignalsPage::positionControls() {
                 nextLine = drawPotentialResultDescriptions(
                     deviceContext, parent_, textBounds, nextLine, details_,
                     chartWindowMinutes_, regularFont, boldFont, false);
+                const LONG verificationTop = nextLine +
+                    WindowScale::size(parent_, 4);
+                MoveWindow(
+                    aiVerificationToggleButton_, textBounds.left,
+                    verificationTop,
+                    WindowScale::size(
+                        parent_, aiVerificationToggleButtonWidth),
+                    WindowScale::size(
+                        parent_, aiVerificationToggleButtonHeight),
+                    TRUE);
                 const LONG chartBottom = clientArea.bottom -
                     WindowScale::size(
                         parent_, pageButtonHeight + 36);
-                const AIVerificationSectionLayout layout =
-                    calculateAIVerificationLayout(
-                        deviceContext, parent_, textBounds,
-                        nextLine + WindowScale::size(parent_, 4),
-                        chartBottom - WindowScale::size(
-                                          parent_,
-                                          minimumPotentialChartHeight),
-                        details_.aiVerifications, aiReasonExpanded_,
-                        regularFont, boldFont);
-                for (std::size_t index = 0;
-                     index < aiReasonButtons_.size() &&
-                     index < layout.rows.size();
-                     ++index) {
-                    const AIVerificationRowLayout& row =
-                        layout.rows[index];
-                    MoveWindow(
-                        aiReasonButtons_[index],
-                        row.reasonButtonBounds.left,
-                        row.reasonButtonBounds.top,
-                        row.reasonButtonBounds.right -
+                if (aiVerificationsVisible_) {
+                    const LONG verificationSectionTop =
+                        verificationTop +
+                        WindowScale::size(
+                            parent_, aiVerificationToggleButtonHeight) +
+                        WindowScale::size(parent_, 4);
+                    const AIVerificationSectionLayout layout =
+                        calculateAIVerificationLayout(
+                            deviceContext, parent_, textBounds,
+                            verificationSectionTop,
+                            chartBottom - WindowScale::size(
+                                              parent_,
+                                              minimumPotentialChartHeight),
+                            details_.aiVerifications, aiReasonExpanded_,
+                            regularFont, boldFont);
+                    for (std::size_t index = 0;
+                         index < aiReasonButtons_.size() &&
+                         index < layout.rows.size();
+                         ++index) {
+                        const AIVerificationRowLayout& row =
+                            layout.rows[index];
+                        MoveWindow(
+                            aiReasonButtons_[index],
                             row.reasonButtonBounds.left,
-                        row.reasonButtonBounds.bottom -
                             row.reasonButtonBounds.top,
-                        TRUE);
-                    if (index < aiReasonTexts_.size()) {
-                        if (row.reasonTextBounds.bottom >
-                            row.reasonTextBounds.top) {
-                            MoveWindow(
-                                aiReasonTexts_[index],
-                                row.reasonTextBounds.left,
-                                row.reasonTextBounds.top,
-                                row.reasonTextBounds.right -
+                            row.reasonButtonBounds.right -
+                                row.reasonButtonBounds.left,
+                            row.reasonButtonBounds.bottom -
+                                row.reasonButtonBounds.top,
+                            TRUE);
+                        if (index < aiReasonTexts_.size()) {
+                            if (row.reasonTextBounds.bottom >
+                                row.reasonTextBounds.top) {
+                                MoveWindow(
+                                    aiReasonTexts_[index],
                                     row.reasonTextBounds.left,
-                                row.reasonTextBounds.bottom -
                                     row.reasonTextBounds.top,
-                                TRUE);
-                        } else {
-                            MoveWindow(
-                                aiReasonTexts_[index],
-                                row.nameBounds.left, row.nameBounds.top,
-                                1, 1, TRUE);
-                        }
-                        if (filterFont_ != nullptr) {
-                            SendMessageW(
-                                aiReasonTexts_[index], WM_SETFONT,
-                                reinterpret_cast<WPARAM>(filterFont_), TRUE);
+                                    row.reasonTextBounds.right -
+                                        row.reasonTextBounds.left,
+                                    row.reasonTextBounds.bottom -
+                                        row.reasonTextBounds.top,
+                                    TRUE);
+                            } else {
+                                MoveWindow(
+                                    aiReasonTexts_[index],
+                                    row.nameBounds.left, row.nameBounds.top,
+                                    1, 1, TRUE);
+                            }
+                            if (filterFont_ != nullptr) {
+                                SendMessageW(
+                                    aiReasonTexts_[index], WM_SETFONT,
+                                    reinterpret_cast<WPARAM>(filterFont_),
+                                    TRUE);
+                            }
                         }
                     }
                 }
@@ -1672,6 +1733,13 @@ void SignalsPage::updateControls() {
             chart60Button_,
             visible_ && detailsVisible_ ? SW_SHOW : SW_HIDE);
     }
+    if (aiVerificationToggleButton_ != nullptr) {
+        ShowWindow(
+            aiVerificationToggleButton_,
+            visible_ && detailsVisible_ && detailsStatus_.empty()
+                ? SW_SHOW
+                : SW_HIDE);
+    }
     for (HWND button : detailsButtons_) {
         ShowWindow(
             button,
@@ -1680,11 +1748,14 @@ void SignalsPage::updateControls() {
     for (std::size_t index = 0; index < aiReasonButtons_.size(); ++index) {
         ShowWindow(
             aiReasonButtons_[index],
-            visible_ && detailsVisible_ ? SW_SHOW : SW_HIDE);
+            visible_ && detailsVisible_ && aiVerificationsVisible_
+                ? SW_SHOW
+                : SW_HIDE);
         if (index < aiReasonTexts_.size()) {
             ShowWindow(
                 aiReasonTexts_[index],
                 visible_ && detailsVisible_ &&
+                        aiVerificationsVisible_ &&
                         index < aiReasonExpanded_.size() &&
                         aiReasonExpanded_[index]
                     ? SW_SHOW
@@ -1805,6 +1876,11 @@ void SignalsPage::destroyAIReasonControls() {
  */
 void SignalsPage::openDetails(std::size_t signalIndex) {
     chartWindowMinutes_ = 20;
+    aiVerificationsVisible_ = false;
+    if (aiVerificationToggleButton_ != nullptr) {
+        SetWindowTextW(
+            aiVerificationToggleButton_, L"Wyświetl decyzje AI");
+    }
     destroyAIReasonControls();
     details_ = {};
     detailsStatus_.clear();
@@ -1936,22 +2012,28 @@ void SignalsPage::drawDetails(
         chartWindowMinutes_, regularFont, boldFont, true);
     const LONG chartBottom = clientArea.bottom -
         WindowScale::size(parent_, pageButtonHeight + 36);
-    const AIVerificationSectionLayout verificationLayout =
-        calculateAIVerificationLayout(
-            deviceContext, parent_, textBounds,
-            nextLine + WindowScale::size(parent_, 4),
-            chartBottom -
-                WindowScale::size(parent_, minimumPotentialChartHeight),
-            details_.aiVerifications, aiReasonExpanded_, regularFont,
-            boldFont);
-    drawAIVerificationSection(
-        deviceContext, details_.aiVerifications, verificationLayout,
-        regularFont, boldFont);
+    const LONG verificationTop = nextLine +
+        WindowScale::size(parent_, 4);
+    LONG chartTop = verificationTop +
+        WindowScale::size(parent_, aiVerificationToggleButtonHeight);
+    if (aiVerificationsVisible_) {
+        const AIVerificationSectionLayout verificationLayout =
+            calculateAIVerificationLayout(
+                deviceContext, parent_, textBounds,
+                chartTop + WindowScale::size(parent_, 4),
+                chartBottom -
+                    WindowScale::size(parent_, minimumPotentialChartHeight),
+                details_.aiVerifications, aiReasonExpanded_, regularFont,
+                boldFont);
+        drawAIVerificationSection(
+            deviceContext, details_.aiVerifications, verificationLayout,
+            regularFont, boldFont);
+        chartTop = verificationLayout.bottom;
+    }
 
     RECT chartArea = clientArea;
     chartArea.top = std::min(
-        chartArea.bottom,
-        verificationLayout.bottom + WindowScale::size(parent_, 2));
+        chartArea.bottom, chartTop + WindowScale::size(parent_, 2));
     chartArea.bottom = std::max(
         chartArea.top,
         clientArea.bottom -
@@ -1997,15 +2079,52 @@ void SignalsPage::drawPotentialChart(
         std::replace(
             averageValue.begin(), averageValue.end(), L'.', L',');
     }
-    const LONG plotTop =
-        chartArea.top + WindowScale::size(parent_, 34);
-    const LONG plotBottom =
-        chartArea.bottom - WindowScale::size(parent_, 48);
+    const LONG chartWidth =
+        std::max<LONG>(0, chartArea.right - chartArea.left);
+    const LONG minimumPlotWidth = std::min<LONG>(
+        WindowScale::size(parent_, 120), chartWidth);
+    const LONG horizontalMarginBudget =
+        chartWidth - minimumPlotWidth;
+    LONG plotLeftMargin = WindowScale::size(parent_, 92);
+    LONG plotRightMargin = WindowScale::size(parent_, 132);
+    const LONG preferredHorizontalMargins =
+        plotLeftMargin + plotRightMargin;
+    if (preferredHorizontalMargins > horizontalMarginBudget) {
+        plotLeftMargin = preferredHorizontalMargins == 0
+            ? 0
+            : horizontalMarginBudget * plotLeftMargin /
+                  preferredHorizontalMargins;
+        plotRightMargin = horizontalMarginBudget - plotLeftMargin;
+    }
+
+    const LONG chartHeight =
+        std::max<LONG>(0, chartArea.bottom - chartArea.top);
+    const LONG minimumPlotHeight = std::min<LONG>(
+        WindowScale::size(parent_, 80), chartHeight);
+    const LONG verticalMarginBudget = chartHeight - minimumPlotHeight;
+    LONG plotTopMargin = WindowScale::size(parent_, 34);
+    LONG plotBottomMargin = WindowScale::size(parent_, 48);
+    const LONG preferredVerticalMargins =
+        plotTopMargin + plotBottomMargin;
+    if (preferredVerticalMargins > verticalMarginBudget) {
+        plotTopMargin = preferredVerticalMargins == 0
+            ? 0
+            : verticalMarginBudget * plotTopMargin /
+                  preferredVerticalMargins;
+        plotBottomMargin = verticalMarginBudget - plotTopMargin;
+    }
+    const LONG plotTop = chartArea.top + plotTopMargin;
+    const LONG plotBottom = std::max(
+        plotTop, chartArea.bottom - plotBottomMargin);
     const LONG averageLineHeight = WindowScale::size(parent_, 20);
     const LONG averageCenter =
         plotTop + (plotBottom - plotTop) / 2;
+    const LONG averageWidth = std::min<LONG>(
+        WindowScale::size(parent_, 120),
+        std::max<LONG>(
+            0, plotRightMargin - WindowScale::size(parent_, 8)));
     RECT averageBounds{
-        chartArea.right - WindowScale::size(parent_, 124),
+        chartArea.right - averageWidth - WindowScale::size(parent_, 4),
         averageCenter - averageLineHeight,
         chartArea.right - WindowScale::size(parent_, 4),
         averageCenter + averageLineHeight
@@ -2032,8 +2151,9 @@ void SignalsPage::drawPotentialChart(
 
     RECT messageBounds = chartArea;
     messageBounds.top += WindowScale::size(parent_, 26);
-    messageBounds.right =
-        averageBounds.left - WindowScale::size(parent_, 6);
+    messageBounds.right = std::max(
+        messageBounds.left,
+        averageBounds.left - WindowScale::size(parent_, 6));
     if (!details_.potentialCalculated) {
         DrawTextW(
             deviceContext,
@@ -2083,18 +2203,13 @@ void SignalsPage::drawPotentialChart(
         std::ceil(maximumValue / tickStep) * tickStep;
 
     RECT plotArea{
-        chartArea.left + WindowScale::size(parent_, 92),
+        chartArea.left + plotLeftMargin,
         plotTop,
-        chartArea.right - WindowScale::size(parent_, 132),
+        std::max(
+            chartArea.left + plotLeftMargin,
+            chartArea.right - plotRightMargin),
         plotBottom
     };
-    if (plotArea.right - plotArea.left < WindowScale::size(parent_, 120) ||
-        plotArea.bottom - plotArea.top < WindowScale::size(parent_, 80)) {
-        DrawTextW(
-            deviceContext, L"Zwiększ rozmiar okna, aby wyświetlić wykres.",
-            -1, &messageBounds, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
-        return;
-    }
 
     RECT yAxisTitleBounds{
         chartArea.left,
