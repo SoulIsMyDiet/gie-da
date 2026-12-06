@@ -65,8 +65,8 @@ struct SummaryPart {
     COLORREF valueColor;
 };
 
-constexpr COLORREF summary20MinuteColor = RGB(0, 106, 159);
-constexpr COLORREF summary60MinuteColor = RGB(49, 88, 184);
+constexpr COLORREF summary20MinuteColor = RGB(0, 191, 255);
+constexpr COLORREF summary60MinuteColor = RGB(0, 31, 63);
 constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 
 // Front
@@ -75,12 +75,12 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status", L"Status sygnału", 2, true},
     {"saldo_20_aggr_candles",
-     L"Najwyższe saldo sygnału (20 min)", 2, false},
+     L"Najwyższe saldo sygnału (20 min)", 4, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
-    {"deal_20", L"Najwyższa wartość sygnału (20 min)", 2, true},
-    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 2, false},
+    {"deal_20", L"Najwyższa wartość sygnału (20 min)", 4, true},
+    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 4, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
-    {"deal_60", L"Wartość z 60 minut (100 zł)", 2, false},
+    {"deal_60", L"Wartość z 60 minut (100 zł)", 4, false},
     {"ai_name", L"Nazwa AI weryfikującego", 4, true},
     {"mode", L"Mode", 2, true},
     {"ai_decision_status", L"Status według AI", 2, false},
@@ -88,7 +88,7 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"ai_decision", L"Decyzja AI", 2, true},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
-    {"transaction_100zl_deal", L"Wartość transakcji", 2, true},
+    {"transaction_100zl_deal", L"Wartość transakcji", 4, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
     {"time_from_open_to_close", L"Czas od otwarcia do zamknięcia", 1, false},
     {"transaction_status", L"Status transakcji", 2, false},
@@ -96,8 +96,8 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"transaction_id", L"ID transakcji", 2, false, false},
     {"average_spread", L"Spread stały", 4, false, false},
     {"true_spread", L"Spread rzeczywisty", 4, false, false},
-    {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 2, false, false},
-    {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 2, false, false},
+    {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
+    {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
     {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
 }};
 

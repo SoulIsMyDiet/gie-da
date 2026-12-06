@@ -512,6 +512,54 @@ def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "additional_columns",
+    [
+        [],
+        ["average_saldo_20_minutes"],
+        ["average_saldo_60_minutes"],
+        ["average_saldo_20_minutes", "average_saldo_60_minutes"],
+        ["average_saldo_20_minutes", "average_spread"],
+        ["average_saldo_60_minutes", "true_spread"],
+    ],
+)
+def test_report_endpoint_accepts_average_balance_column_combinations(
+    additional_columns: list[str],
+) -> None:
+    """Akceptuje oba salda niezależnie, łącznie i z innymi kolumnami."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = ([], [], False, 1)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    columns = [
+        "signal_datetime",
+        "product",
+        "signal_status",
+        "deal_20",
+        "ai_name",
+        "mode",
+        "ai_decision",
+        "transaction_100zl_deal",
+        *additional_columns,
+    ]
+    report = app.TransactionReportRequest(columns=columns)
+
+    response = app.filtered_transaction_report(
+        request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+    )
+
+    assert response.status_code == 200
+    repository.fetch_transaction_report_page.assert_called_once_with(
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+        0,
+        columns,
+        {},
+        None,
+    )
+
+
 def test_report_endpoint_passes_selected_candle_minute_to_repository() -> None:
     """Przekazuje zwalidowany numer minuty dla dynamicznej kolumny salda."""
     repository = Mock()
