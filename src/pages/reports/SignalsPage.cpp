@@ -1322,8 +1322,7 @@ void SignalsPage::drawDetails(
     const bool has20MinuteResult =
         !details_.deal100Pln20.empty() &&
         !details_.saldo20.empty() &&
-        !details_.bestCandle20Minute.empty() &&
-        !details_.averageSpread.empty();
+        !details_.bestCandle20Minute.empty();
     const int sign20 = decimalSign(details_.deal100Pln20);
 
     if (!details_.potentialCalculated) {
@@ -1341,132 +1340,79 @@ void SignalsPage::drawDetails(
             deviceContext, textBounds, nextLine,
             {{L"Wartość wyniku 20-minutowego jest nieprawidłowa.", false}},
             regularFont, boldFont, WindowScale::size(parent_, 2));
-    } else {
-        const COLORREF resultColor = sign20 > 0
-            ? RGB(0, 128, 0)
-            : (sign20 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
-        std::wstring saldo;
-        std::wstring bestCandle20Minute;
-        std::wstring deal;
-        std::wstring averageSpread;
-        if (!convertUtf8ToWide(details_.saldo20, saldo)) {
-            saldo = L"--";
-        }
-        if (!convertUtf8ToWide(
-                details_.bestCandle20Minute, bestCandle20Minute)) {
-            bestCandle20Minute = L"--";
-        }
-        if (!convertUtf8ToWide(details_.deal100Pln20, deal)) {
-            deal = L"--";
-        }
-        if (!convertUtf8ToWide(details_.averageSpread, averageSpread)) {
-            averageSpread = L"--";
-        }
-        if (sign20 > 0) {
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds, nextLine,
-                {{L"Największe odchylenie dla sygnału w ciągu ostatnich 20 minut wyniosło", false},
-                 {saldo, true, resultColor},
-                 {L"; wystąpiło w", false},
-                 {bestCandle20Minute + L".", true},
-                 {L"minucie.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds,
-                nextLine + WindowScale::size(parent_, 3),
-                {{L"Przy inwestycji 100 zł zysk wyniósł", false},
-                 {deal, true, resultColor},
-                 {L"przy spreadzie wynoszącym", false},
-                 {averageSpread, true},
-                 {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-        } else if (sign20 < 0) {
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds, nextLine,
-                {{L"Najmniejsze odchylenie dla sygnału w ciągu ostatnich 20 minut wyniosło", false},
-                 {saldo, true, resultColor},
-                 {L"; wystąpiło w", false},
-                 {bestCandle20Minute + L".", true},
-                 {L"minucie.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds,
-                nextLine + WindowScale::size(parent_, 3),
-                {{L"Przy inwestycji 100 zł strata wyniosła", false},
-                 {deal, true, resultColor},
-                 {L"przy spreadzie wynoszącym", false},
-                 {averageSpread, true},
-                 {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-        } else {
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds, nextLine,
-                {{L"Sygnał nie odnotował ani zysku, ani straty w najlepszym możliwym przypadku w ciągu 20 najbliższych minut przy spreadzie wynoszącym", false},
-                 {averageSpread, true},
-                 {L".", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-        }
     }
 
+    const COLORREF resultColor20 = sign20 > 0
+        ? RGB(0, 128, 0)
+        : (sign20 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
+    std::wstring saldo20;
+    std::wstring bestCandle20Minute;
+    std::wstring deal100Pln20;
+    if (!convertUtf8ToWide(details_.saldo20, saldo20)) {
+        saldo20 = L"--";
+    }
+    if (!convertUtf8ToWide(
+            details_.bestCandle20Minute, bestCandle20Minute)) {
+        bestCandle20Minute = L"--";
+    }
+    if (!convertUtf8ToWide(details_.deal100Pln20, deal100Pln20)) {
+        deal100Pln20 = L"--";
+    }
+    nextLine = drawWrappedParagraph(
+        deviceContext, textBounds, nextLine,
+        {{L"Najkorzystniejsza świeca w ciągu 20 minut była świecą numer", false},
+         {bestCandle20Minute, true},
+         {L". Saldo wyniosło", false},
+         {saldo20, true},
+         {L". Szacowany wynik przy zaangażowaniu 100 zł wyniósł:", false},
+         {deal100Pln20, true, resultColor20},
+         {L"zł.", false}},
+        regularFont, boldFont, WindowScale::size(parent_, 2));
+
     nextLine += WindowScale::size(parent_, 4);
-    if (!details_.potentialCalculated ||
-        details_.bestCandle60Minute.empty() ||
-        details_.saldo60.empty() ||
-        details_.deal100Pln60.empty()) {
+    const bool has60MinuteResult =
+        !details_.bestCandle60Minute.empty() &&
+        !details_.saldo60.empty() &&
+        !details_.deal100Pln60.empty();
+    const int sign60 = decimalSign(details_.deal100Pln60);
+    if (!details_.potentialCalculated || !has60MinuteResult) {
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
             {{L"Wynik agregowany dla 60 minut jest jeszcze niedostępny.", false}},
             regularFont, boldFont, WindowScale::size(parent_, 2));
-    } else {
-        const int sign60 = decimalSign(details_.deal100Pln60);
-        if (sign60 == 2) {
-            nextLine = drawWrappedParagraph(
-                deviceContext, textBounds, nextLine,
-                {{L"Wartość wyniku dla 60 minut jest nieprawidłowa.", false}},
-                regularFont, boldFont, WindowScale::size(parent_, 2));
-        } else {
-            std::wstring bestCandle60Minute;
-            std::wstring saldo60;
-            std::wstring deal100Pln60;
-            if (!convertUtf8ToWide(
-                    details_.bestCandle60Minute, bestCandle60Minute)) {
-                bestCandle60Minute = L"--";
-            }
-            if (!convertUtf8ToWide(details_.saldo60, saldo60)) {
-                saldo60 = L"--";
-            }
-            if (!convertUtf8ToWide(details_.deal100Pln60, deal100Pln60)) {
-                deal100Pln60 = L"--";
-            }
-            const COLORREF resultColor60 = sign60 > 0
-                ? RGB(0, 128, 0)
-                : (sign60 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
-            if (sign60 == 0) {
-                nextLine = drawWrappedParagraph(
-                    deviceContext, textBounds, nextLine,
-                    {{L"Saldo agregowane dla 60 minut wyniosło", false},
-                     {saldo60, true, resultColor60},
-                     {L".", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 2));
-            } else {
-                nextLine = drawWrappedParagraph(
-                    deviceContext, textBounds, nextLine,
-                    {{L"Najkorzystniejsza świeca w ciągu 60 minut była świecą nr", false},
-                     {bestCandle60Minute, true},
-                     {L"; saldo wyniosło", false},
-                     {saldo60, true, resultColor60},
-                     {L".", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 2));
-                nextLine = drawWrappedParagraph(
-                    deviceContext, textBounds,
-                    nextLine + WindowScale::size(parent_, 2),
-                    {{L"Szacowany wynik przy zaangażowaniu 100 zł wyniósł", false},
-                     {deal100Pln60, true, resultColor60},
-                     {L"zł.", false}},
-                    regularFont, boldFont, WindowScale::size(parent_, 2));
-            }
-        }
+    } else if (sign60 == 2) {
+        nextLine = drawWrappedParagraph(
+            deviceContext, textBounds, nextLine,
+            {{L"Wartość wyniku dla 60 minut jest nieprawidłowa.", false}},
+            regularFont, boldFont, WindowScale::size(parent_, 2));
     }
+
+    const COLORREF resultColor60 = sign60 > 0
+        ? RGB(0, 128, 0)
+        : (sign60 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
+    std::wstring bestCandle60Minute;
+    std::wstring saldo60;
+    std::wstring deal100Pln60;
+    if (!convertUtf8ToWide(
+            details_.bestCandle60Minute, bestCandle60Minute)) {
+        bestCandle60Minute = L"--";
+    }
+    if (!convertUtf8ToWide(details_.saldo60, saldo60)) {
+        saldo60 = L"--";
+    }
+    if (!convertUtf8ToWide(details_.deal100Pln60, deal100Pln60)) {
+        deal100Pln60 = L"--";
+    }
+    nextLine = drawWrappedParagraph(
+        deviceContext, textBounds, nextLine,
+        {{L"Najkorzystniejsza świeca w ciągu 60 minut była świecą numer", false},
+         {bestCandle60Minute, true},
+         {L". Saldo wyniosło", false},
+         {saldo60, true},
+         {L". Szacowany wynik przy zaangażowaniu 100 zł wyniósł:", false},
+         {deal100Pln60, true, resultColor60},
+         {L"zł.", false}},
+        regularFont, boldFont, WindowScale::size(parent_, 2));
 
     RECT chartArea = clientArea;
     chartArea.top = std::min(
@@ -1517,19 +1463,38 @@ void SignalsPage::drawPotentialChart(
         std::replace(
             averageValue.begin(), averageValue.end(), L'.', L',');
     }
-    const std::wstring averageText =
-        L"Średnie saldo\n" + averageValue;
+    const LONG plotTop =
+        chartArea.top + WindowScale::size(parent_, 34);
+    const LONG plotBottom =
+        chartArea.bottom - WindowScale::size(parent_, 48);
+    const LONG averageLineHeight = WindowScale::size(parent_, 20);
+    const LONG averageCenter =
+        plotTop + (plotBottom - plotTop) / 2;
     RECT averageBounds{
         chartArea.right - WindowScale::size(parent_, 124),
-        chartArea.top + WindowScale::size(parent_, 26),
+        averageCenter - averageLineHeight,
         chartArea.right - WindowScale::size(parent_, 4),
-        std::max(
-            chartArea.top + WindowScale::size(parent_, 26),
-            chartArea.bottom - WindowScale::size(parent_, 42))
+        averageCenter + averageLineHeight
     };
+    RECT averageLabelBounds{
+        averageBounds.left, averageBounds.top,
+        averageBounds.right, averageCenter};
+    RECT averageValueBounds{
+        averageBounds.left, averageCenter,
+        averageBounds.right, averageBounds.bottom};
     DrawTextW(
-        deviceContext, averageText.c_str(), -1, &averageBounds,
-        DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        deviceContext, L"Średnie saldo", -1, &averageLabelBounds,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    const int averageSign = decimalSign(averageSaldo);
+    const COLORREF averageColor = averageSign > 0
+        ? RGB(0, 128, 0)
+        : (averageSign < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
+    const COLORREF previousTextColor =
+        SetTextColor(deviceContext, averageColor);
+    DrawTextW(
+        deviceContext, averageValue.c_str(), -1, &averageValueBounds,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SetTextColor(deviceContext, previousTextColor);
 
     RECT messageBounds = chartArea;
     messageBounds.top += WindowScale::size(parent_, 26);
@@ -1585,9 +1550,9 @@ void SignalsPage::drawPotentialChart(
 
     RECT plotArea{
         chartArea.left + WindowScale::size(parent_, 92),
-        chartArea.top + WindowScale::size(parent_, 34),
+        plotTop,
         chartArea.right - WindowScale::size(parent_, 132),
-        chartArea.bottom - WindowScale::size(parent_, 48)
+        plotBottom
     };
     if (plotArea.right - plotArea.left < WindowScale::size(parent_, 120) ||
         plotArea.bottom - plotArea.top < WindowScale::size(parent_, 80)) {
