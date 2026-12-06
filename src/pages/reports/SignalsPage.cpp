@@ -176,9 +176,10 @@ std::wstring formatAIVerificationName(
         aiName = L"Nieprawidłowa nazwa weryfikatora";
     }
     const std::wstring mode = verification.mode == "aggressive"
-        ? L"tryb agresywny"
-        : L"tryb umiarkowany";
-    return L"AI weryfikujące: " + aiName + L" (" + mode + L")";
+        ? L"agresywny"
+        : L"umiarkowany";
+    return L"AI weryfikujące: " + aiName +
+        L" | Tryb: " + mode + L" | Decyzja: ";
 }
 
 /**
@@ -389,60 +390,66 @@ LONG drawPotentialResultDescriptions(
     RECT textBounds,
     LONG nextLine,
     const SignalPotentialDetails& details,
+    std::size_t chartWindowMinutes,
     HFONT regularFont,
     HFONT boldFont,
     bool shouldDraw) {
-    const bool has20MinuteResult =
-        !details.deal100Pln20.empty() &&
-        !details.saldo20.empty() &&
-        !details.bestCandle20Minute.empty();
-    const int sign20 = decimalSign(details.deal100Pln20);
+    if (chartWindowMinutes == 20) {
+        const bool has20MinuteResult =
+            !details.deal100Pln20.empty() &&
+            !details.saldo20.empty() &&
+            !details.bestCandle20Minute.empty();
+        const int sign20 = decimalSign(details.deal100Pln20);
 
-    if (!details.potentialCalculated) {
+        if (!details.potentialCalculated) {
+            nextLine = drawWrappedParagraph(
+                deviceContext, textBounds, nextLine,
+                {{L"Salda i wyniki zostaną obliczone po zebraniu danych z 60 minut.", false}},
+                regularFont, boldFont, WindowScale::size(parent, 2),
+                shouldDraw);
+        } else if (!has20MinuteResult) {
+            nextLine = drawWrappedParagraph(
+                deviceContext, textBounds, nextLine,
+                {{L"Brak kompletnego wyniku dla okna 20-minutowego.", false}},
+                regularFont, boldFont, WindowScale::size(parent, 2),
+                shouldDraw);
+        } else if (sign20 == 2) {
+            nextLine = drawWrappedParagraph(
+                deviceContext, textBounds, nextLine,
+                {{L"Wartość wyniku 20-minutowego jest nieprawidłowa.", false}},
+                regularFont, boldFont, WindowScale::size(parent, 2),
+                shouldDraw);
+        }
+
+        const COLORREF resultColor20 = sign20 > 0
+            ? RGB(0, 128, 0)
+            : (sign20 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
+        std::wstring saldo20;
+        std::wstring bestCandle20Minute;
+        std::wstring deal100Pln20;
+        if (!convertUtf8ToWide(details.saldo20, saldo20)) {
+            saldo20 = L"--";
+        }
+        if (!convertUtf8ToWide(
+                details.bestCandle20Minute, bestCandle20Minute)) {
+            bestCandle20Minute = L"--";
+        }
+        if (!convertUtf8ToWide(details.deal100Pln20, deal100Pln20)) {
+            deal100Pln20 = L"--";
+        }
         nextLine = drawWrappedParagraph(
             deviceContext, textBounds, nextLine,
-            {{L"Salda i wyniki zostaną obliczone po zebraniu danych z 60 minut.", false}},
+            {{L"Najkorzystniejsza świeca w ciągu 20 minut była świecą numer", false},
+             {bestCandle20Minute, true},
+             {L". Saldo wyniosło", false},
+             {saldo20, true},
+             {L". Szacowany wynik przy zaangażowaniu 100 zł wyniósł:", false},
+             {deal100Pln20, true, resultColor20},
+             {L"zł.", false}},
             regularFont, boldFont, WindowScale::size(parent, 2), shouldDraw);
-    } else if (!has20MinuteResult) {
-        nextLine = drawWrappedParagraph(
-            deviceContext, textBounds, nextLine,
-            {{L"Brak kompletnego wyniku dla okna 20-minutowego.", false}},
-            regularFont, boldFont, WindowScale::size(parent, 2), shouldDraw);
-    } else if (sign20 == 2) {
-        nextLine = drawWrappedParagraph(
-            deviceContext, textBounds, nextLine,
-            {{L"Wartość wyniku 20-minutowego jest nieprawidłowa.", false}},
-            regularFont, boldFont, WindowScale::size(parent, 2), shouldDraw);
+        return nextLine;
     }
 
-    const COLORREF resultColor20 = sign20 > 0
-        ? RGB(0, 128, 0)
-        : (sign20 < 0 ? RGB(200, 0, 0) : RGB(0, 0, 0));
-    std::wstring saldo20;
-    std::wstring bestCandle20Minute;
-    std::wstring deal100Pln20;
-    if (!convertUtf8ToWide(details.saldo20, saldo20)) {
-        saldo20 = L"--";
-    }
-    if (!convertUtf8ToWide(
-            details.bestCandle20Minute, bestCandle20Minute)) {
-        bestCandle20Minute = L"--";
-    }
-    if (!convertUtf8ToWide(details.deal100Pln20, deal100Pln20)) {
-        deal100Pln20 = L"--";
-    }
-    nextLine = drawWrappedParagraph(
-        deviceContext, textBounds, nextLine,
-        {{L"Najkorzystniejsza świeca w ciągu 20 minut była świecą numer", false},
-         {bestCandle20Minute, true},
-         {L". Saldo wyniosło", false},
-         {saldo20, true},
-         {L". Szacowany wynik przy zaangażowaniu 100 zł wyniósł:", false},
-         {deal100Pln20, true, resultColor20},
-         {L"zł.", false}},
-        regularFont, boldFont, WindowScale::size(parent, 2), shouldDraw);
-
-    nextLine += WindowScale::size(parent, 4);
     const bool has60MinuteResult =
         !details.bestCandle60Minute.empty() &&
         !details.saldo60.empty() &&
@@ -512,12 +519,13 @@ AIVerificationSectionLayout calculateAIVerificationLayout(
     LONG maximumBottom,
     const std::vector<SignalAIVerification>& verifications,
     const std::vector<bool>& expandedReasons,
-    HFONT regularFont) {
+    HFONT regularFont,
+    HFONT boldFont) {
     AIVerificationSectionLayout layout;
-    SelectObject(deviceContext, regularFont);
+    SelectObject(deviceContext, boldFont);
     TEXTMETRICW textMetrics{};
     GetTextMetricsW(deviceContext, &textMetrics);
-    const LONG buttonHeight = WindowScale::size(parent, 22);
+    const LONG buttonHeight = WindowScale::size(parent, 12);
     const LONG lineHeight = std::max<LONG>(
         textMetrics.tmHeight + WindowScale::size(parent, 4),
         buttonHeight);
@@ -533,12 +541,12 @@ AIVerificationSectionLayout calculateAIVerificationLayout(
     layout.rows.reserve(verifications.size());
     LONG rowTop = top;
     const LONG defaultReasonHeight = WindowScale::size(parent, 64);
-    const LONG reasonButtonWidth = WindowScale::size(parent, 112);
+    const LONG reasonButtonWidth = WindowScale::size(parent, 60);
     const std::size_t expandedCount = static_cast<std::size_t>(
         std::count(expandedReasons.begin(), expandedReasons.end(), true));
     const LONG baseSectionHeight =
         static_cast<LONG>(verifications.size()) *
-        (2 * lineHeight + gap);
+        (lineHeight + gap);
     // Ogranicza wysokość powodów, aby pozostawić miejsce na wykres.
     const LONG availableReasonHeight = std::max<LONG>(
         0, maximumBottom - top - baseSectionHeight);
@@ -551,31 +559,43 @@ AIVerificationSectionLayout calculateAIVerificationLayout(
                          static_cast<LONG>(expandedCount)));
     for (std::size_t index = 0; index < verifications.size(); ++index) {
         AIVerificationRowLayout row;
-        row.nameBounds = {
-            bounds.left, rowTop, bounds.right, rowTop + lineHeight};
-        row.decisionBounds = {
-            bounds.left, rowTop + lineHeight,
-            bounds.right, rowTop + 2 * lineHeight};
-
-        const std::wstring decisionText =
-            L"Decyzja: " + formatAIDecision(verifications[index]);
+        const std::wstring name =
+            formatAIVerificationName(verifications[index]);
+        const std::wstring decision =
+            formatAIDecision(verifications[index]);
+        SIZE nameSize{};
         SIZE decisionSize{};
+        SIZE rowTextSize{};
         GetTextExtentPoint32W(
-            deviceContext, decisionText.c_str(),
-            static_cast<int>(decisionText.size()), &decisionSize);
+            deviceContext, name.c_str(), static_cast<int>(name.size()),
+            &nameSize);
+        GetTextExtentPoint32W(
+            deviceContext, decision.c_str(),
+            static_cast<int>(decision.size()), &decisionSize);
+        rowTextSize.cx = nameSize.cx + decisionSize.cx;
         const LONG preferredButtonLeft =
-            bounds.left + decisionSize.cx + WindowScale::size(parent, 8);
+            bounds.left + rowTextSize.cx + WindowScale::size(parent, 6);
         const LONG maximumButtonLeft =
             std::max(bounds.left, bounds.right - reasonButtonWidth);
         const LONG buttonLeft =
             std::min(preferredButtonLeft, maximumButtonLeft);
+        const LONG textRight = buttonLeft - WindowScale::size(parent, 6);
+        const LONG decisionLeft = std::min(
+            bounds.left + nameSize.cx,
+            std::max(
+                bounds.left,
+                textRight - static_cast<LONG>(decisionSize.cx)));
+        row.nameBounds = {
+            bounds.left, rowTop, decisionLeft, rowTop + lineHeight};
+        row.decisionBounds = {
+            decisionLeft, rowTop, textRight, rowTop + lineHeight};
         const LONG buttonTop = row.decisionBounds.top +
             std::max<LONG>(0, (lineHeight - buttonHeight) / 2);
         row.reasonButtonBounds = {
             buttonLeft, buttonTop,
             buttonLeft + reasonButtonWidth, buttonTop + buttonHeight};
 
-        rowTop = row.decisionBounds.bottom + gap;
+        rowTop = row.nameBounds.bottom + gap;
         if (index < expandedReasons.size() && expandedReasons[index]) {
             row.reasonTextBounds = {
                 bounds.left, rowTop, bounds.right, rowTop + reasonHeight};
@@ -620,29 +640,18 @@ void drawAIVerificationSection(
             &nameBounds,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        const std::wstring decisionLabel = L"Decyzja: ";
-        SelectObject(deviceContext, regularFont);
-        SetTextColor(deviceContext, RGB(0, 0, 0));
-        TextOutW(
-            deviceContext, row.decisionBounds.left,
-            row.decisionBounds.top, decisionLabel.c_str(),
-            static_cast<int>(decisionLabel.size()));
-        SIZE labelSize{};
-        GetTextExtentPoint32W(
-            deviceContext, decisionLabel.c_str(),
-            static_cast<int>(decisionLabel.size()), &labelSize);
         const std::wstring decision =
             formatAIDecision(verifications[index]);
-        SelectObject(deviceContext, boldFont);
         SetTextColor(
             deviceContext,
             verifications[index].decision == "accept"
                 ? RGB(0, 128, 0)
                 : RGB(200, 0, 0));
-        TextOutW(
-            deviceContext, row.decisionBounds.left + labelSize.cx,
-            row.decisionBounds.top, decision.c_str(),
-            static_cast<int>(decision.size()));
+        RECT decisionBounds = row.decisionBounds;
+        DrawTextW(
+            deviceContext, decision.c_str(),
+            static_cast<int>(decision.size()), &decisionBounds,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     SetTextColor(deviceContext, RGB(0, 0, 0));
 }
@@ -706,6 +715,9 @@ SignalsPage::~SignalsPage() {
     destroyAIReasonControls();
     if (buttonFont_ != nullptr) {
         DeleteObject(buttonFont_);
+    }
+    if (aiReasonButtonFont_ != nullptr) {
+        DeleteObject(aiReasonButtonFont_);
     }
     if (filterFont_ != nullptr) {
         DeleteObject(filterFont_);
@@ -1124,10 +1136,11 @@ void SignalsPage::positionControls() {
         chart20Button_, chart60Button_};
     controls.insert(
         controls.end(), detailsButtons_.begin(), detailsButtons_.end());
-    controls.insert(
-        controls.end(), aiReasonButtons_.begin(), aiReasonButtons_.end());
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14, controls);
+    WindowScale::updateFont(
+        parent_, aiReasonButtonFont_, aiReasonButtonFontHeight_, 8,
+        aiReasonButtons_);
     std::vector<HWND> filterControls{
         fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
         generateButton_};
@@ -1213,7 +1226,7 @@ void SignalsPage::positionControls() {
                     WindowScale::size(parent_, 8);
                 nextLine = drawPotentialResultDescriptions(
                     deviceContext, parent_, textBounds, nextLine, details_,
-                    regularFont, boldFont, false);
+                    chartWindowMinutes_, regularFont, boldFont, false);
                 const LONG chartBottom = clientArea.bottom -
                     WindowScale::size(
                         parent_, pageButtonHeight + 36);
@@ -1225,7 +1238,7 @@ void SignalsPage::positionControls() {
                                           parent_,
                                           minimumPotentialChartHeight),
                         details_.aiVerifications, aiReasonExpanded_,
-                        regularFont);
+                        regularFont, boldFont);
                 for (std::size_t index = 0;
                      index < aiReasonButtons_.size() &&
                      index < layout.rows.size();
@@ -1920,7 +1933,7 @@ void SignalsPage::drawDetails(
     LONG nextLine = titleBounds.bottom + WindowScale::size(parent_, 8);
     nextLine = drawPotentialResultDescriptions(
         deviceContext, parent_, textBounds, nextLine, details_,
-        regularFont, boldFont, true);
+        chartWindowMinutes_, regularFont, boldFont, true);
     const LONG chartBottom = clientArea.bottom -
         WindowScale::size(parent_, pageButtonHeight + 36);
     const AIVerificationSectionLayout verificationLayout =
@@ -1929,7 +1942,8 @@ void SignalsPage::drawDetails(
             nextLine + WindowScale::size(parent_, 4),
             chartBottom -
                 WindowScale::size(parent_, minimumPotentialChartHeight),
-            details_.aiVerifications, aiReasonExpanded_, regularFont);
+            details_.aiVerifications, aiReasonExpanded_, regularFont,
+            boldFont);
     drawAIVerificationSection(
         deviceContext, details_.aiVerifications, verificationLayout,
         regularFont, boldFont);

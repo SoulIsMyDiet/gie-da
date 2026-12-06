@@ -149,6 +149,8 @@ private:
     std::string status_;
     HFONT buttonFont_ = nullptr;
     int buttonFontHeight_ = 0;
+    HFONT aiReasonButtonFont_ = nullptr;
+    int aiReasonButtonFontHeight_ = 0;
     HFONT filterFont_ = nullptr;
     int filterFontHeight_ = 0;
 };
