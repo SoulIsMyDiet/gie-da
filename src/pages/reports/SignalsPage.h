@@ -88,7 +88,18 @@ private:
     void openDetails(std::size_t signalIndex);
 
     /**
-     * Rysuje opis wyniku inwestycji z wyróżnieniem salda, zysku i spreadu.
+     * Tworzy niezależny przycisk i przewijany opis dla każdego wyniku AI.
+     * @return true, jeśli wszystkie kontrolki zostały utworzone poprawnie.
+     */
+    bool createAIReasonControls();
+
+    /**
+     * Zwalnia przyciski i pola powodów utworzone dla szczegółów sygnału.
+     */
+    void destroyAIReasonControls();
+
+    /**
+     * Rysuje czas, algorytm, wyniki, decyzje AI i wykres wybranego sygnału.
      */
     void drawDetails(HDC deviceContext, RECT& clientArea) const;
 
@@ -129,6 +140,11 @@ private:
     std::size_t chartWindowMinutes_ = 20;
     std::vector<SignalReportEntry> signals_;
     SignalPotentialDetails details_;
+    std::string detailsSignalDatetime_;
+    std::string detailsAlgorithmName_;
+    std::vector<HWND> aiReasonButtons_;
+    std::vector<HWND> aiReasonTexts_;
+    std::vector<bool> aiReasonExpanded_;
     std::string detailsStatus_;
     std::string status_;
     HFONT buttonFont_ = nullptr;

@@ -4997,6 +4997,57 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def fetch_signal_ai_verifications(
+        self, signal_id: int
+    ) -> list[tuple[str, str, str, str]]:
+        """Pobiera najnowszą decyzję i powód każdego weryfikatora oraz trybu."""
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT
+                        decision.ai_name,
+                        decision.`mode`,
+                        decision.ai_decision,
+                        decision.ai_decision_reason_msg
+                    FROM `transactions` AS transaction_record
+                    JOIN ai_decisions AS decision
+                        ON decision.transaction_id = transaction_record.id
+                    JOIN (
+                        SELECT transaction_id, MAX(`version`) AS latest_version
+                        FROM ai_decisions
+                        GROUP BY transaction_id
+                    ) AS latest
+                        ON latest.transaction_id = decision.transaction_id
+                        AND latest.latest_version = decision.`version`
+                    WHERE transaction_record.signal_id = %s
+                    ORDER BY
+                        decision.ai_name,
+                        transaction_record.verifier_id,
+                        CASE decision.`mode`
+                            WHEN 'aggressive' THEN 0
+                            ELSE 1
+                        END
+                    """,
+                    (signal_id,),
+                )
+                rows = cursor.fetchall()
+                return [
+                    (
+                        "" if row[0] is None else str(row[0]),
+                        "" if row[1] is None else str(row[1]),
+                        "" if row[2] is None else str(row[2]),
+                        "" if row[3] is None else str(row[3]),
+                    )
+                    for row in rows
+                ]
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     # :)
 
 
@@ -7843,6 +7894,34 @@ def signal_potential_details(
         )
     return Response(
         content="\t".join(details),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get("/api/signals/ai-verifications", response_class=Response)
+def signal_ai_verifications(
+    request: Request,
+    signal_id: int = Query(ge=1),
+) -> Response:
+    """Zwraca zapisane decyzje weryfikatorów jako bezpieczne wiersze TSV."""
+    try:
+        verifications = (
+            request.app.state.repository.fetch_signal_ai_verifications(
+                signal_id
+            )
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać weryfikacji AI sygnału.",
+        ) from error
+
+    verification_lines = [
+        "\t".join(quote(value, safe="") for value in verification)
+        for verification in verifications
+    ]
+    return Response(
+        content="\n".join(verification_lines),
         media_type="text/tab-separated-values; charset=utf-8",
     )
 

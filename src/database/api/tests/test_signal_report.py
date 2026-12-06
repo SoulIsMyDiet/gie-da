@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import (  # noqa: E402
     GROK45_V2_STRATEGY_NAME,
     MarketDataRepository,
+    signal_ai_verifications,
     signal_report,
 )
 
@@ -256,6 +257,66 @@ def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
     assert "CAST(potential_calculated AS CHAR)" in query
     assert "CAST(average_saldo_20_minutes AS CHAR)" in query
     assert "CAST(average_saldo_60_minutes AS CHAR)" in query
+
+
+def test_signal_ai_verifications_returns_latest_result_for_each_mode() -> None:
+    """Pobiera decyzje i powody z najnowszych wersji rekordów AI."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    expected_verifications = [
+        (
+            "Claude Sonnet 5.5 (Anthropic)",
+            "aggressive",
+            "accept",
+            "Układ świec potwierdza kierunek.",
+        ),
+        (
+            "Claude Sonnet 5.5 (Anthropic)",
+            "moderate",
+            "decline",
+            "Brakuje potwierdzenia w interwale M5.",
+        ),
+    ]
+    cursor.fetchall.return_value = expected_verifications
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        verifications = repository.fetch_signal_ai_verifications(42)
+
+    assert verifications == expected_verifications
+    query, parameters = cursor.execute.call_args.args
+    assert "FROM `transactions` AS transaction_record" in query
+    assert "JOIN ai_decisions AS decision" in query
+    assert "MAX(`version`) AS latest_version" in query
+    assert "WHERE transaction_record.signal_id = %s" in query
+    assert "decision.ai_decision_reason_msg" in query
+    assert parameters == (42,)
+    cursor.close.assert_called_once()
+    connection.close.assert_called_once()
+
+
+def test_signal_ai_verifications_endpoint_encodes_rows_and_empty_results() -> None:
+    """Koduje separatory w powodach i zwraca pustą treść bez wyników."""
+    repository = Mock()
+    repository.fetch_signal_ai_verifications.return_value = [
+        ("Claude", "aggressive", "accept", "Tak\t\n"),
+        ("Grok", "moderate", "decline", "Brak potwierdzenia"),
+    ]
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+
+    response = signal_ai_verifications(request, signal_id=42)
+
+    assert response.body.decode() == (
+        "Claude\taggressive\taccept\tTak%09%0A\n"
+        "Grok\tmoderate\tdecline\tBrak%20potwierdzenia"
+    )
+    repository.fetch_signal_ai_verifications.return_value = []
+    empty_response = signal_ai_verifications(request, signal_id=43)
+    assert empty_response.body == b""
 
 
 def test_signal_potential_schema_migrates_60_minute_datetime_to_rank() -> None:

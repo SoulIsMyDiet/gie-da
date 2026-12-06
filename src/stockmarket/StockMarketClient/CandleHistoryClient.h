@@ -98,6 +98,16 @@ struct SignalReportEntry {
 };
 
 /**
+ * Przechowuje zapisany wynik jednego weryfikatora dla jednego trybu.
+ */
+struct SignalAIVerification {
+    std::string aiName;
+    std::string mode;
+    std::string decision;
+    std::string reason;
+};
+
+/**
  * Przechowuje salda świec i wyniki zagregowane przypisane do sygnału.
  */
 struct SignalPotentialDetails {
@@ -112,6 +122,7 @@ struct SignalPotentialDetails {
     std::string averageSaldo60Minutes;
     bool potentialCalculated = false;
     std::array<std::string, 60> candleBalances{};
+    std::vector<SignalAIVerification> aiVerifications;
 };
 
 /**
@@ -488,5 +499,17 @@ public:
     static bool fetchSignalPotential(
         const std::string& signalId,
         SignalPotentialDetails& details,
+        std::string& error);
+
+    /**
+     * Pobiera zapisane decyzje, tryby i powody wszystkich weryfikatorów.
+     * @param signalId Liczbowy identyfikator sygnału zapisany jako tekst.
+     * @param verifications Otrzymuje wyniki AI w kolejności z API.
+     * @param error Otrzymuje opis błędu żądania lub nieprawidłowej odpowiedzi.
+     * @return true, jeśli odpowiedź API zawiera wyłącznie poprawne wyniki.
+     */
+    static bool fetchSignalAIVerifications(
+        const std::string& signalId,
+        std::vector<SignalAIVerification>& verifications,
         std::string& error);
 };

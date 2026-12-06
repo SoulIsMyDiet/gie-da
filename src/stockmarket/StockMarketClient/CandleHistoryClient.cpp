@@ -3054,3 +3054,69 @@ bool CandleHistoryClient::fetchSignalPotential(
     details = std::move(receivedDetails);
     return true;
 }
+
+/**
+ * Pobiera i sprawdza każdą decyzję AI powiązaną z sygnałem.
+ */
+bool CandleHistoryClient::fetchSignalAIVerifications(
+    const std::string& signalId,
+    std::vector<SignalAIVerification>& verifications,
+    std::string& error) {
+    if (signalId.empty() || signalId.size() > 20 ||
+        !std::all_of(signalId.begin(), signalId.end(), [](char character) {
+            return character >= '0' && character <= '9';
+        })) {
+        error = "Identyfikator sygnału ma nieprawidłowy format.";
+        return false;
+    }
+
+    std::wstring requestPath =
+        L"/api/signals/ai-verifications?signal_id=";
+    requestPath.append(signalId.begin(), signalId.end());
+    std::string response;
+    if (!fetchApiResponse(requestPath, response, error)) {
+        return false;
+    }
+
+    std::vector<SignalAIVerification> receivedVerifications;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view row = std::string_view(response).substr(
+            lineStart, effectiveEnd - lineStart);
+        if (!row.empty() && row.back() == '\r') {
+            row.remove_suffix(1);
+        }
+
+        std::vector<std::string> fields;
+        if (!parseEncodedTsvRow(row, 4, fields) ||
+            fields[0].empty() ||
+            fields[0].size() > 1020 ||
+            (fields[1] != "aggressive" && fields[1] != "moderate") ||
+            (fields[2] != "accept" && fields[2] != "decline") ||
+            fields[3].size() > 1000) {
+            error = "Lokalne API zwróciło nieprawidłową weryfikację AI.";
+            return false;
+        }
+
+        receivedVerifications.push_back({
+            std::move(fields[0]),
+            std::move(fields[1]),
+            std::move(fields[2]),
+            std::move(fields[3])});
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+    if (!response.empty() &&
+        (response.back() == '\n' || response.back() == '\r')) {
+        error = "Lokalne API zwróciło nieprawidłową listę weryfikacji AI.";
+        return false;
+    }
+
+    verifications = std::move(receivedVerifications);
+    return true;
+}
