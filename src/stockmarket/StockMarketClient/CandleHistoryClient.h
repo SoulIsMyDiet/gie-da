@@ -57,6 +57,7 @@ struct TransactionReportPage {
     std::vector<std::vector<std::string>> rows;
     std::vector<std::string> summary;
     std::string signalStatusSummary;
+    std::string signalStatus60Summary;
     std::string transactionStatusSummary;
 };
 

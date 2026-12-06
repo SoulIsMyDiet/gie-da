@@ -4384,7 +4384,7 @@ class MarketDataRepository:
                     f"{summary_type}({expression})"
                     for _index, summary_type, expression in aggregate_columns
                 ]
-                summary = [""] * (len(columns) + 2)
+                summary = [""] * (len(columns) + 3)
                 profitability_expression_indexes = {}
                 profitability_summary_indexes = {}
                 if "deal_20" in columns:
@@ -4399,6 +4399,19 @@ class MarketDataRepository:
                         "WHEN p.`100zl_deal_20` >= 0 THEN s.id END)",
                         "COUNT(DISTINCT CASE "
                         "WHEN p.`100zl_deal_20` < 0 THEN s.id END)",
+                    ])
+                if "deal_60" in columns:
+                    profitability_expression_indexes["signal_status_60"] = (
+                        len(summary_expressions)
+                    )
+                    profitability_summary_indexes["signal_status_60"] = (
+                        len(columns) + 2
+                    )
+                    summary_expressions.extend([
+                        "COUNT(DISTINCT CASE "
+                        "WHEN p.`100zl_deal_60` >= 0 THEN s.id END)",
+                        "COUNT(DISTINCT CASE "
+                        "WHEN p.`100zl_deal_60` < 0 THEN s.id END)",
                     ])
                 if "transaction_100zl_deal" in columns:
                     profitability_expression_indexes["transaction_status"] = len(

@@ -158,6 +158,4 @@ private:
     int buttonFontHeight_ = 0;
     HFONT filterButtonFont_ = nullptr;
     int filterButtonFontHeight_ = 0;
-    HFONT statusFilterButtonFont_ = nullptr;
-    int statusFilterButtonFontHeight_ = 0;
 };

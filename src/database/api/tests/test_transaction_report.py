@@ -52,7 +52,7 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     query, values = cursor.execute.call_args.args
     assert "SELECT s.`datetime`, s.id, t.id, s.product" in query
     assert rows == [["2026-11-01 08:30:00.000000", "5184", "992", "EUR/USD"]]
-    assert summary == ["", "", "", "", "", ""]
+    assert summary == ["", "", "", "", "", "", ""]
     assert not has_next_page
     assert page_count == 1
     assert values == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
@@ -90,6 +90,46 @@ def test_repository_summarizes_profitability_with_value_columns() -> None:
         "Suma: 456",
         "+66.67% / -33.33%",
         "+25.00% / -75.00%",
+        "",
+    ]
+    assert not has_next_page
+    assert page_count == 1
+    connection.close.assert_called_once()
+
+
+def test_repository_summarizes_signal_profitability_for_each_window() -> None:
+    """Liczy osobny procent dodatnich sygnałów dla okien 20 i 60 minut."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [(10, 20, 1)]
+    cursor.fetchone.return_value = (100, 200, 2, 1, 1, 2)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, summary, has_next_page, page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["deal_20", "deal_60"],
+                {},
+            )
+        )
+
+    summary_query = cursor.execute.call_args_list[1].args[0]
+    assert "p.`100zl_deal_20` >= 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_20` < 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_60` >= 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_60` < 0 THEN s.id END" in summary_query
+    assert rows == [["10", "20"]]
+    assert summary == [
+        "Suma: 100",
+        "Suma: 200",
+        "+66.67% / -33.33%",
+        "",
+        "+33.33% / -66.67%",
     ]
     assert not has_next_page
     assert page_count == 1
@@ -117,7 +157,7 @@ def test_status_columns_do_not_request_percentages_without_value_columns() -> No
         )
 
     assert rows == [["long", "closed"]]
-    assert summary == ["", "", "", ""]
+    assert summary == ["", "", "", "", ""]
     assert len(cursor.execute.call_args_list) == 1
     assert not has_next_page
     assert page_count == 1
@@ -163,6 +203,7 @@ def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
         "Średnia: 1.10",
         "Suma: 100.00",
         "+66.67% / -33.33%",
+        "",
         "",
     ]
     assert has_next_page
@@ -214,7 +255,7 @@ def test_report_returns_both_spreads_and_averages_only_true_spread() -> None:
     assert data_values == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
     assert summary_values == data_values[:-2]
     assert rows == [["0.00100", "0.00200"]]
-    assert summary == ["", "Średnia: 0.00300", "", ""]
+    assert summary == ["", "Średnia: 0.00300", "", "", ""]
     assert not has_next_page
     assert page_count == 1
     connection.close.assert_called_once()
@@ -265,6 +306,7 @@ def test_report_averages_new_windows_and_sums_selected_candle_balance() -> None:
         "Średnia: 0.00110",
         "Średnia: 0.00210",
         "Suma: -0.00030",
+        "",
         "",
         "",
     ]
@@ -332,7 +374,7 @@ def test_repository_uses_minute_and_ai_point_ranges_as_filters() -> None:
         0,
     )
     assert rows == []
-    assert summary == ["", "", "", ""]
+    assert summary == ["", "", "", "", ""]
     assert not has_next_page
     assert page_count == 1
 
@@ -413,7 +455,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
     repository = Mock()
     repository.fetch_transaction_report_page.return_value = (
         [["EUR/USD", "123.4"]],
-        ["", "Suma: 246.8", "", ""],
+        ["", "Suma: 246.8", "", "", ""],
         True,
         4,
     )
@@ -431,7 +473,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
 
     assert response.media_type.startswith("text/tab-separated-values")
     assert response.body.decode() == (
-        "1\n4\n1\nEUR%2FUSD\t123.4\n\tSuma%3A%20246.8\t\t"
+        "1\n4\n1\nEUR%2FUSD\t123.4\n\tSuma%3A%20246.8\t\t\t"
     )
     repository.fetch_transaction_report_page.assert_called_once_with(
         date(2026, 11, 1),

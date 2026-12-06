@@ -33,7 +33,6 @@ constexpr wchar_t signalDatetimeColumnLabel[] =
     L"Data utworzenia sygnału";
 constexpr int filterButtonColumns = 14;
 constexpr int filterButtonFontHeight = 7;
-constexpr int statusButtonFontReduction = 4;
 constexpr int datePickerSizeDivisor = 3;
 constexpr int filterListHeightDivisor = 2;
 constexpr int maximumSelectedFilterWidthUnits = 28;
@@ -60,15 +59,25 @@ struct ReportColumnDefinition {
     bool hasMultiselect = true;
 };
 
+struct SummaryPart {
+    std::wstring label;
+    std::wstring value;
+    COLORREF valueColor;
+};
+
+constexpr COLORREF summary20MinuteColor = RGB(0, 106, 159);
+constexpr COLORREF summary60MinuteColor = RGB(49, 88, 184);
+constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
+
 // Front
 const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"product", L"Instrument", 2, true},
     {"algorithm_name", L"Algorytm", 4, false},
-    {"signal_status",
-     L"Status sygnału\nprocentowo udane", 2, true},
-    {"saldo_20_aggr_candles", L"Najwyższa wartość 20 minut", 2, false},
+    {"signal_status", L"Status sygnału", 2, true},
+    {"saldo_20_aggr_candles",
+     L"Najwyższe saldo sygnału (20 min)", 2, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
-    {"deal_20", L"Wartość z 20 minut (100 zł)", 2, true},
+    {"deal_20", L"Najwyższa wartość sygnału (20 min)", 2, true},
     {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 2, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
     {"deal_60", L"Wartość z 60 minut (100 zł)", 2, false},
@@ -79,11 +88,10 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"ai_decision", L"Decyzja AI", 2, true},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
-    {"transaction_100zl_deal", L"Wartość transakcji (100 zł)", 2, true},
+    {"transaction_100zl_deal", L"Wartość transakcji", 2, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
     {"time_from_open_to_close", L"Czas od otwarcia do zamknięcia", 1, false},
-    {"transaction_status",
-     L"Status transakcji\nprocentowo udane", 2, false},
+    {"transaction_status", L"Status transakcji", 2, false},
     {"signal_id", L"ID sygnału", 2, false, false},
     {"transaction_id", L"ID transakcji", 2, false, false},
     {"average_spread", L"Spread stały", 4, false, false},
@@ -261,9 +269,6 @@ TransactionsPage::~TransactionsPage() {
     }
     if (filterButtonFont_ != nullptr) {
         DeleteObject(filterButtonFont_);
-    }
-    if (statusFilterButtonFont_ != nullptr) {
-        DeleteObject(statusFilterButtonFont_);
     }
 }
 
@@ -766,18 +771,6 @@ void TransactionsPage::positionControls() {
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
         filterButtonFontHeight, filterButtons_);
-    std::vector<HWND> statusButtons;
-    for (std::size_t index = 0; index < reportColumnCount; ++index) {
-        if (
-            reportColumns[index].key == "signal_status" ||
-            reportColumns[index].key == "transaction_status") {
-            statusButtons.push_back(filterButtons_[index]);
-        }
-    }
-    WindowScale::updateFont(
-        parent_, statusFilterButtonFont_, statusFilterButtonFontHeight_,
-        std::max(1, filterButtonFontHeight - statusButtonFontReduction),
-        statusButtons);
     for (HWND list : filterLists_) {
         if (list != nullptr) {
             SendMessageW(
@@ -929,7 +922,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             "Nie udało się utworzyć mniejszej czcionki argumentów AI.");
     }
 
-    std::vector<std::pair<std::wstring, std::wstring>> summaryParts;
+    std::vector<SummaryPart> summaryParts;
     for (std::size_t columnIndex = 0;
          columnIndex < appliedColumns_.size(); ++columnIndex) {
         const std::string value =
@@ -945,11 +938,11 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         if (!wideValue.empty()) {
             std::wstring label;
             if (columnKey == "signal_status") {
-                label = L"Procent dodatnich sygnałów";
+                label = L"Procent dodatnich sygnałów (20 min)";
             } else if (columnKey == "transaction_status") {
                 label = L"Procent dodatnich transakcji";
             } else if (columnKey == "deal_20") {
-                label = L"Wartość sygnału z 20 minut (100 zł)";
+                label = L"Najwyższa wartość sygnału (20 min)";
             } else if (columnKey == "deal_60") {
                 label = L"Wartość sygnału z 60 minut (100 zł)";
             } else if (columnKey == signalDatetimeColumnKey) {
@@ -1000,14 +993,33 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                     }
                 }
             }
-            summaryParts.emplace_back(std::move(label), std::move(wideValue));
+            COLORREF valueColor = defaultSummaryColor;
+            if (
+                columnKey == "saldo_20_aggr_candles" ||
+                columnKey == "deal_20" ||
+                columnKey == averageSaldo20ColumnKey) {
+                valueColor = summary20MinuteColor;
+            } else if (
+                columnKey == "saldo_60_aggr_candles" ||
+                columnKey == "deal_60" ||
+                columnKey == averageSaldo60ColumnKey) {
+                valueColor = summary60MinuteColor;
+            }
+            summaryParts.push_back({
+                std::move(label), std::move(wideValue), valueColor});
         }
 
         const std::string* profitabilitySummary = nullptr;
         const wchar_t* profitabilityLabel = nullptr;
+        COLORREF profitabilityColor = defaultSummaryColor;
         if (columnKey == "deal_20") {
             profitabilitySummary = &report_.signalStatusSummary;
-            profitabilityLabel = L"Procent dodatnich sygnałów";
+            profitabilityLabel = L"Procent dodatnich sygnałów (20 min)";
+            profitabilityColor = summary20MinuteColor;
+        } else if (columnKey == "deal_60") {
+            profitabilitySummary = &report_.signalStatus60Summary;
+            profitabilityLabel = L"Procent dodatnich sygnałów (60 min)";
+            profitabilityColor = summary60MinuteColor;
         } else if (columnKey == "transaction_100zl_deal") {
             profitabilitySummary = &report_.transactionStatusSummary;
             profitabilityLabel = L"Procent dodatnich transakcji";
@@ -1031,7 +1043,10 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 profitabilityValue += L'%';
             }
             summaryParts.emplace_back(
-                profitabilityLabel, std::move(profitabilityValue));
+                SummaryPart{
+                    profitabilityLabel,
+                    std::move(profitabilityValue),
+                    profitabilityColor});
         }
     }
 
@@ -1189,7 +1204,8 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             const std::size_t lineEnd =
                 std::min(firstPart + 3, summaryParts.size());
             for (std::size_t index = firstPart; index < lineEnd; ++index) {
-                const std::wstring label = summaryParts[index].first + L": ";
+                const std::wstring label =
+                    summaryParts[index].label + L": ";
                 SIZE textSize{};
                 GetTextExtentPoint32W(
                     deviceContext, label.c_str(),
@@ -1202,8 +1218,8 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 if (summaryValueFont != nullptr) {
                     SelectObject(deviceContext, summaryValueFont);
                 }
-                SetTextColor(deviceContext, RGB(139, 69, 19));
-                const std::wstring& value = summaryParts[index].second;
+                SetTextColor(deviceContext, summaryParts[index].valueColor);
+                const std::wstring& value = summaryParts[index].value;
                 GetTextExtentPoint32W(
                     deviceContext, value.c_str(),
                     static_cast<int>(value.size()), &textSize);

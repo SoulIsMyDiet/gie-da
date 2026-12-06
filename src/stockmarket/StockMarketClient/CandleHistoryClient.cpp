@@ -2593,7 +2593,7 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     std::vector<std::string> summaryValues;
     if (!readLine(summaryText) ||
         !parseEncodedTsvRow(
-            summaryText, columns.size() + 2, summaryValues) ||
+            summaryText, columns.size() + 3, summaryValues) ||
         responsePosition != response.size()) {
         error = "Lokalne API zwróciło nieprawidłowe podsumowanie raportu.";
         return false;
@@ -2602,6 +2602,8 @@ bool CandleHistoryClient::fetchTransactionReportPage(
         std::move(summaryValues[columns.size()]);
     receivedReport.transactionStatusSummary =
         std::move(summaryValues[columns.size() + 1]);
+    receivedReport.signalStatus60Summary =
+        std::move(summaryValues[columns.size() + 2]);
     summaryValues.resize(columns.size());
     receivedReport.summary = std::move(summaryValues);
 
