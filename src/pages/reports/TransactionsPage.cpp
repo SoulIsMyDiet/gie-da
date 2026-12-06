@@ -75,12 +75,12 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status", L"Status sygnału", 2, true},
     {"saldo_20_aggr_candles",
-     L"Najwyższe saldo sygnału (20 min)", 4, false},
+     L"Najw. saldo sygn. (20 min)", 2, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
-    {"deal_20", L"Najwyższa wartość sygnału (20 min)", 4, true},
-    {"saldo_60_aggr_candles", L"Najwyższa wartość 60 minut", 4, false},
+    {"deal_20", L"Najwyższa wartość sygnału (20 min)", 2, true},
+    {"saldo_60_aggr_candles", L"Najw. saldo sygn. (60 min)", 2, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
-    {"deal_60", L"Wartość z 60 minut (100 zł)", 4, false},
+    {"deal_60", L"Wartość z 60 minut (100 zł)", 2, false},
     {"ai_name", L"Nazwa AI weryfikującego", 4, true},
     {"mode", L"Mode", 2, true},
     {"ai_decision_status", L"Status według AI", 2, false},
@@ -88,7 +88,7 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"ai_decision", L"Decyzja AI", 2, true},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
-    {"transaction_100zl_deal", L"Wartość transakcji", 4, true},
+    {"transaction_100zl_deal", L"Wartość transakcji", 2, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
     {"time_from_open_to_close", L"Czas od otwarcia do zamknięcia", 1, false},
     {"transaction_status", L"Status transakcji", 2, false},
@@ -473,7 +473,14 @@ bool TransactionsPage::handleCommand(
         const int filterIndex = controlId - firstFilterListId;
         if (filterIndex >= 0 &&
             static_cast<std::size_t>(filterIndex) < filterButtonCount) {
+            status_.clear();
             storeFilterSelection(static_cast<std::size_t>(filterIndex));
+            if (!status_.empty()) {
+                updateControls();
+                InvalidateRect(parent_, nullptr, TRUE);
+                return true;
+            }
+            generateReport(false);
             return true;
         }
     }
@@ -538,7 +545,7 @@ bool TransactionsPage::handleCommand(
         selectedCandleMinute_ = selectedMinute;
         filterSelected_[selectedCandleColumn] = true;
         selectedCandleMinuteInputVisible_ = false;
-        generateReport();
+        generateReport(false);
         return true;
     }
 
@@ -569,18 +576,33 @@ bool TransactionsPage::handleCommand(
                 SendMessageW(
                     filterButtons_[filterIndex], BM_SETCHECK,
                     BST_CHECKED, 0);
+                status_.clear();
                 showFilterOptions(filterIndex);
             } else if (isChecked && !filterSelected_[filterIndex]) {
                 filterSelected_[filterIndex] = true;
-                showFilterOptions(filterIndex);
+                status_.clear();
+                const bool filterOptionsShown =
+                    showFilterOptions(filterIndex);
+                const std::string filterOptionsError =
+                    filterOptionsShown ? "" : status_;
+                generateReport(false);
+                if (!filterOptionsShown) {
+                    status_ = filterOptionsError;
+                    updateControls();
+                    InvalidateRect(parent_, nullptr, TRUE);
+                }
             } else if (!isChecked && filterSelected_[filterIndex]) {
+                status_.clear();
                 storeFilterSelection(filterIndex);
+                const std::string selectionError = status_;
                 filterSelected_[filterIndex] = false;
                 openFilterLists_[filterIndex] = false;
-                positionControls();
-                status_.clear();
-                updateControls();
-                InvalidateRect(parent_, nullptr, TRUE);
+                generateReport(false);
+                if (!selectionError.empty()) {
+                    status_ = selectionError;
+                    updateControls();
+                    InvalidateRect(parent_, nullptr, TRUE);
+                }
             }
             return true;
         }
@@ -610,6 +632,7 @@ bool TransactionsPage::handleCommand(
             !openFilterLists_[filterIndex] && !isChecked) {
             SendMessageW(
                 filterButtons_[filterIndex], BM_SETCHECK, BST_CHECKED, 0);
+            status_.clear();
             showFilterOptions(filterIndex);
             return true;
         }
@@ -634,25 +657,35 @@ bool TransactionsPage::handleCommand(
             }
             filterSelected_[filterIndex] = true;
         } else if (!isChecked && filterSelected_[filterIndex]) {
+            status_.clear();
             if (reportColumns[filterIndex].hasMultiselect) {
                 storeFilterSelection(filterIndex);
             }
+            const std::string selectionError = status_;
             filterSelected_[filterIndex] = false;
             openFilterLists_[filterIndex] = false;
             positionControls();
+            status_.clear();
+            generateReport(false);
+            if (!selectionError.empty()) {
+                status_ = selectionError;
+                updateControls();
+                InvalidateRect(parent_, nullptr, TRUE);
+            }
+            return true;
         }
 
         status_.clear();
-        if (
-            reportColumns[filterIndex].key == averageSaldo20ColumnKey ||
-            reportColumns[filterIndex].key == averageSaldo60ColumnKey) {
-            generateReport();
-            return true;
-        }
+        bool filterOptionsShown = true;
         if (filterSelected_[filterIndex] &&
             reportColumns[filterIndex].hasMultiselect) {
-            showFilterOptions(filterIndex);
-        } else {
+            filterOptionsShown = showFilterOptions(filterIndex);
+        }
+        const std::string filterOptionsError =
+            filterOptionsShown ? "" : status_;
+        generateReport(false);
+        if (!filterOptionsShown) {
+            status_ = filterOptionsError;
             updateControls();
             InvalidateRect(parent_, nullptr, TRUE);
         }
@@ -1275,8 +1308,9 @@ void TransactionsPage::loadCurrentPage() {
 
 /**
  * Odczytuje zakres, wybrane kolumny i filtry oraz generuje nowy raport.
+ * @param closeFilterLists Czy zamknąć listy opcji po wygenerowaniu raportu.
  */
-void TransactionsPage::generateReport() {
+void TransactionsPage::generateReport(bool closeFilterLists) {
     generated_ = false;
     currentPage_ = 0;
     hasNextPage_ = false;
@@ -1301,8 +1335,10 @@ void TransactionsPage::generateReport() {
             appliedColumns_ = selectedColumnKeys();
             appliedFilters_ = selectedFilterValues();
             generated_ = true;
-            std::fill(
-                openFilterLists_.begin(), openFilterLists_.end(), false);
+            if (closeFilterLists) {
+                std::fill(
+                    openFilterLists_.begin(), openFilterLists_.end(), false);
+            }
             positionControls();
             loadCurrentPage();
         }

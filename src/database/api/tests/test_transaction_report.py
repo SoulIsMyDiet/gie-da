@@ -638,6 +638,8 @@ def test_report_endpoint_rejects_more_than_eight_column_units() -> None:
             "best_candle_20_minute",
             "deal_20",
             "saldo_60_aggr_candles",
+            "deal_60",
+            "transaction_saldo",
             "ai_decision_reason_msg",
         ]
     )

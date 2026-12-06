@@ -80,10 +80,12 @@ private:
 
     /**
      * Odczytuje formularz i generuje pierwszą stronę nowego raportu.
+     * @param closeFilterLists true, aby zamknąć listy po ręcznym generowaniu;
+     * false zachowuje je podczas automatycznej aktualizacji tabeli.
      * @return Brak (wynik zapisuje w stanie widoku).
      * @throws std::bad_alloc Gdy nie można przydzielić pamięci na filtry.
      */
-    void generateReport();
+    void generateReport(bool closeFilterLists = true);
 
     /**
      * Pobiera aktualne opcje i pokazuje listę dla wskazanego filtra.

@@ -68,7 +68,7 @@ TRANSACTION_REPORT_COLUMNS = {
     "saldo_20_aggr_candles": {
         "expression": "p.saldo_20_aggr_candles",
         "summary": "AVG",
-        "weight": 4,
+        "weight": 2,
         "filter": "sign",
     },
     "best_candle_20_minute": {
@@ -80,13 +80,13 @@ TRANSACTION_REPORT_COLUMNS = {
     "deal_20": {
         "expression": "p.`100zl_deal_20`",
         "summary": "SUM",
-        "weight": 4,
+        "weight": 2,
         "filter": "sign",
     },
     "saldo_60_aggr_candles": {
         "expression": "p.saldo_60_aggr_candles",
         "summary": "AVG",
-        "weight": 4,
+        "weight": 2,
         "filter": "sign",
     },
     "best_candle_60_minute": {
@@ -98,7 +98,7 @@ TRANSACTION_REPORT_COLUMNS = {
     "deal_60": {
         "expression": "p.`100zl_deal_60`",
         "summary": "SUM",
-        "weight": 4,
+        "weight": 2,
         "filter": "sign",
     },
     "average_saldo_20_minutes": {
@@ -164,7 +164,7 @@ TRANSACTION_REPORT_COLUMNS = {
     "transaction_100zl_deal": {
         "expression": "t.transaction_100zl_deal",
         "summary": "SUM",
-        "weight": 4,
+        "weight": 2,
         "filter": "sign",
     },
     "time_to_open": {
