@@ -56,6 +56,8 @@ struct TransactionReportPage {
     std::size_t pageCount = 1;
     std::vector<std::vector<std::string>> rows;
     std::vector<std::string> summary;
+    std::string signalStatusSummary;
+    std::string transactionStatusSummary;
 };
 
 /**

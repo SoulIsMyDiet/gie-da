@@ -4384,16 +4384,15 @@ class MarketDataRepository:
                     f"{summary_type}({expression})"
                     for _index, summary_type, expression in aggregate_columns
                 ]
-                summary = [""] * len(columns)
-                profitability_columns = {
-                    column_name: index
-                    for index, column_name in enumerate(columns)
-                    if column_name in ("signal_status", "transaction_status")
-                }
+                summary = [""] * (len(columns) + 2)
                 profitability_expression_indexes = {}
-                if "signal_status" in profitability_columns:
+                profitability_summary_indexes = {}
+                if "deal_20" in columns:
                     profitability_expression_indexes["signal_status"] = len(
                         summary_expressions
+                    )
+                    profitability_summary_indexes["signal_status"] = len(
+                        columns
                     )
                     summary_expressions.extend([
                         "COUNT(DISTINCT CASE "
@@ -4401,9 +4400,12 @@ class MarketDataRepository:
                         "COUNT(DISTINCT CASE "
                         "WHEN p.`100zl_deal_20` < 0 THEN s.id END)",
                     ])
-                if "transaction_status" in profitability_columns:
+                if "transaction_100zl_deal" in columns:
                     profitability_expression_indexes["transaction_status"] = len(
                         summary_expressions
+                    )
+                    profitability_summary_indexes["transaction_status"] = (
+                        len(columns) + 1
                     )
                     summary_expressions.extend([
                         "SUM(CASE "
@@ -4449,10 +4451,11 @@ class MarketDataRepository:
                                 aggregate_values[expression_index + 1] or 0
                             )
                             calculated_count = positive_count + negative_count
+                            summary_index = profitability_summary_indexes[
+                                column_name
+                            ]
                             if calculated_count == 0:
-                                summary[profitability_columns[column_name]] = (
-                                    "Brak danych"
-                                )
+                                summary[summary_index] = "Brak danych"
                                 continue
                             positive_percent = (
                                 Decimal(positive_count) * 100 /
@@ -4462,7 +4465,7 @@ class MarketDataRepository:
                                 Decimal(negative_count) * 100 /
                                 Decimal(calculated_count)
                             )
-                            summary[profitability_columns[column_name]] = (
+                            summary[summary_index] = (
                                 f"+{positive_percent:.2f}% / "
                                 f"-{negative_percent:.2f}%"
                             )

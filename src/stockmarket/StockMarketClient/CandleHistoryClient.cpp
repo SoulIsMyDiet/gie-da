@@ -2590,13 +2590,20 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     }
 
     std::string_view summaryText;
+    std::vector<std::string> summaryValues;
     if (!readLine(summaryText) ||
         !parseEncodedTsvRow(
-            summaryText, columns.size(), receivedReport.summary) ||
+            summaryText, columns.size() + 2, summaryValues) ||
         responsePosition != response.size()) {
         error = "Lokalne API zwróciło nieprawidłowe podsumowanie raportu.";
         return false;
     }
+    receivedReport.signalStatusSummary =
+        std::move(summaryValues[columns.size()]);
+    receivedReport.transactionStatusSummary =
+        std::move(summaryValues[columns.size() + 1]);
+    summaryValues.resize(columns.size());
+    receivedReport.summary = std::move(summaryValues);
 
     report = std::move(receivedReport);
     return true;

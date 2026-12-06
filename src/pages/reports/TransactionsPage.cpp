@@ -929,11 +929,121 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             "Nie udało się utworzyć mniejszej czcionki argumentów AI.");
     }
 
+    std::vector<std::pair<std::wstring, std::wstring>> summaryParts;
+    for (std::size_t columnIndex = 0;
+         columnIndex < appliedColumns_.size(); ++columnIndex) {
+        const std::string value =
+            columnIndex < report_.summary.size()
+                ? report_.summary[columnIndex]
+                : "";
+        std::wstring wideValue;
+        if (!convertUtf8ToWide(value, wideValue)) {
+            wideValue = L"Nieprawidłowy tekst";
+        }
+
+        const std::string& columnKey = appliedColumns_[columnIndex];
+        if (!wideValue.empty()) {
+            std::wstring label;
+            if (columnKey == "signal_status") {
+                label = L"Procent dodatnich sygnałów";
+            } else if (columnKey == "transaction_status") {
+                label = L"Procent dodatnich transakcji";
+            } else if (columnKey == "deal_20") {
+                label = L"Wartość sygnału z 20 minut (100 zł)";
+            } else if (columnKey == "deal_60") {
+                label = L"Wartość sygnału z 60 minut (100 zł)";
+            } else if (columnKey == signalDatetimeColumnKey) {
+                label = signalDatetimeColumnLabel;
+            } else if (
+                columnKey == selectedCandleBalanceColumnKey &&
+                selectedCandleMinute_) {
+                label = L"Saldo – minuta " +
+                    std::to_wstring(*selectedCandleMinute_);
+            } else {
+                const auto definition = std::find_if(
+                    reportColumns.begin(), reportColumns.end(),
+                    [&columnKey](const ReportColumnDefinition& column) {
+                        return columnKey == column.key;
+                    });
+                if (definition != reportColumns.end()) {
+                    label = definition->label;
+                } else {
+                    label = L"Podsumowanie";
+                }
+            }
+
+            if (columnKey == "signal_status" ||
+                columnKey == "transaction_status") {
+                const std::size_t percentPosition = wideValue.find(L'%');
+                if (percentPosition != std::wstring::npos) {
+                    wideValue = wideValue.substr(0, percentPosition);
+                    if (!wideValue.empty() && wideValue.front() == L'+') {
+                        wideValue.erase(wideValue.begin());
+                    }
+                    wideValue += L'%';
+                }
+            } else {
+                const std::size_t separatorPosition = wideValue.find(L':');
+                if (separatorPosition != std::wstring::npos) {
+                    const std::wstring operation =
+                        wideValue.substr(0, separatorPosition);
+                    if (operation == L"Średnia" || operation == L"Suma") {
+                        label += operation == L"Średnia"
+                            ? L" (średnia)"
+                            : L" (suma)";
+                        wideValue.erase(0, separatorPosition + 1);
+                        const std::size_t firstValueCharacter =
+                            wideValue.find_first_not_of(L' ');
+                        wideValue = firstValueCharacter == std::wstring::npos
+                            ? L""
+                            : wideValue.substr(firstValueCharacter);
+                    }
+                }
+            }
+            summaryParts.emplace_back(std::move(label), std::move(wideValue));
+        }
+
+        const std::string* profitabilitySummary = nullptr;
+        const wchar_t* profitabilityLabel = nullptr;
+        if (columnKey == "deal_20") {
+            profitabilitySummary = &report_.signalStatusSummary;
+            profitabilityLabel = L"Procent dodatnich sygnałów";
+        } else if (columnKey == "transaction_100zl_deal") {
+            profitabilitySummary = &report_.transactionStatusSummary;
+            profitabilityLabel = L"Procent dodatnich transakcji";
+        }
+        if (profitabilitySummary != nullptr &&
+            !profitabilitySummary->empty()) {
+            std::wstring profitabilityValue;
+            if (!convertUtf8ToWide(
+                    *profitabilitySummary, profitabilityValue)) {
+                profitabilityValue = L"Nieprawidłowy tekst";
+            }
+            const std::size_t percentPosition =
+                profitabilityValue.find(L'%');
+            if (percentPosition != std::wstring::npos) {
+                profitabilityValue =
+                    profitabilityValue.substr(0, percentPosition);
+                if (!profitabilityValue.empty() &&
+                    profitabilityValue.front() == L'+') {
+                    profitabilityValue.erase(profitabilityValue.begin());
+                }
+                profitabilityValue += L'%';
+            }
+            summaryParts.emplace_back(
+                profitabilityLabel, std::move(profitabilityValue));
+        }
+    }
+
+    // Każdy wiersz podsumowania zawiera najwyżej trzy pozycje.
+    const std::size_t summaryLineCount = std::max<std::size_t>(
+        1, (summaryParts.size() + 2) / 3);
     const HGDIOBJ previousFont = SelectObject(deviceContext, tableFont);
     const LONG totalWidth = tableArea.right - tableArea.left;
     const LONG padding = WindowScale::size(parent_, 4);
     const LONG rowHeight = std::max<LONG>(
-        1, (tableArea.bottom - tableArea.top) / 12);
+        1, (tableArea.bottom - tableArea.top) /
+               static_cast<LONG>(11 + summaryLineCount));
     const int headerHeight = static_cast<int>(rowHeight);
     RECT headerBackground{
         tableArea.left, tableArea.top,
@@ -1051,85 +1161,10 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     const LONG summaryTop = firstDataRowTop + rowHeight * 10;
     RECT summaryBackground{
         tableArea.left, summaryTop,
-        tableArea.right, summaryTop + rowHeight};
+        tableArea.right, tableArea.bottom};
     if (summaryBrush != nullptr) {
         FillRect(deviceContext, &summaryBackground, summaryBrush);
         DeleteObject(summaryBrush);
-    }
-    std::vector<std::pair<std::wstring, std::wstring>> summaryParts;
-    for (std::size_t columnIndex = 0;
-         columnIndex < appliedColumns_.size(); ++columnIndex) {
-        const std::string value =
-            columnIndex < report_.summary.size()
-                ? report_.summary[columnIndex]
-                : "";
-        std::wstring wideValue;
-        if (!convertUtf8ToWide(value, wideValue)) {
-            wideValue = L"Nieprawidłowy tekst";
-        }
-        if (wideValue.empty()) {
-            continue;
-        }
-
-        const std::string& columnKey = appliedColumns_[columnIndex];
-        std::wstring label;
-        if (columnKey == "signal_status") {
-            label = L"Procent dodatnich sygnałów";
-        } else if (columnKey == "transaction_status") {
-            label = L"Procent dodatnich transakcji";
-        } else if (columnKey == "deal_20") {
-            label = L"Wartość sygnału z 20 minut (100 zł)";
-        } else if (columnKey == "deal_60") {
-            label = L"Wartość sygnału z 60 minut (100 zł)";
-        } else if (columnKey == signalDatetimeColumnKey) {
-            label = signalDatetimeColumnLabel;
-        } else if (
-            columnKey == selectedCandleBalanceColumnKey &&
-            selectedCandleMinute_) {
-            label = L"Saldo – minuta " +
-                std::to_wstring(*selectedCandleMinute_);
-        } else {
-            const auto definition = std::find_if(
-                reportColumns.begin(), reportColumns.end(),
-                [&columnKey](const ReportColumnDefinition& column) {
-                    return columnKey == column.key;
-                });
-            if (definition != reportColumns.end()) {
-                label = definition->label;
-            } else {
-                label = L"Podsumowanie";
-            }
-        }
-
-        if (columnKey == "signal_status" ||
-            columnKey == "transaction_status") {
-            const std::size_t percentPosition = wideValue.find(L'%');
-            if (percentPosition != std::wstring::npos) {
-                wideValue = wideValue.substr(0, percentPosition);
-                if (!wideValue.empty() && wideValue.front() == L'+') {
-                    wideValue.erase(wideValue.begin());
-                }
-                wideValue += L'%';
-            }
-        } else {
-            const std::size_t separatorPosition = wideValue.find(L':');
-            if (separatorPosition != std::wstring::npos) {
-                const std::wstring operation =
-                    wideValue.substr(0, separatorPosition);
-                if (operation == L"Średnia" || operation == L"Suma") {
-                    label += operation == L"Średnia"
-                        ? L" (średnia)"
-                        : L" (suma)";
-                    wideValue.erase(0, separatorPosition + 1);
-                    const std::size_t firstValueCharacter =
-                        wideValue.find_first_not_of(L' ');
-                    wideValue = firstValueCharacter == std::wstring::npos
-                        ? L""
-                        : wideValue.substr(firstValueCharacter);
-                }
-            }
-        }
-        summaryParts.emplace_back(std::move(label), std::move(wideValue));
     }
 
     if (!summaryParts.empty()) {
@@ -1142,42 +1177,50 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             ErrorLogger::warning(
                 "Nie udało się utworzyć pogrubionej czcionki podsumowania.");
         }
-        LONG textX = tableArea.left + padding;
-        const LONG textY = summaryTop +
-            std::max<LONG>(0, (rowHeight - WindowScale::size(parent_, 12)) / 2);
         SetTextColor(deviceContext, RGB(0, 0, 0));
-        for (std::size_t index = 0; index < summaryParts.size(); ++index) {
-            const std::wstring label = summaryParts[index].first + L": ";
-            SIZE textSize{};
-            GetTextExtentPoint32W(
-                deviceContext, label.c_str(),
-                static_cast<int>(label.size()), &textSize);
-            TextOutW(
-                deviceContext, textX, textY, label.c_str(),
-                static_cast<int>(label.size()));
-            textX += textSize.cx;
-
-            if (summaryValueFont != nullptr) {
-                SelectObject(deviceContext, summaryValueFont);
-            }
-            SetTextColor(deviceContext, RGB(139, 69, 19));
-            const std::wstring& value = summaryParts[index].second;
-            GetTextExtentPoint32W(
-                deviceContext, value.c_str(),
-                static_cast<int>(value.size()), &textSize);
-            TextOutW(
-                deviceContext, textX, textY, value.c_str(),
-                static_cast<int>(value.size()));
-            textX += textSize.cx;
-            SelectObject(deviceContext, tableFont);
-            SetTextColor(deviceContext, RGB(0, 0, 0));
-
-            if (index + 1 < summaryParts.size()) {
-                constexpr wchar_t separator[] = L"; ";
+        for (std::size_t line = 0; line < summaryLineCount; ++line) {
+            LONG textX = tableArea.left + padding;
+            const LONG lineTop =
+                summaryTop + static_cast<LONG>(line) * rowHeight;
+            const LONG textY = lineTop +
+                std::max<LONG>(
+                    0, (rowHeight - WindowScale::size(parent_, 12)) / 2);
+            const std::size_t firstPart = line * 3;
+            const std::size_t lineEnd =
+                std::min(firstPart + 3, summaryParts.size());
+            for (std::size_t index = firstPart; index < lineEnd; ++index) {
+                const std::wstring label = summaryParts[index].first + L": ";
+                SIZE textSize{};
                 GetTextExtentPoint32W(
-                    deviceContext, separator, 2, &textSize);
-                TextOutW(deviceContext, textX, textY, separator, 2);
+                    deviceContext, label.c_str(),
+                    static_cast<int>(label.size()), &textSize);
+                TextOutW(
+                    deviceContext, textX, textY, label.c_str(),
+                    static_cast<int>(label.size()));
                 textX += textSize.cx;
+
+                if (summaryValueFont != nullptr) {
+                    SelectObject(deviceContext, summaryValueFont);
+                }
+                SetTextColor(deviceContext, RGB(139, 69, 19));
+                const std::wstring& value = summaryParts[index].second;
+                GetTextExtentPoint32W(
+                    deviceContext, value.c_str(),
+                    static_cast<int>(value.size()), &textSize);
+                TextOutW(
+                    deviceContext, textX, textY, value.c_str(),
+                    static_cast<int>(value.size()));
+                textX += textSize.cx;
+                SelectObject(deviceContext, tableFont);
+                SetTextColor(deviceContext, RGB(0, 0, 0));
+
+                if (index + 1 < lineEnd) {
+                    constexpr wchar_t separator[] = L"; ";
+                    GetTextExtentPoint32W(
+                        deviceContext, separator, 2, &textSize);
+                    TextOutW(deviceContext, textX, textY, separator, 2);
+                    textX += textSize.cx;
+                }
             }
         }
         if (summaryValueFont != nullptr) {
