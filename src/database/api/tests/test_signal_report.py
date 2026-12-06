@@ -129,18 +129,18 @@ def test_signal_report_returns_total_page_count_from_existing_query() -> None:
         250,
         '{"reason":"test"}',
         "3.25000",
-        21,
+        25,
     )
-    cursor.fetchall.return_value = [row] * 16
+    cursor.fetchall.return_value = [row] * 13
     repository = MarketDataRepository.__new__(MarketDataRepository)
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
         rows, has_next_page, page_count = repository.fetch_signal_page(0)
 
-    assert len(rows) == 15
+    assert len(rows) == 12
     assert has_next_page
-    assert page_count == 2
+    assert page_count == 3
     connection.close.assert_called_once()
 
 
@@ -194,8 +194,8 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
         "USD/MXN",
         GROK45_V2_STRATEGY_NAME,
         "Claude-sonnet55/USDJPYStrategyV1",
-        16,
-        30,
+        13,
+        24,
     )
     assert rows == []
     assert not has_next_page

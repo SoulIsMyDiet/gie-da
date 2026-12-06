@@ -5042,7 +5042,7 @@ class MarketDataRepository:
         filters: dict[str, list[str]] | None = None,
     ) -> tuple[list[tuple[str, ...]], bool, int]:
         """Pobiera stronę sygnałów z filtrami, decyzjami AI i wynikiem 20 min."""
-        page_size = 15
+        page_size = 12
         offset = page * page_size
         if (start_date is None) != (end_date is None):
             raise ValueError("Należy podać obie daty zakresu sygnałów.")
