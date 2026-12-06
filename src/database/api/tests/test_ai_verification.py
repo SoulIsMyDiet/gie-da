@@ -357,7 +357,9 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         router=router,
         transaction_tracker=Mock(),
     )
-    worker._get_active_prompt = Mock(return_value="Sprawdź sygnał.")
+    worker._get_active_prompt = Mock(
+        return_value=(7, "Sprawdź sygnał.")
+    )
     worker._save_success = Mock()
     signal_parameters = json.dumps(
         {"timestamp": "2026-11-17T12:00:00Z"}
@@ -388,11 +390,31 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         "claude_sonnet55",
         "groq",
     ]
+    assert worker._save_success.call_args.args[7] == 7
     assert [result.ai_name for result in results] == [
         "Claude Sonnet 5.5 (Anthropic)",
         MODEL_DISPLAY_NAME,
     ]
-    assert worker._save_success.call_args.args[8] == Decimal("0.0002")
+    assert worker._save_success.call_args.args[9] == Decimal("0.0002")
+
+
+def test_active_prompt_returns_the_id_of_the_selected_database_record() -> None:
+    """Zwraca rzeczywiste ID promptu wybranego z tabeli prompts."""
+    cursor = Mock()
+    cursor.fetchall.return_value = [(17, "Prompt dla nowej strategii.")]
+    connection = Mock()
+    connection.cursor.return_value = cursor
+    worker = AIVerificationWorker(SimpleNamespace(database_settings={}))
+
+    with patch(
+        "ai_verification.mysql.connector.connect",
+        return_value=connection,
+    ):
+        active_prompt = worker._get_active_prompt()
+
+    assert active_prompt == (17, "Prompt dla nowej strategii.")
+    assert "SELECT id, prompt" in cursor.execute.call_args.args[0]
+    connection.close.assert_called_once()
 
 
 def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
@@ -403,7 +425,9 @@ def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
         fetch_ibkr_spread=Mock(return_value=None),
     )
     worker = AIVerificationWorker(repository, client=client)
-    worker._get_active_prompt = Mock(return_value="Sprawdź sygnał.")
+    worker._get_active_prompt = Mock(
+        return_value=(7, "Sprawdź sygnał.")
+    )
     worker._mark_failed = Mock()
 
     worker._process_job(
@@ -590,6 +614,7 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
             Decimal("17.102"),
             "long",
             verifier_results,
+            7,
             "pełny prompt",
             Decimal("0.0002"),
         )
@@ -604,12 +629,18 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
         for query, parameters in cursor.calls
         if "INSERT INTO ai_decisions" in query
     ]
+    decision_queries = [
+        query
+        for query, _parameters in cursor.calls
+        if "INSERT INTO ai_decisions" in query
+    ]
     revisions = [
         parameters
         for query, parameters in cursor.calls
         if "INSERT INTO prompts_revision" in query
     ]
     assert len(transactions) == len(decisions) == len(revisions) == 4
+    assert all("prompt_id" in query for query in decision_queries)
     assert transactions[0][1:3] == ("claude_sonnet55", "aggressive")
     assert transactions[1][1:3] == ("claude_sonnet55", "moderate")
     assert transactions[0][9:11] == (0, "in progress")
@@ -620,13 +651,14 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
     )
     assert transactions[2][1:3] == ("groq", "aggressive")
     assert transactions[3][1:3] == ("groq", "moderate")
-    assert [decision[1] for decision in decisions] == [
+    assert [decision[2] for decision in decisions] == [
         "Claude Sonnet 5.5 (Anthropic)",
         "Claude Sonnet 5.5 (Anthropic)",
         MODEL_DISPLAY_NAME,
         MODEL_DISPLAY_NAME,
     ]
-    assert decisions[1][3] == "decline"
+    assert [decision[1] for decision in decisions] == [7, 7, 7, 7]
+    assert decisions[1][4] == "decline"
     assert [revision[1] for revision in revisions] == [2, 5, 8, 11]
     assert connection.commit.called
     transaction_tracker.process_historical_candles.assert_called_once()

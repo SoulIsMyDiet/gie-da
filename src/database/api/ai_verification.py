@@ -888,13 +888,14 @@ class AIVerificationWorker:
                 raise AIVerificationError(
                     "Brak świecy IBKR lub kwotowań bid/ask dla sygnału."
                 )
-            prompt_template = self._get_active_prompt()
-            if prompt_template is None:
+            active_prompt = self._get_active_prompt()
+            if active_prompt is None:
                 self._mark_skipped(
                     job_id,
                     "Brak promptu z prompts.prompt_in_use = TRUE.",
                 )
                 return
+            prompt_id, prompt_template = active_prompt
 
             signal_parameters = _parse_signal_parameters(
                 signal_parameters_value
@@ -950,6 +951,7 @@ class AIVerificationWorker:
                 signal_price,
                 signal_direction,
                 verifier_results,
+                prompt_id,
                 full_prompt,
                 true_spread,
             )
@@ -1015,15 +1017,23 @@ class AIVerificationWorker:
             for provider_id, _client in configured_clients
         )
 
-    def _get_active_prompt(self) -> str | None:
-        """Zwraca jedyny aktywny prompt lub zgłasza niejednoznaczną konfigurację."""
+    def _get_active_prompt(self) -> tuple[int, str] | None:
+        """Pobiera ID i treść aktywnego promptu albo zgłasza niejednoznaczność.
+
+        Returns:
+            Parę z ID i treścią promptu albo None, jeśli żaden nie jest aktywny.
+
+        Raises:
+            AIVerificationError: Gdy aktywnych promptów jest więcej niż jeden.
+            mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
+        """
         connection = mysql.connector.connect(**self._database_settings)
         try:
             cursor = connection.cursor()
             try:
                 cursor.execute(
                     """
-                    SELECT prompt
+                    SELECT id, prompt
                     FROM prompts
                     WHERE prompt_in_use = TRUE
                     ORDER BY id
@@ -1041,7 +1051,7 @@ class AIVerificationWorker:
             raise AIVerificationError(
                 "Aktywny może być tylko jeden prompt w tabeli prompts."
             )
-        return prompts[0][0]
+        return prompts[0][0], prompts[0][1]
 
     def _save_success(
         self,
@@ -1052,6 +1062,7 @@ class AIVerificationWorker:
         signal_price_value: Any,
         signal_direction: str,
         verifier_results: tuple[VerifierResult, ...],
+        prompt_id: int,
         full_prompt: str,
         true_spread: Decimal,
     ) -> None:
@@ -1065,6 +1076,7 @@ class AIVerificationWorker:
             signal_price_value: Cena zamknięcia świecy sygnałowej.
             signal_direction: Kierunek sygnału zapisany w tabeli signals.
             verifier_results: Odpowiedzi modeli wraz z nazwami i identyfikatorami.
+            prompt_id: Identyfikator rekordu promptu użytego przy generowaniu.
             full_prompt: Pełny prompt wysłany do dostawcy.
             true_spread: Spread obliczony z kwotowań świecy IBKR sygnału.
 
@@ -1135,13 +1147,14 @@ class AIVerificationWorker:
                         cursor.execute(
                             """
                             INSERT INTO ai_decisions
-                                (transaction_id, ai_name, ai_pts,
+                                (transaction_id, prompt_id, ai_name, ai_pts,
                                  ai_decision, ai_decision_reason_msg,
                                  ai_after_tramsaction_msg, `mode`)
-                            VALUES (%s, %s, %s, %s, %s, NULL, %s)
+                            VALUES (%s, %s, %s, %s, %s, %s, NULL, %s)
                             """,
                             (
                                 transaction_id,
+                                prompt_id,
                                 verifier_result.ai_name,
                                 mode_response["pts"],
                                 (

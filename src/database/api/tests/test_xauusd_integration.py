@@ -243,6 +243,12 @@ def test_initialize_backfills_xau_with_configured_spread():
             patch.object(repository, "_migrate_candle_timestamps"), \
             patch.object(repository, "_migrate_prompt_template_version"), \
             patch.object(repository, "_migrate_prompt_encoding"), \
+            patch.object(repository, "_ensure_prompt_seed_for_existing_ai_decisions"), \
+            patch.object(
+                app.MarketDataRepository,
+                "_migrate_ai_decisions_prompt_id",
+                return_value=0,
+            ), \
             patch.object(repository, "_migrate_prompt_template"):
         repository.initialize()
     calls = [call.args for call in cursor.execute.call_args_list
@@ -274,7 +280,13 @@ def test_initialize_creates_and_seeds_active_prompt():
             patch.object(repository, "_migrate_candle_timestamps"), \
             patch.object(repository, "_migrate_prompt_template_version"), \
             patch.object(repository, "_migrate_prompt_encoding"), \
+            patch.object(repository, "_ensure_prompt_seed_for_existing_ai_decisions"), \
             patch.object(repository, "_migrate_prompt_template"), \
+            patch.object(
+                app.MarketDataRepository,
+                "_migrate_ai_decisions_prompt_id",
+                return_value=0,
+            ), \
             patch.object(repository, "_sync_signal_potention_spreads"), \
             patch.object(repository.signal_potential_calculator, "update_pending"):
         repository.initialize()
@@ -296,6 +308,52 @@ def test_initialize_creates_and_seeds_active_prompt():
         True,
         True,
     )
+
+
+def test_ai_decisions_prompt_migration_backfills_and_restricts_deletion():
+    """Migruje stare decyzje, blokując usunięcie powiązanego promptu."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [(1,), None]
+    cursor.fetchall.return_value = []
+    cursor.rowcount = 824
+
+    updated_count = app.MarketDataRepository._migrate_ai_decisions_prompt_id(
+        cursor
+    )
+
+    executed_queries = [
+        call.args[0] for call in cursor.execute.call_args_list
+    ]
+    assert updated_count == 824
+    assert any(
+        "ADD COLUMN prompt_id BIGINT UNSIGNED NULL" in query
+        for query in executed_queries
+    )
+    assert any(
+        "UPDATE ai_decisions SET prompt_id = %s" in query
+        for query in executed_queries
+    )
+    assert any(
+        "MODIFY COLUMN prompt_id BIGINT UNSIGNED NOT NULL" in query
+        for query in executed_queries
+    )
+    assert any(
+        "REFERENCES prompts(id)" in query and "ON DELETE RESTRICT" in query
+        for query in executed_queries
+    )
+
+
+def test_existing_decisions_without_prompt_one_block_seed_recreation():
+    """Nie odtwarza promptu startowego przed migracją starych decyzji."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [(1,), (1,), None]
+
+    with pytest.raises(RuntimeError, match="prompts.id=1"):
+        app.MarketDataRepository._ensure_prompt_seed_for_existing_ai_decisions(
+            cursor
+        )
+
+    assert len(cursor.execute.call_args_list) == 3
 
 
 def test_migrate_prompt_template_version_adds_version_column():

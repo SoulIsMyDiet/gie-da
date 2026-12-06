@@ -1265,6 +1265,7 @@ class MarketDataRepository:
                 self._migrate_prompt_used_candles(cursor)
                 self._migrate_prompt_template_version(cursor)
                 self._migrate_prompt_encoding(cursor)
+                self._ensure_prompt_seed_for_existing_ai_decisions(cursor)
                 cursor.execute(
                     """
                     INSERT IGNORE INTO prompts
@@ -1550,6 +1551,50 @@ class MarketDataRepository:
                 (1,),
             )
 
+    @staticmethod
+    def _ensure_prompt_seed_for_existing_ai_decisions(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Sprawdza prompt startowy przed migracją istniejących decyzji.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+
+        Returns:
+            None.
+
+        Raises:
+            RuntimeError: Gdy istnieją decyzje, ale brakuje prompts.id=1.
+            mysql.connector.Error: Gdy sprawdzenie bazy danych się nie uda.
+        """
+        cursor.execute(
+            """
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = DATABASE()
+                AND table_name = %s
+            """,
+            ("ai_decisions",),
+        )
+        if cursor.fetchone() is None:
+            return
+
+        cursor.execute("SELECT 1 FROM ai_decisions LIMIT 1")
+        if cursor.fetchone() is None:
+            return
+
+        cursor.execute("SELECT 1 FROM prompts WHERE id = %s", (1,))
+        if cursor.fetchone() is not None:
+            return
+
+        message = (
+            "Nie można przypisać istniejących decyzji AI do prompts.id=1, "
+            "ponieważ ten prompt nie istnieje. Odtwórz właściwy rekord promptu "
+            "przed uruchomieniem migracji."
+        )
+        logger.error(message)
+        raise RuntimeError(message)
+
     def _migrate_prompt_template_version(
         self, cursor: mysql.connector.cursor.MySQLCursor
     ) -> None:
@@ -1698,6 +1743,116 @@ class MarketDataRepository:
         )
 
     @staticmethod
+    def _migrate_ai_decisions_prompt_id(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> int:
+        """Dodaje obowiązkowy klucz promptu i uzupełnia historyczne decyzje.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+
+        Returns:
+            Liczbę decyzji uzupełnionych promptem o ID 1.
+
+        Raises:
+            RuntimeError: Gdy prompt startowy lub istniejąca relacja są błędne.
+            mysql.connector.Error: Gdy migracja schematu w MySQL się nie uda.
+        """
+        cursor.execute("SELECT 1 FROM prompts WHERE id = %s", (1,))
+        if cursor.fetchone() is None:
+            message = (
+                "Nie można zmigrować ai_decisions: rekord prompts.id=1 "
+                "nie istnieje."
+            )
+            logger.error(message)
+            raise RuntimeError(message)
+
+        cursor.execute(
+            "SHOW COLUMNS FROM ai_decisions LIKE %s", ("prompt_id",)
+        )
+        prompt_column = cursor.fetchone()
+        if prompt_column is None:
+            cursor.execute(
+                """
+                ALTER TABLE ai_decisions
+                ADD COLUMN prompt_id BIGINT UNSIGNED NULL
+                    AFTER transaction_id
+                """
+            )
+            column_allows_null = True
+        else:
+            actual_type = str(prompt_column[1]).lower()
+            if actual_type != "bigint unsigned":
+                raise RuntimeError(
+                    "ai_decisions.prompt_id ma niezgodny typ; "
+                    "oczekiwano BIGINT UNSIGNED."
+                )
+            column_allows_null = str(prompt_column[2]).upper() == "YES"
+
+        cursor.execute(
+            "UPDATE ai_decisions SET prompt_id = %s WHERE prompt_id IS NULL",
+            (1,),
+        )
+        updated_count = (
+            int(cursor.rowcount)
+            if isinstance(cursor.rowcount, int)
+            else 0
+        )
+        if column_allows_null:
+            cursor.execute(
+                """
+                ALTER TABLE ai_decisions
+                MODIFY COLUMN prompt_id BIGINT UNSIGNED NOT NULL
+                """
+            )
+
+        cursor.execute(
+            """
+            SELECT
+                kcu.CONSTRAINT_NAME,
+                kcu.REFERENCED_TABLE_NAME,
+                kcu.REFERENCED_COLUMN_NAME,
+                rc.DELETE_RULE
+            FROM information_schema.KEY_COLUMN_USAGE AS kcu
+            JOIN information_schema.REFERENTIAL_CONSTRAINTS AS rc
+                ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+                AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+                AND rc.TABLE_NAME = kcu.TABLE_NAME
+            WHERE kcu.TABLE_SCHEMA = DATABASE()
+                AND kcu.TABLE_NAME = 'ai_decisions'
+                AND kcu.COLUMN_NAME = 'prompt_id'
+                AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+            """
+        )
+        prompt_foreign_keys = cursor.fetchall()
+        if not prompt_foreign_keys:
+            cursor.execute(
+                """
+                ALTER TABLE ai_decisions
+                ADD CONSTRAINT fk_ai_decisions_prompt
+                    FOREIGN KEY (prompt_id) REFERENCES prompts(id)
+                    ON DELETE RESTRICT
+                """
+            )
+        elif len(prompt_foreign_keys) != 1 or (
+            str(prompt_foreign_keys[0][1]).lower() != "prompts"
+            or str(prompt_foreign_keys[0][2]).lower() != "id"
+            or str(prompt_foreign_keys[0][3]).upper()
+                not in ("RESTRICT", "NO ACTION")
+        ):
+            raise RuntimeError(
+                "ai_decisions.prompt_id ma niezgodny klucz obcy; "
+                "oczekiwano prompts.id z usuwaniem RESTRICT."
+            )
+
+        if updated_count:
+            logger.info(
+                "Migracja przypisała prompts.id=1 do %s istniejących decyzji AI.",
+                updated_count,
+            )
+        return updated_count
+
+    @staticmethod
     def _initialize_ai_verification_schema(
         cursor: mysql.connector.cursor.MySQLCursor,
     ) -> None:
@@ -1740,6 +1895,7 @@ class MarketDataRepository:
             CREATE TABLE IF NOT EXISTS ai_decisions (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 transaction_id BIGINT UNSIGNED NOT NULL,
+                prompt_id BIGINT UNSIGNED NOT NULL,
                 `version` SMALLINT UNSIGNED NOT NULL DEFAULT 1,
                 ai_name VARCHAR(255) NOT NULL,
                 ai_pts TINYINT UNSIGNED NOT NULL,
@@ -1751,6 +1907,9 @@ class MarketDataRepository:
                     (transaction_id, `version`),
                 CONSTRAINT chk_ai_decisions_pts
                     CHECK (ai_pts BETWEEN 1 AND 100),
+                CONSTRAINT fk_ai_decisions_prompt
+                    FOREIGN KEY (prompt_id) REFERENCES prompts(id)
+                    ON DELETE RESTRICT,
                 CONSTRAINT fk_ai_decisions_transaction
                     FOREIGN KEY (transaction_id) REFERENCES `transactions`(id)
                     ON DELETE CASCADE
@@ -1759,6 +1918,7 @@ class MarketDataRepository:
                 COLLATE utf8mb4_unicode_ci
                 """
         )
+        MarketDataRepository._migrate_ai_decisions_prompt_id(cursor)
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS prompts_revision (
