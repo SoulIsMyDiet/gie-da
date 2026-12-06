@@ -276,6 +276,22 @@ def _score_candidate(
     return score, reasons
 
 
+def _relative_volume_meets_minimum(
+    relative_volume: float | None,
+    minimum: float,
+) -> bool:
+    """Sprawdza próg wolumenu, nie uznając braku pomiaru za niski wolumen.
+
+    Args:
+        relative_volume: Zmierzony wolumen względny albo ``None``.
+        minimum: Minimalny akceptowany wolumen względny.
+
+    Returns:
+        ``True``, gdy pomiar spełnia próg albo jest niedostępny.
+    """
+    return relative_volume is None or relative_volume >= minimum
+
+
 def _detect_setups(
     rows: pd.DataFrame,
     m5_rows: pd.DataFrame,
@@ -360,9 +376,10 @@ def _detect_setups(
                 and directional
                 and float(current["body_ratio"])
                 >= config.RANGE_BREAKOUT_BODY_RATIO_MIN
-                and _finite(current.get("rel_volume")) is not None
-                and float(current["rel_volume"])
-                >= config.RANGE_BREAKOUT_REL_VOLUME_MIN
+                and _relative_volume_meets_minimum(
+                    _finite(current.get("rel_volume")),
+                    config.RANGE_BREAKOUT_REL_VOLUME_MIN,
+                )
                 and vwap is not None
                 and (price > vwap if is_long else price < vwap)
                 and (m5_up if is_long else m5_down)
@@ -553,6 +570,7 @@ def _build_params(
     now: datetime,
     vwap: float | None,
     vwap_start: datetime,
+    vwap_method: str,
     tokyo_range: tuple[float | None, float | None, float | None, int, float],
     missing_count: int,
     longest_missing: int,
@@ -614,6 +632,7 @@ def _build_params(
             else None
         ),
         "vwap_session_start": vwap_start.isoformat(),
+        "vwap_method": vwap_method,
         "rel_volume": _finite(current.get("rel_volume")),
         "body_ratio": _finite(current.get("body_ratio")),
         "range_high": range_high,
@@ -741,7 +760,7 @@ def generate_signal(
     rows["volume"] = pd.to_numeric(rows["volume"], errors="coerce")
     rows = build_m1_indicators(rows)
     m5_rows = aggregate_m5(rows, now)
-    vwap, vwap_start = anchored_vwap(rows, opened)
+    vwap, vwap_start, vwap_method = anchored_vwap(rows, opened)
     tokyo_day = opened.astimezone(TOKYO).date()
     tokyo_range = _tokyo_range(normalized, tokyo_day)
     missing_count, longest_missing = _missing_state(normalized, opened)
@@ -752,6 +771,7 @@ def generate_signal(
         now,
         vwap,
         vwap_start,
+        vwap_method,
         tokyo_range,
         missing_count,
         longest_missing,
@@ -781,7 +801,9 @@ def generate_signal(
     ):
         blocked.append("candle_anomaly")
     relative_volume = _finite(current.get("rel_volume"))
-    if relative_volume is None or relative_volume < config.RELATIVE_VOLUME_HARD_MIN:
+    if not _relative_volume_meets_minimum(
+        relative_volume, config.RELATIVE_VOLUME_HARD_MIN
+    ):
         blocked.append("low_relative_volume")
     if params["spike_cooldown_active"]:
         blocked.append("spike_cooldown")

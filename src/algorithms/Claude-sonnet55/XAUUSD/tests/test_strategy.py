@@ -56,6 +56,19 @@ def test_configuration_matches_storage_contract():
     assert config.BEEP_ENABLED is True
 
 
+@pytest.mark.parametrize(
+    "relative_volume,minimum,expected",
+    [(None, 0.6, True), (0.5, 0.6, False), (0.6, 0.6, True)],
+)
+def test_missing_relative_volume_is_neutral_but_low_measured_volume_blocks(
+    relative_volume, minimum, expected
+):
+    """Pomija brak pomiaru, lecz odrzuca wolumen dostępny poniżej progu."""
+    assert signal_logic._relative_volume_meets_minimum(
+        relative_volume, minimum
+    ) is expected
+
+
 def test_wilder_indicators_and_segment_first_true_range():
     """Porównuje ATR/RSI z prostymi wartościami i weryfikuje pierwsze TR."""
     rows = pd.DataFrame([
@@ -68,6 +81,49 @@ def test_wilder_indicators_and_segment_first_true_range():
     assert indicators.wilder_rsi(pd.Series([1, 2, 1, 2, 3]), 3).iloc[-1] == pytest.approx(
         100 - 100 / (1 + (7 / 9) / (2 / 9))
     )
+
+
+def test_anchored_vwap_uses_typical_price_mean_without_volume():
+    """Zastępuje VWAP średnią cen typowych, gdy świece nie mają wolumenu."""
+    opened = datetime(2026, 1, 5, 23, 0, tzinfo=UTC)
+    candles = _candles(3, opened)
+    for candle in candles:
+        candle["volume"] = None
+    expected = sum(
+        (candle["high"] + candle["low"] + candle["close"]) / 3
+        for candle in candles
+    ) / len(candles)
+
+    value, session_start, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+
+    assert value == pytest.approx(expected)
+    assert session_start == opened
+    assert method == "typical_price_mean"
+
+
+def test_anchored_vwap_keeps_volume_weighting_when_volume_exists():
+    """Zachowuje klasyczny VWAP, kiedy dostępne są dodatnie wolumeny."""
+    opened = datetime(2026, 1, 5, 23, 0, tzinfo=UTC)
+    candles = _candles(3, opened)
+    for candle, volume in zip(candles, (1.0, 3.0, 2.0)):
+        candle["volume"] = volume
+    typical_prices = [
+        (candle["high"] + candle["low"] + candle["close"]) / 3
+        for candle in candles
+    ]
+    expected = sum(
+        price * candle["volume"]
+        for price, candle in zip(typical_prices, candles)
+    ) / 6.0
+
+    value, _, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+
+    assert value == pytest.approx(expected)
+    assert method == "volume_weighted"
 
 
 def test_wilder_atr_starts_with_sma_seed():
@@ -409,13 +465,17 @@ def test_opposite_setups_conflict_even_if_one_score_is_below_threshold(monkeypat
     def indicators_for_rows(rows):
         rows["atr14_usd"] = 1.0
         rows["atr_ratio"] = 1.0
-        rows["rel_volume"] = 1.0
+        rows["rel_volume"] = None
         return rows
 
     monkeypatch.setattr(signal_logic, "_normalize_candles", lambda rows, _now: rows)
     monkeypatch.setattr(signal_logic, "build_m1_indicators", indicators_for_rows)
     monkeypatch.setattr(signal_logic, "aggregate_m5", lambda *_args: pd.DataFrame())
-    monkeypatch.setattr(signal_logic, "anchored_vwap", lambda *_args: (None, opened))
+    monkeypatch.setattr(
+        signal_logic,
+        "anchored_vwap",
+        lambda *_args: (None, opened, "unavailable"),
+    )
     monkeypatch.setattr(signal_logic, "_asian_range", lambda *_args: (None, None, None, 0, 0.0))
     monkeypatch.setattr(signal_logic, "_missing_state", lambda *_args: (0, 0))
     monkeypatch.setattr(

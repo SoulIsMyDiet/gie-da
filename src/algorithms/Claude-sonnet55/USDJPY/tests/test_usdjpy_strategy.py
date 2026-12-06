@@ -54,6 +54,19 @@ def test_configuration_matches_confirmed_usdjpy_settings():
     assert config.BEEP_ENABLED is True
 
 
+@pytest.mark.parametrize(
+    "relative_volume,minimum,expected",
+    [(None, 0.5, True), (0.4, 0.5, False), (0.5, 0.5, True)],
+)
+def test_missing_relative_volume_is_neutral_but_low_measured_volume_blocks(
+    relative_volume, minimum, expected
+):
+    """Pomija brak pomiaru, lecz odrzuca wolumen dostępny poniżej progu."""
+    assert signal_logic._relative_volume_meets_minimum(
+        relative_volume, minimum
+    ) is expected
+
+
 def test_indicators_use_wilder_smoothing_and_first_true_range():
     """Sprawdza przykładowe TR, ATR i RSI Wildera."""
     frame = pd.DataFrame(
@@ -67,6 +80,49 @@ def test_indicators_use_wilder_smoothing_and_first_true_range():
     assert indicators.wilder_atr(frame, 2).iloc[-1] == pytest.approx(3.25)
     rsi = indicators.wilder_rsi(pd.Series([1, 2, 1, 2, 3]), 3)
     assert rsi.iloc[-1] == pytest.approx(100 - 100 / (1 + (7 / 9) / (2 / 9)))
+
+
+def test_anchored_vwap_uses_typical_price_mean_without_volume():
+    """Zastępuje VWAP średnią cen typowych, gdy świece nie mają wolumenu."""
+    opened = datetime(2026, 1, 5, 22, 0, tzinfo=UTC)
+    candles = _candles(3, opened)
+    for candle in candles:
+        candle["volume"] = None
+    expected = sum(
+        (candle["high"] + candle["low"] + candle["close"]) / 3
+        for candle in candles
+    ) / len(candles)
+
+    value, session_start, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+
+    assert value == pytest.approx(expected)
+    assert session_start == opened
+    assert method == "typical_price_mean"
+
+
+def test_anchored_vwap_keeps_volume_weighting_when_volume_exists():
+    """Zachowuje klasyczny VWAP, kiedy dostępne są dodatnie wolumeny."""
+    opened = datetime(2026, 1, 5, 22, 0, tzinfo=UTC)
+    candles = _candles(3, opened)
+    for candle, volume in zip(candles, (1.0, 3.0, 2.0)):
+        candle["volume"] = volume
+    typical_prices = [
+        (candle["high"] + candle["low"] + candle["close"]) / 3
+        for candle in candles
+    ]
+    expected = sum(
+        price * candle["volume"]
+        for price, candle in zip(typical_prices, candles)
+    ) / 6.0
+
+    value, _, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+
+    assert value == pytest.approx(expected)
+    assert method == "volume_weighted"
 
 
 def test_m5_uses_four_real_closed_minutes_and_drops_open_bucket():
@@ -279,6 +335,7 @@ def test_qualified_setup_returns_long_levels_and_polish_reason(monkeypatch):
     for candle in candles:
         candle["high"] = max(candle["open"], candle["close"]) + 0.01
         candle["low"] = min(candle["open"], candle["close"]) - 0.01
+        candle["volume"] = None
     monkeypatch.setattr(
         signal_logic,
         "_detect_setups",
@@ -307,6 +364,8 @@ def test_qualified_setup_returns_long_levels_and_polish_reason(monkeypatch):
     assert result["tp_price"] > result["price"]
     assert result["sl_price"] < result["price"]
     assert result["reason"].startswith("Spełnione warunki setupu")
+    assert result["params"]["rel_volume"] is None
+    assert result["params"]["vwap_method"] == "typical_price_mean"
 
 
 def test_manual_holiday_and_news_blackouts_are_used(monkeypatch):
@@ -363,7 +422,7 @@ def test_zero_volume_and_constant_prices_return_none_without_exception():
     )
 
     assert result["signal"] == "NONE"
-    assert "low_relative_volume" in result["blocked_by"]
+    assert "low_relative_volume" not in result["blocked_by"]
     assert "atr_out_of_range" in result["blocked_by"]
 
 

@@ -94,10 +94,14 @@ i `range_spike_ratio`; nie jest to potwierdzenie interwencji MoF.
   VWAP; nie działa w skonfigurowanym oknie newsowym.
 
 Sygnał wymaga wyniku co najmniej 70 punktów. ATR, jego relacja do mediany,
-wolumen tickowy, luki, cooldowny, limit dzienny i skok zakresu są filtrami
-konfigurowalnymi. Pip wynosi `0.01`; cena zapisywanego sygnału jest zaokrąglana
-do 5 miejsc, poziomy TP/SL do 3, a wskaźniki do 5. TP bazuje na 2 ATR, SL na
-1.5 ATR, a pozycja nie może trwać dłużej niż 20 minut.
+wolumen tickowy (gdy jest dostępny), luki, cooldowny, limit dzienny i skok
+zakresu są filtrami konfigurowalnymi. Gdy wolumenu brakuje, filtr, warunek
+wolumenowy wybicia i premia wolumenowa są pomijane, a strategia używa średniej
+cen typowych zamiast VWAP. Pole
+`params.vwap_method` wskazuje zastosowaną metodę. Pip wynosi `0.01`; cena
+zapisywanego sygnału jest zaokrąglana do 5 miejsc, poziomy TP/SL do 3, a
+wskaźniki do 5. TP bazuje na 2 ATR, SL na 1.5 ATR, a pozycja nie może trwać
+dłużej niż 20 minut.
 
 Pętla analizuje każdą nową zamkniętą świecę i czeka maksymalnie 20 sekund na
 jej zapis. Brakującą minutę loguje i pomija; nie generuje dla niej sygnału na

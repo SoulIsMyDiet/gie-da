@@ -188,8 +188,22 @@ def aggregate_m5(candles: pd.DataFrame, now: datetime) -> pd.DataFrame:
     return result
 
 
-def anchored_vwap(candles: pd.DataFrame, latest_time: datetime) -> tuple[float | None, datetime]:
-    """Oblicza VWAP od początku bieżącego dnia handlowego 18:00 ET."""
+def anchored_vwap(
+    candles: pd.DataFrame, latest_time: datetime
+) -> tuple[float | None, datetime, str]:
+    """Oblicza VWAP albo średnią cen typowych, gdy wolumen jest niedostępny.
+
+    Args:
+        candles: Świece z kolumnami czasu, OHLC i wolumenu.
+        latest_time: Czas świecy wyznaczający początek sesji.
+
+    Returns:
+        Wartość średniej, początek sesji i metodę: volume_weighted,
+        typical_price_mean albo unavailable.
+
+    Raises:
+        ValueError: Gdy czas nie zawiera informacji o strefie.
+    """
     if latest_time.tzinfo is None or latest_time.utcoffset() is None:
         raise ValueError("Czas VWAP musi zawierać strefę.")
     new_york = latest_time.astimezone(NEW_YORK)
@@ -203,13 +217,13 @@ def anchored_vwap(candles: pd.DataFrame, latest_time: datetime) -> tuple[float |
     ).astimezone(UTC)
     session = candles.loc[candles["timestamp_utc"] >= start].copy()
     if session.empty:
-        return None, start
+        return None, start, "unavailable"
     volume = pd.to_numeric(session["volume"], errors="coerce").fillna(0).clip(lower=0)
     total = float(volume.sum())
-    if total <= 0:
-        return None, start
     typical = (session["high"] + session["low"] + session["close"]) / 3
-    return float((typical * volume).sum() / total), start
+    if total <= 0:
+        return float(typical.mean()), start, "typical_price_mean"
+    return float((typical * volume).sum() / total), start, "volume_weighted"
 
 
 def latest_valid(row: pd.Series, key: str) -> float | None:

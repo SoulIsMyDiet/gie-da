@@ -306,6 +306,22 @@ def _candidate_score(
     return score, bonuses
 
 
+def _relative_volume_meets_minimum(
+    relative_volume: float | None,
+    minimum: float,
+) -> bool:
+    """Sprawdza próg wolumenu, nie uznając braku pomiaru za niski wolumen.
+
+    Args:
+        relative_volume: Zmierzony wolumen względny albo ``None``.
+        minimum: Minimalny akceptowany wolumen względny.
+
+    Returns:
+        ``True``, gdy pomiar spełnia próg albo jest niedostępny.
+    """
+    return relative_volume is None or relative_volume >= minimum
+
+
 def _detect_setups(
     rows: pd.DataFrame,
     m5_rows: pd.DataFrame,
@@ -369,8 +385,10 @@ def _detect_setups(
                 first_break
                 and directional_candle
                 and float(current["body_ratio"]) >= RANGE_BREAKOUT_BODY_RATIO_MIN
-                and _finite_or_none(current.get("rel_volume")) is not None
-                and float(current["rel_volume"]) >= RANGE_BREAKOUT_REL_VOLUME_MIN
+                and _relative_volume_meets_minimum(
+                    _finite_or_none(current.get("rel_volume")),
+                    RANGE_BREAKOUT_REL_VOLUME_MIN,
+                )
                 and vwap is not None
                 and (price > vwap if long else price < vwap)
                 and trend_aligned
@@ -487,6 +505,7 @@ def _build_params(
     now: datetime,
     vwap: float | None,
     vwap_start: datetime,
+    vwap_method: str,
     asian: tuple[float | None, float | None, float | None, int, float],
     missing_count: int,
     longest_missing: int,
@@ -543,6 +562,7 @@ def _build_params(
             else None
         ),
         "vwap_session_start": vwap_start.isoformat(),
+        "vwap_method": vwap_method,
         "rel_volume": _finite_or_none(current.get("rel_volume")),
         "body_ratio": _finite_or_none(current.get("body_ratio")),
         "range_high": range_high,
@@ -641,11 +661,11 @@ def generate_signal(
     rows["volume"] = pd.to_numeric(rows["volume"], errors="coerce")
     rows = build_m1_indicators(rows)
     m5_rows = aggregate_m5(rows, now)
-    vwap, vwap_start = anchored_vwap(rows, opened)
+    vwap, vwap_start, vwap_method = anchored_vwap(rows, opened)
     asian = _asian_range(rows_list, opened.astimezone(LONDON).date())
     missing_count, longest_missing = _missing_state(rows_list, opened)
     params = _build_params(
-        rows, m5_rows, now, vwap, vwap_start, asian,
+        rows, m5_rows, now, vwap, vwap_start, vwap_method, asian,
         missing_count, longest_missing,
     )
     blocked = _time_filters(closed)
@@ -682,7 +702,7 @@ def generate_signal(
         if atr is not None and params["candle_range_usd"] > CANDLE_RANGE_ATR_MAX * atr:
             blocked.append("candle_anomaly")
         rel_volume = _finite_or_none(current.get("rel_volume"))
-        if rel_volume is None or rel_volume < RELATIVE_VOLUME_HARD_MIN:
+        if not _relative_volume_meets_minimum(rel_volume, RELATIVE_VOLUME_HARD_MIN):
             blocked.append("low_relative_volume")
     history = signal_history or {}
     close_epoch = int(closed.timestamp())
