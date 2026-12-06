@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from error_file_logging import configure_error_file_logging  # noqa: E402
 from todo_repository import TodoRepository  # noqa: E402
+from algorithm_registry import ALGORITHM_REGISTRY_SEEDS  # noqa: E402
 
 # Backend
 TRANSACTION_REPORT_COLUMNS = {
@@ -1278,6 +1279,7 @@ class MarketDataRepository:
                 )
                 self._migrate_prompt_template(cursor)
                 self._initialize_algorithm_prompts(cursor)
+                self._migrate_algorithms(cursor)
                 cursor.execute("DROP TABLE IF EXISTS price_history")
                 cursor.execute(
                     """
@@ -1586,6 +1588,158 @@ class MarketDataRepository:
                 """,
                 (prompt_id, prompt_text),
             )
+
+    def _migrate_algorithms(
+        self, cursor: mysql.connector.cursor.MySQLCursor
+    ) -> None:
+        """Tworzy rejestr algorytmów i przypisuje istniejącym promptom ich wpisy.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+
+        Returns:
+            None.
+
+        Raises:
+            RuntimeError: Gdy brakuje wymaganego promptu o ID 1, 2 lub 3.
+            mysql.connector.Error: Gdy migracja schematu lub zapis danych się nie uda.
+        """
+        required_prompt_ids = {1, 2, 3}
+        cursor.execute(
+            """
+            SELECT id
+            FROM algorithm_prompts
+            WHERE id IN (%s, %s, %s)
+            """,
+            tuple(sorted(required_prompt_ids)),
+        )
+        existing_prompt_ids = {int(row[0]) for row in cursor.fetchall()}
+        missing_prompt_ids = required_prompt_ids - existing_prompt_ids
+        if missing_prompt_ids:
+            missing_ids = ", ".join(
+                str(prompt_id) for prompt_id in sorted(missing_prompt_ids)
+            )
+            raise RuntimeError(
+                "Nie można zarejestrować algorytmów: brakuje promptów "
+                f"algorithm_prompts.id: {missing_ids}."
+            )
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS algorithms (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                provider VARCHAR(100) NOT NULL,
+                instrument VARCHAR(32) NULL,
+                `type` ENUM('AI', 'HUMAN') NOT NULL,
+                prompt_id INT UNSIGNED NOT NULL,
+                created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_algorithms_name (name),
+                INDEX idx_algorithms_prompt_id (prompt_id),
+                CONSTRAINT fk_algorithms_prompt_id
+                    FOREIGN KEY (prompt_id)
+                    REFERENCES algorithm_prompts(id)
+                    ON UPDATE RESTRICT
+                    ON DELETE RESTRICT
+            ) ENGINE=InnoDB
+            DEFAULT CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci
+            """
+        )
+        cursor.execute(
+            "SHOW INDEX FROM algorithms WHERE Key_name = %s",
+            ("uq_algorithms_name",),
+        )
+        name_index = cursor.fetchall()
+        name_index_columns = tuple(
+            row[4] for row in sorted(name_index, key=lambda row: row[3])
+        )
+        if name_index and (
+            name_index_columns != ("name",)
+            or any(int(row[1]) != 0 for row in name_index)
+        ):
+            cursor.execute("ALTER TABLE algorithms DROP INDEX uq_algorithms_name")
+            name_index = []
+        if not name_index:
+            cursor.execute(
+                "ALTER TABLE algorithms ADD UNIQUE KEY uq_algorithms_name (name)"
+            )
+
+        cursor.execute(
+            """
+            SELECT 1
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+                AND TABLE_NAME = %s
+                AND COLUMN_NAME = %s
+                AND REFERENCED_TABLE_NAME = %s
+                AND REFERENCED_COLUMN_NAME = %s
+            LIMIT 1
+            """,
+            ("algorithms", "prompt_id", "algorithm_prompts", "id"),
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE algorithms
+                ADD CONSTRAINT fk_algorithms_prompt_id
+                FOREIGN KEY (prompt_id)
+                REFERENCES algorithm_prompts(id)
+                ON UPDATE RESTRICT
+                ON DELETE RESTRICT
+                """
+            )
+
+        for algorithm_seed in ALGORITHM_REGISTRY_SEEDS:
+            self.register_algorithm(cursor, *algorithm_seed)
+
+    @staticmethod
+    def register_algorithm(
+        cursor: mysql.connector.cursor.MySQLCursor,
+        name: str,
+        provider: str,
+        instrument: str | None,
+        algorithm_type: Literal["AI", "HUMAN"],
+        prompt_id: int,
+    ) -> None:
+        """Dodaje lub aktualizuje algorytm, wymagając jawnego ID promptu.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+            name: Unikalna nazwa implementacji algorytmu.
+            provider: Model AI albo źródło algorytmu.
+            instrument: Symbol instrumentu lub None dla strategii ogólnych.
+            algorithm_type: Rodzaj algorytmu: AI albo HUMAN.
+            prompt_id: Istniejące ID w tabeli algorithm_prompts.
+
+        Returns:
+            None.
+
+        Raises:
+            ValueError: Gdy metadane wymagane do rejestracji są nieprawidłowe.
+            mysql.connector.Error: Gdy zapis lub powiązanie promptu się nie uda.
+        """
+        if not name.strip() or not provider.strip():
+            raise ValueError("Nazwa algorytmu i provider nie mogą być puste.")
+        if algorithm_type not in {"AI", "HUMAN"}:
+            raise ValueError("Typ algorytmu musi mieć wartość AI albo HUMAN.")
+        if prompt_id < 1:
+            raise ValueError("ID promptu musi być dodatnie.")
+
+        cursor.execute(
+            """
+            INSERT INTO algorithms
+                (name, provider, instrument, `type`, prompt_id)
+            VALUES (%s, %s, %s, %s, %s)
+            AS new_algorithm
+            ON DUPLICATE KEY UPDATE
+                provider = new_algorithm.provider,
+                instrument = new_algorithm.instrument,
+                `type` = new_algorithm.`type`,
+                prompt_id = new_algorithm.prompt_id
+            """,
+            (name, provider, instrument, algorithm_type, prompt_id),
+        )
 
     @staticmethod
     def _ensure_prompt_seed_for_existing_ai_decisions(

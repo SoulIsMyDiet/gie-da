@@ -17,6 +17,7 @@ os.environ.setdefault("MYSQL_USER", "test")
 os.environ.setdefault("MYSQL_PASSWORD", "test")
 os.environ.setdefault("MYSQL_DATABASE", "test")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from strategy_context_registry import load_strategy_context_registry  # noqa: E402
 import app  # noqa: E402
 
 
@@ -240,6 +241,7 @@ def test_initialize_backfills_xau_with_configured_spread():
             patch.object(repository, "_migrate_signal_potention_schema"), \
             patch.object(repository, "_migrate_eurusd_symbol"), \
             patch.object(repository, "_migrate_algorithm_names"), \
+            patch.object(repository, "_migrate_algorithms"), \
             patch.object(repository, "_migrate_candle_timestamps"), \
             patch.object(repository, "_migrate_prompt_template_version"), \
             patch.object(repository, "_migrate_prompt_encoding"), \
@@ -277,6 +279,7 @@ def test_initialize_creates_and_seeds_active_prompt():
             patch.object(repository, "_migrate_signal_potention_schema"), \
             patch.object(repository, "_migrate_eurusd_symbol"), \
             patch.object(repository, "_migrate_algorithm_names"), \
+            patch.object(repository, "_migrate_algorithms"), \
             patch.object(repository, "_migrate_candle_timestamps"), \
             patch.object(repository, "_migrate_prompt_template_version"), \
             patch.object(repository, "_migrate_prompt_encoding"), \
@@ -436,6 +439,82 @@ def test_migrate_prompt_used_candles_marks_existing_seed_prompt_true():
         "UPDATE prompts SET used_candles = TRUE WHERE id = %s",
         (1,),
     ) in calls
+
+
+def test_migrate_algorithms_creates_foreign_key_and_seeds_registry():
+    """Tworzy rejestr, wiąże prompty kluczem obcym i dodaje wpisy startowe."""
+    repository = app.MarketDataRepository()
+    cursor = Mock()
+    cursor.fetchall.side_effect = [[(1,), (2,), (3,)], []]
+    cursor.fetchone.return_value = (1,)
+
+    repository._migrate_algorithms(cursor)
+
+    calls = [call.args for call in cursor.execute.call_args_list]
+    create_call = next(
+        call for call in calls
+        if "CREATE TABLE IF NOT EXISTS algorithms" in call[0]
+    )
+    assert "REFERENCES algorithm_prompts(id)" in create_call[0]
+    assert "UNIQUE KEY uq_algorithms_name (name)" in create_call[0]
+    seed_calls = [
+        call for call in calls if "INSERT INTO algorithms" in call[0]
+    ]
+    assert [call[1] for call in seed_calls] == list(
+        app.ALGORITHM_REGISTRY_SEEDS
+    )
+
+
+def test_migrate_algorithms_fails_when_a_required_prompt_is_missing():
+    """Nie tworzy powiązań, jeśli brakuje któregoś wymaganego promptu."""
+    repository = app.MarketDataRepository()
+    cursor = Mock()
+    cursor.fetchall.return_value = [(1,), (2,)]
+
+    with pytest.raises(RuntimeError, match="algorithm_prompts.id: 3"):
+        repository._migrate_algorithms(cursor)
+
+    assert not any(
+        "CREATE TABLE IF NOT EXISTS algorithms" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
+
+
+def test_algorithm_registry_seed_covers_all_ai_strategy_contexts():
+    """Rejestr startowy obejmuje każdą strategię AI aktywną w kodzie."""
+    api_directory = Path(__file__).resolve().parents[1]
+    source_algorithm_names = set(
+        load_strategy_context_registry(api_directory)
+    )
+    seeded_ai_names = {
+        name
+        for name, _, _, algorithm_type, _ in app.ALGORITHM_REGISTRY_SEEDS
+        if algorithm_type == "AI"
+    }
+
+    assert source_algorithm_names <= seeded_ai_names
+
+
+def test_register_algorithm_uses_the_supplied_prompt_id():
+    """Rejestracja przyszłego algorytmu nie zakłada domyślnego promptu."""
+    cursor = Mock()
+
+    app.MarketDataRepository.register_algorithm(
+        cursor,
+        "NewModel/BTCUSDStrategyV1",
+        "NewModel",
+        "BTC/USD",
+        "AI",
+        7,
+    )
+
+    assert cursor.execute.call_args.args[1] == (
+        "NewModel/BTCUSDStrategyV1",
+        "NewModel",
+        "BTC/USD",
+        "AI",
+        7,
+    )
 
 
 def test_unexpected_strategy_failure_is_isolated(caplog):
