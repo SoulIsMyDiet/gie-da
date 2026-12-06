@@ -25,7 +25,13 @@ from indicators import (
     BollingerBands,
     VolumeWeightedAveragePrice,
 )
-from signal_logic import SessionFilter, VolatilityFilter
+from signal_logic import (
+    RangeReversionSetup,
+    SessionFilter,
+    TrendPullbackSetup,
+    VolatilityFilter,
+)
+from EURUSDStrategyV1 import EURUSDStrategyV1
 from config import (
     TRADING_START_UTC,
     TRADING_END_UTC,
@@ -118,6 +124,7 @@ class TestSessionFilter:
         dt = datetime(2024, 1, 8, 8, 0, tzinfo=UTC_TIMEZONE)
         passed, reason = SessionFilter.is_within_trading_hours(dt)
         assert passed, "Powinno być OK w godzinach handlu"
+
 
     def test_trading_hours_outside_range(self):
         """Powinno być blokada poza godzinami handlu."""
@@ -275,3 +282,70 @@ class TestVWAPSessionDetection:
         # VWAP w nowej sesji powinien być równy typowej cenie pierwszej świecy
         typical_price_day2 = (1.1050 + 1.1040 + 1.1045) / 3
         assert abs(v2 - typical_price_day2) < 0.00001, f"Expected {typical_price_day2}, got {v2}"
+
+
+def test_range_reversion_short_uses_configured_mirror_thresholds():
+    """Setup SHORT RANGE_REVERSION działa na jawnych ustawieniach lustrzanych."""
+    candles = [
+        {"open": 101.0, "high": 101.5, "low": 99.5, "close": 101.0},
+        {"open": 100.5, "high": 101.0, "low": 99.5, "close": 100.0},
+    ]
+    indicators = {
+        "atr": 1.0,
+        "ema55_slope": 0.0,
+        "bollinger_bands": {"upper": 100.5, "lower": 99.0},
+        "bb_zscore": 0.0,
+        "rsi5": 80.0,
+        "rsi5_history": [80.0, 78.0],
+        "vwap": 98.0,
+        "efficiency_ratio": 0.1,
+        "relative_volume": 1.2,
+        "is_prime_session": True,
+    }
+
+    signal, score, reasons, blocked = RangeReversionSetup.check_setup_short(
+        indicators, candles
+    )
+
+    assert signal == "SHORT"
+    assert score >= 70
+    assert "range_reversion_short_core_conditions_met" in reasons
+    assert blocked == []
+
+
+@pytest.mark.parametrize(
+    ("efficiency_ratio", "setup"),
+    [(0.5, "TREND_PULLBACK"), (0.1, "RANGE_REVERSION")],
+)
+def test_main_setup_selection_checks_short_candidates(
+    monkeypatch, efficiency_ratio, setup
+):
+    """Główny wybór setupów wywołuje walidator SHORT dla obu reżimów."""
+    calls = []
+
+    def short_candidate(indicators, candles):
+        calls.append(True)
+        return "SHORT", 80, ["short_setup_passed"], []
+
+    def no_candidate(indicators, candles):
+        return None, 0, [], []
+
+    monkeypatch.setattr(TrendPullbackSetup, "check_setup", no_candidate)
+    monkeypatch.setattr(
+        TrendPullbackSetup, "check_setup_short", short_candidate
+    )
+    monkeypatch.setattr(RangeReversionSetup, "check_setup", no_candidate)
+    monkeypatch.setattr(
+        RangeReversionSetup, "check_setup_short", short_candidate
+    )
+    strategy = EURUSDStrategyV1()
+
+    result = strategy._check_setups(
+        datetime.now(UTC_TIMEZONE),
+        {"efficiency_ratio": efficiency_ratio},
+        [{"close": 1.1}],
+    )
+
+    assert result["signal"] == "SHORT"
+    assert result["setup"] == setup
+    assert len(calls) == 1

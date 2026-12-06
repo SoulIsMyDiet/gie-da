@@ -462,7 +462,7 @@ def test_strategy_registry_maps_known_signal_names() -> None:
         "Chat-gpt6/USDMXNStrategyV1",
         "Chat-gpt6/XAUUSDStrategyV1",
         "Claude-sonnet55/DAX40",
-        "Claude-sonnet55/MicroTransactions",
+        "Claude-sonnet55/EURUSDStrategyV1",
         "Claude-sonnet55/S&P500",
         "Claude-sonnet55/USDJPYStrategyV1",
         "Claude-sonnet55/XAUUSDStrategyV1",

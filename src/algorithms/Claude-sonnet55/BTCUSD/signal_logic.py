@@ -16,7 +16,7 @@ except ImportError:
     from schedule import as_utc, event_time_utc, is_weekend, session_name
     from strategy_context import STRATEGY_CONTEXT
 
-STRATEGY_NAME = "Claude-sonnet55/BTCUSD"
+STRATEGY_NAME = "Claude-sonnet55/BTCUSDStrategyV1"
 
 
 def _normalize_timestamp(row: dict) -> datetime:

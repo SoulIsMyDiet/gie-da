@@ -8,7 +8,13 @@ from zoneinfo import ZoneInfo
 DB_SYMBOL = "BTC/USD"
 INSTRUMENT_NAME = "BTCUSD"
 INSTRUMENT_PARAMS_NAME = "BTC/USD"
-STRATEGY_NAME = "Claude-sonnet55/BTCUSD"
+STRATEGY_NAME = "Claude-sonnet55/BTCUSDStrategyV1"
+STRATEGY_CONTEXT = (
+    "Strategia Claude-sonnet55/BTCUSDStrategyV1 ocenia zamknięte świece "
+    "BTC/USD M1 z kwotowaniami BID/ASK, używa kompletnych świec M5 "
+    "i blokuje wynik przy braku "
+    "wymaganej rozgrzewki lub po luce resetującej segment."
+)
 WARSAW = ZoneInfo("Europe/Warsaw")
 UTC = ZoneInfo("UTC")
 NEW_YORK = ZoneInfo("America/New_York")

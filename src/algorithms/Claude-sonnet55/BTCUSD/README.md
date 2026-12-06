@@ -1,5 +1,8 @@
 # Strategia mikrotransakcji Claude-sonnet55 BTC/USD
 
+Kanoniczna nazwa tej strategii w rejestrze i tabeli sygnałów to
+`Claude-sonnet55/BTCUSDStrategyV1`.
+
 Strategia analizuje zamknięte świece M1 BTC/USD, korzysta z M5 do potwierdzenia
 trendu i zwraca kandydata `LONG`, `SHORT` albo `NONE`. Nie składa zleceń i nie
 zarządza pozycjami. `tp_price`, `sl_price` oraz `max_hold_minutes` są wyłącznie
@@ -103,6 +106,10 @@ danych dostępnych do jej zamknięcia. TP i SL osiągnięte w tej samej świecy 
 rozstrzygane na korzyść SL; przy luce lub niepełnym horyzoncie wynik pozostaje
 nierozstrzygnięty. Kalibracja dzieli historię chronologicznie, raportuje próg
 score i nigdy nie modyfikuje automatycznie konfiguracji.
+Raport backtestu zawiera też `warmup_diagnostics`: liczbę ocen z mniej niż
+100 kompletnymi M5, liczbę ocen bez 100 świec M1 w bieżącym segmencie oraz
+przypadki, w których rozgrzewkę M1 przerwała luka. Na tej podstawie można
+ocenić próg warm-upu przed ewentualną zmianą konfiguracji.
 
 ## Ograniczenia
 

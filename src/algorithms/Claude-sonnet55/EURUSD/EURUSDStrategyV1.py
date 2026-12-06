@@ -26,53 +26,102 @@ except ImportError:
     from backports.zoneinfo import ZoneInfo
 
 # Importy lokalne (wszystkie w tym samym folderze)
-from config import (
-    INSTRUMENT,
-    PIP,
-    MIN_CANDLE_HISTORY,
-    MAX_STALE_DATA_MINUTES,
-    STRATEGY_NAME,
-    COOLDOWN_MINUTES,
-    EMA_SHORT,
-    EMA_MEDIUM,
-    EMA_LONG,
-    RSI_PERIOD,
-    ATR_PERIOD,
-    BB_PERIOD,
-    BB_STD_DEV,
-    EFFICIENCY_RATIO_PERIOD,
-    EMA_5M,
-    SL_MULTIPLIER,
-    TP_MULTIPLIER,
-    MIN_TP_PIPS,
-    MAX_HOLD_MINUTES,
-    TREND_PULLBACK_ER_MIN,
-    RANGE_REVERSION_ER_MAX,
-    REGIME_UNCERTAIN_ZONE,
-    MIN_SCORE,
-    UTC_TIMEZONE,
-    WARSAW_TIMEZONE,
-)
-from indicators import (
-    ExponentialMovingAverage,
-    WilderRelativeStrengthIndex,
-    WilderAverageTrueRange,
-    SimpleMovingAverage,
-    BollingerBands,
-    KaufmanEfficiencyRatio,
-    VolumeWeightedAveragePrice,
-    Candle5mAggregator,
-)
-from signal_logic import (
-    SessionFilter,
-    VolatilityFilter,
-    DataAnomalyFilter,
-    TrendPullbackSetup,
-    RangeReversionSetup,
-    calculate_risk_reward,
-)
-from storage import CandleDatabase
-from sound import play_signal_confirmation, play_error_alert
+try:
+    from .config import (
+        INSTRUMENT,
+        PIP,
+        MIN_CANDLE_HISTORY,
+        MAX_STALE_DATA_MINUTES,
+        STRATEGY_NAME,
+        COOLDOWN_MINUTES,
+        EMA_SHORT,
+        EMA_MEDIUM,
+        EMA_LONG,
+        RSI_PERIOD,
+        ATR_PERIOD,
+        BB_PERIOD,
+        BB_STD_DEV,
+        EFFICIENCY_RATIO_PERIOD,
+        EMA_5M,
+        SL_MULTIPLIER,
+        TP_MULTIPLIER,
+        MIN_TP_PIPS,
+        MAX_HOLD_MINUTES,
+        TREND_PULLBACK_ER_MIN,
+        RANGE_REVERSION_ER_MAX,
+        REGIME_UNCERTAIN_ZONE,
+        MIN_SCORE,
+        UTC_TIMEZONE,
+        WARSAW_TIMEZONE,
+    )
+    from .indicators import (
+        ExponentialMovingAverage,
+        WilderRelativeStrengthIndex,
+        WilderAverageTrueRange,
+        SimpleMovingAverage,
+        BollingerBands,
+        KaufmanEfficiencyRatio,
+        VolumeWeightedAveragePrice,
+        Candle5mAggregator,
+    )
+    from .signal_logic import (
+        SessionFilter,
+        VolatilityFilter,
+        DataAnomalyFilter,
+        TrendPullbackSetup,
+        RangeReversionSetup,
+        calculate_risk_reward,
+    )
+    from .storage import CandleDatabase
+    from .sound import play_signal_confirmation, play_error_alert
+except ImportError:
+    from config import (
+        INSTRUMENT,
+        PIP,
+        MIN_CANDLE_HISTORY,
+        MAX_STALE_DATA_MINUTES,
+        STRATEGY_NAME,
+        COOLDOWN_MINUTES,
+        EMA_SHORT,
+        EMA_MEDIUM,
+        EMA_LONG,
+        RSI_PERIOD,
+        ATR_PERIOD,
+        BB_PERIOD,
+        BB_STD_DEV,
+        EFFICIENCY_RATIO_PERIOD,
+        EMA_5M,
+        SL_MULTIPLIER,
+        TP_MULTIPLIER,
+        MIN_TP_PIPS,
+        MAX_HOLD_MINUTES,
+        TREND_PULLBACK_ER_MIN,
+        RANGE_REVERSION_ER_MAX,
+        REGIME_UNCERTAIN_ZONE,
+        MIN_SCORE,
+        UTC_TIMEZONE,
+        WARSAW_TIMEZONE,
+    )
+    from indicators import (
+        ExponentialMovingAverage,
+        WilderRelativeStrengthIndex,
+        WilderAverageTrueRange,
+        SimpleMovingAverage,
+        BollingerBands,
+        KaufmanEfficiencyRatio,
+        VolumeWeightedAveragePrice,
+        Candle5mAggregator,
+    )
+    from signal_logic import (
+        SessionFilter,
+        VolatilityFilter,
+        DataAnomalyFilter,
+        TrendPullbackSetup,
+        RangeReversionSetup,
+        calculate_risk_reward,
+    )
+    from storage import CandleDatabase
+    from sound import play_signal_confirmation, play_error_alert
 
 # Logging
 logging.basicConfig(
@@ -195,16 +244,29 @@ class EURUSDStrategyV1:
 
         logger.info("Wskaźniki załadowane pomyślnie.")
 
-    def _is_candle_forming(self, last_timestamp: datetime) -> bool:
+    def _is_candle_forming(
+        self, last_timestamp: datetime, now: Optional[datetime] = None
+    ) -> bool:
         """
         Backend
         Sprawdza czy ostatnia świeca w bazie jest jeszcze formowana.
         Świeca jest zamknięta jeśli: last_timestamp + 1 minuta <= teraz
+
+        Args:
+            last_timestamp: Czas otwarcia ocenianej świecy.
+            now: Opcjonalny czas odniesienia; czas bez strefy jest traktowany jako UTC.
+
+        Returns:
+            True, jeśli świeca nadal się formuje; w przeciwnym razie False.
         """
         if not last_timestamp:
             return True  # Brak danych - załóż że formuje się
 
-        current_time = datetime.now(UTC_TIMEZONE)
+        current_time = now or datetime.now(UTC_TIMEZONE)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=UTC_TIMEZONE)
+        else:
+            current_time = current_time.astimezone(UTC_TIMEZONE)
         # Świeca 1M zamyka się dokładnie 1 minutę po jej timestamp (opening time)
         closing_time = last_timestamp + timedelta(minutes=1)
 
@@ -217,10 +279,19 @@ class EURUSDStrategyV1:
         
         return is_forming
 
-    def generate_signal(self, candles: List[Dict]) -> Dict:
+    def generate_signal(
+        self, candles: List[Dict], now: Optional[datetime] = None
+    ) -> Dict:
         """
         Backend
         Główna funkcja generująca sygnał. Zwraca słownik JSON z wynikiem.
+
+        Args:
+            candles: Świece M1 uporządkowane od najstarszej do najnowszej.
+            now: Opcjonalny czas oceny; czas bez strefy jest traktowany jako UTC.
+
+        Returns:
+            Wynik zawierający sygnał, cenę, powody i parametry setupu.
         """
         # Walidacja danych
         if len(candles) < MIN_CANDLE_HISTORY:
@@ -241,13 +312,20 @@ class EURUSDStrategyV1:
         if last_timestamp.tzinfo is None:
             last_timestamp = last_timestamp.replace(tzinfo=UTC_TIMEZONE)
 
-        time_since_candle = (datetime.now(UTC_TIMEZONE) - last_timestamp).total_seconds() / 60
+        reference_time = now or datetime.now(UTC_TIMEZONE)
+        if reference_time.tzinfo is None:
+            reference_time = reference_time.replace(tzinfo=UTC_TIMEZONE)
+        else:
+            reference_time = reference_time.astimezone(UTC_TIMEZONE)
+        time_since_candle = (
+            reference_time - last_timestamp
+        ).total_seconds() / 60
         if time_since_candle > MAX_STALE_DATA_MINUTES:
             logger.warning(f"Stale data ({time_since_candle:.1f} minut temu)")
             return self._format_signal("NONE", None, 0, [], ["stale_data"])
 
         # Check: Świeca nie jest w formowaniu (musimy czekać na zamknięcie)
-        if self._is_candle_forming(last_timestamp):
+        if self._is_candle_forming(last_timestamp, reference_time):
             logger.debug("Ostatnia świeca jeszcze się formuje - pominięcie")
             return self._format_signal("NONE", None, 0, [], ["formulating_candle"])
 
@@ -309,7 +387,7 @@ class EURUSDStrategyV1:
         return signal_result
 
     def _check_setups(self, timestamp: datetime, indicators: Dict, candles: List[Dict]) -> Dict:
-        """Backend - Sprawdza oba setupy i wybiera najlepszy."""
+        """Sprawdza oba kierunki setupów i zwraca najwyżej oceniony wynik."""
         er30 = indicators.get("efficiency_ratio", 0)
 
         # Sprawdzenie reżimu
@@ -317,35 +395,72 @@ class EURUSDStrategyV1:
             logger.info(f"Sygnał NONE (regime_unclear, ER={er30:.2f})")
             return self._format_signal("NONE", None, 0, [], ["regime_unclear"])
 
+        candidates = []
+
         # Setup 1: TREND_PULLBACK
         if er30 >= TREND_PULLBACK_ER_MIN:
-            signal, score, reasons, blocked = TrendPullbackSetup.check_setup(indicators, candles)
-            if signal and score >= MIN_SCORE:
-                logger.info(f"✓ Setup TREND_PULLBACK: {signal} (score={score})")
-                return self._format_signal(
-                    signal,
-                    candles[-1]["close"],
-                    score,
-                    reasons,
-                    blocked,
-                    setup="TREND_PULLBACK",
-                    indicators=indicators,
+            for check_setup in (
+                TrendPullbackSetup.check_setup,
+                TrendPullbackSetup.check_setup_short,
+            ):
+                signal, score, reasons, blocked = check_setup(
+                    indicators, candles
                 )
+                if signal and score >= MIN_SCORE:
+                    candidates.append(
+                        (
+                            "TREND_PULLBACK",
+                            signal,
+                            score,
+                            reasons,
+                            blocked,
+                        )
+                    )
 
         # Setup 2: RANGE_REVERSION
         if er30 <= RANGE_REVERSION_ER_MAX:
-            signal, score, reasons, blocked = RangeReversionSetup.check_setup(indicators, candles)
-            if signal and score >= MIN_SCORE:
-                logger.info(f"✓ Setup RANGE_REVERSION: {signal} (score={score})")
-                return self._format_signal(
-                    signal,
-                    candles[-1]["close"],
-                    score,
-                    reasons,
-                    blocked,
-                    setup="RANGE_REVERSION",
-                    indicators=indicators,
+            for check_setup in (
+                RangeReversionSetup.check_setup,
+                RangeReversionSetup.check_setup_short,
+            ):
+                signal, score, reasons, blocked = check_setup(
+                    indicators, candles
                 )
+                if signal and score >= MIN_SCORE:
+                    candidates.append(
+                        (
+                            "RANGE_REVERSION",
+                            signal,
+                            score,
+                            reasons,
+                            blocked,
+                        )
+                    )
+
+        directions = {candidate[1] for candidate in candidates}
+        if len(directions) > 1:
+            logger.warning("Sprzeczne setupy EUR/USD wskazują różne kierunki.")
+            return self._format_signal(
+                "NONE",
+                None,
+                0,
+                [],
+                ["conflicting_setup_directions"],
+            )
+        if candidates:
+            setup, signal, score, reasons, blocked = max(
+                candidates, key=lambda candidate: candidate[2]
+            )
+            logger.info(f"✓ Setup {setup}: {signal} (score={score})")
+            return self._format_signal(
+                signal,
+                candles[-1]["close"],
+                score,
+                reasons,
+                blocked,
+                setup=setup,
+                indicators=indicators,
+            )
 
         # Brak sygnału
         logger.debug("Brak sygnału (setup warunki nie spełnione)")

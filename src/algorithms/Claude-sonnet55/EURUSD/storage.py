@@ -11,13 +11,22 @@ from decimal import Decimal
 from typing import Optional, List
 import mysql.connector
 
-from config import (
-    INSTRUMENT,
-    WARSAW_TIMEZONE,
-    UTC_TIMEZONE,
-    STRATEGY_NAME,
-    SAVE_NONE_SIGNALS,
-)
+try:
+    from .config import (
+        INSTRUMENT,
+        WARSAW_TIMEZONE,
+        UTC_TIMEZONE,
+        STRATEGY_NAME,
+        SAVE_NONE_SIGNALS,
+    )
+except ImportError:
+    from config import (
+        INSTRUMENT,
+        WARSAW_TIMEZONE,
+        UTC_TIMEZONE,
+        STRATEGY_NAME,
+        SAVE_NONE_SIGNALS,
+    )
 
 logger = logging.getLogger(__name__)
 

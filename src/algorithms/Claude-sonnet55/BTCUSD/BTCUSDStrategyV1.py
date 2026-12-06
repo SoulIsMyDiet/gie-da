@@ -17,7 +17,7 @@ except ImportError:
     from signal_logic import generate_signal
     from strategy_context import STRATEGY_CONTEXT
 
-STRATEGY_NAME = "Claude-sonnet55/BTCUSD"
+STRATEGY_NAME = "Claude-sonnet55/BTCUSDStrategyV1"
 
 
 class BTCUSDStrategyV1:

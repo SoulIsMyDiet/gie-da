@@ -1,5 +1,9 @@
 # Algorytm Mikrotransakcji EURUSD (Claude-sonnet55)
 
+Kanoniczna nazwa strategii w rejestrze i tabeli sygnałów to
+`Claude-sonnet55/EURUSDStrategyV1`. Lokalne API ocenia ją po zamknięciu każdej
+świecy EUR/USD i zapisuje jej ewaluację niezależnie od strategii ChatGPT.
+
 Algorytm skanuje świece 1-minutowe EURUSD w poszukiwaniu szans na krótkie transakcje
 (do 20 minut) z dwoma setupami technicznymi:
 

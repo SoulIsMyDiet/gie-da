@@ -12,50 +12,102 @@ try:
 except ImportError:
     from backports.zoneinfo import ZoneInfo
 
-from config import (
-    PIP,
-    ASSUMED_COST_PIPS,
-    COST_MULTIPLE,
-    TRADING_START_UTC,
-    TRADING_END_UTC,
-    PRIME_SESSION_START_UTC,
-    PRIME_SESSION_END_UTC,
-    FRIDAY_CLOSE_UTC,
-    WEEKEND_CLOSE_START_UTC,
-    WEEKEND_CLOSE_END_UTC,
-    BLACKOUT_MINUTE_EVERY_HOUR,
-    NEWS_BLACKOUTS,
-    ATR_MIN_PIPS,
-    ATR_MAX_PIPS,
-    ATR_RATIO_MIN,
-    ATR_RATIO_MAX,
-    MAX_CANDLE_RANGE_MULTIPLIER,
-    MIN_RELATIVE_VOLUME,
-    EMA_SHORT,
-    EMA_MEDIUM,
-    EMA_LONG,
-    RSI_PERIOD,
-    TREND_PULLBACK_ER_MIN,
-    PULLBACK_ATR_DISTANCE,
-    RSI_OVERSOLD_THRESHOLD,
-    RSI_RECOVERY_THRESHOLD,
-    RANGE_REVERSION_ER_MAX,
-    RANGE_EMA55_SLOPE_THRESHOLD,
-    BB_ZSCORE_EXTREME,
-    RSI_OVERSOLD_RANGE,
-    REVERSION_ATR_DISTANCE,
-    REGIME_UNCERTAIN_ZONE,
-    MIN_SCORE,
-    CORE_SETUP_POINTS,
-    BONUS_RELATIVE_VOLUME,
-    BONUS_PRIME_SESSION,
-    BONUS_STRONG_TREND,
-    BONUS_CANDLE_QUALITY,
-    SL_MULTIPLIER,
-    TP_MULTIPLIER,
-    MIN_TP_PIPS,
-    UTC_TIMEZONE,
-)
+try:
+    from .config import (
+        PIP,
+        ASSUMED_COST_PIPS,
+        COST_MULTIPLE,
+        TRADING_START_UTC,
+        TRADING_END_UTC,
+        PRIME_SESSION_START_UTC,
+        PRIME_SESSION_END_UTC,
+        FRIDAY_CLOSE_UTC,
+        WEEKEND_CLOSE_START_UTC,
+        WEEKEND_CLOSE_END_UTC,
+        BLACKOUT_MINUTE_EVERY_HOUR,
+        NEWS_BLACKOUTS,
+        ATR_MIN_PIPS,
+        ATR_MAX_PIPS,
+        ATR_RATIO_MIN,
+        ATR_RATIO_MAX,
+        MAX_CANDLE_RANGE_MULTIPLIER,
+        MIN_RELATIVE_VOLUME,
+        EMA_SHORT,
+        EMA_MEDIUM,
+        EMA_LONG,
+        RSI_PERIOD,
+        TREND_PULLBACK_ER_MIN,
+        PULLBACK_ATR_DISTANCE,
+        RSI_OVERSOLD_THRESHOLD,
+        RSI_RECOVERY_THRESHOLD,
+        RANGE_REVERSION_ER_MAX,
+        RANGE_EMA55_SLOPE_THRESHOLD,
+        REVERSION_EMA55_SLOPE_THRESHOLD,
+        REVERSION_BB_ZSCORE,
+        REVERSION_RSI_THRESHOLD,
+        BB_ZSCORE_EXTREME,
+        RSI_OVERSOLD_RANGE,
+        REVERSION_ATR_DISTANCE,
+        REGIME_UNCERTAIN_ZONE,
+        MIN_SCORE,
+        CORE_SETUP_POINTS,
+        BONUS_RELATIVE_VOLUME,
+        BONUS_PRIME_SESSION,
+        BONUS_STRONG_TREND,
+        BONUS_CANDLE_QUALITY,
+        SL_MULTIPLIER,
+        TP_MULTIPLIER,
+        MIN_TP_PIPS,
+        UTC_TIMEZONE,
+    )
+except ImportError:
+    from config import (
+        PIP,
+        ASSUMED_COST_PIPS,
+        COST_MULTIPLE,
+        TRADING_START_UTC,
+        TRADING_END_UTC,
+        PRIME_SESSION_START_UTC,
+        PRIME_SESSION_END_UTC,
+        FRIDAY_CLOSE_UTC,
+        WEEKEND_CLOSE_START_UTC,
+        WEEKEND_CLOSE_END_UTC,
+        BLACKOUT_MINUTE_EVERY_HOUR,
+        NEWS_BLACKOUTS,
+        ATR_MIN_PIPS,
+        ATR_MAX_PIPS,
+        ATR_RATIO_MIN,
+        ATR_RATIO_MAX,
+        MAX_CANDLE_RANGE_MULTIPLIER,
+        MIN_RELATIVE_VOLUME,
+        EMA_SHORT,
+        EMA_MEDIUM,
+        EMA_LONG,
+        RSI_PERIOD,
+        TREND_PULLBACK_ER_MIN,
+        PULLBACK_ATR_DISTANCE,
+        RSI_OVERSOLD_THRESHOLD,
+        RSI_RECOVERY_THRESHOLD,
+        RANGE_REVERSION_ER_MAX,
+        RANGE_EMA55_SLOPE_THRESHOLD,
+        REVERSION_EMA55_SLOPE_THRESHOLD,
+        REVERSION_BB_ZSCORE,
+        REVERSION_RSI_THRESHOLD,
+        BB_ZSCORE_EXTREME,
+        RSI_OVERSOLD_RANGE,
+        REVERSION_ATR_DISTANCE,
+        REGIME_UNCERTAIN_ZONE,
+        MIN_SCORE,
+        CORE_SETUP_POINTS,
+        BONUS_RELATIVE_VOLUME,
+        BONUS_PRIME_SESSION,
+        BONUS_STRONG_TREND,
+        BONUS_CANDLE_QUALITY,
+        SL_MULTIPLIER,
+        TP_MULTIPLIER,
+        MIN_TP_PIPS,
+        UTC_TIMEZONE,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -336,7 +388,7 @@ class TrendPullbackSetup:
             return None, 0, [], ["insufficient_indicators"]
 
         # Warunek 1: Trend 5M (close5m < EMA20_5m i nachylenie < 0) - ODWROTNIE niż LONG
-        if len(candles) >= 5:
+        if len(candles) >= 5 and trend_5m is not None:
             close_5m = candles[-1]["close"]  # Uproszczenie: ostatnia świeca 1M ≈ ostatnia z bieżącego kubełka 5M
             if not (close_5m < ema20_5m and trend_5m < 0):
                 return None, 0, reasons, ["5m_trend_not_bearish"]
@@ -519,13 +571,6 @@ class RangeReversionSetup:
         blocked_by = []
         score = 0
 
-        from config import (
-            REVERSION_EMA55_SLOPE_THRESHOLD,
-            REVERSION_BB_ZSCORE,
-            REVERSION_RSI_THRESHOLD,
-            REVERSION_ATR_DISTANCE,
-        )
-
         # Pobierz wartości
         atr = indicators.get("atr")
         ema55_slope = indicators.get("ema55_slope")
@@ -536,7 +581,17 @@ class RangeReversionSetup:
         vwap = indicators.get("vwap")
         last_close = candles[-1]["close"] if candles else None
 
-        if not all([atr, ema55_slope is not None, bb, rsi5, vwap, last_close]):
+        if not all(
+            [
+                atr,
+                ema55_slope is not None,
+                bb,
+                bb_zscore is not None,
+                rsi5 is not None,
+                vwap,
+                last_close,
+            ]
+        ):
             return None, 0, [], ["insufficient_indicators"]
 
         # Warunek 1: EMA55 nachylenie płaskie (< 0.3 * ATR)
@@ -550,10 +605,12 @@ class RangeReversionSetup:
 
         prev_close = candles[-2]["close"]
         bb_upper = bb.get("upper", 0)
-        bb_lower = bb.get("lower", 0)
 
         # SHORT: poprzednia zamknęła się POWYŻEJ górnej wstęgi, obecna wraca
-        if not (prev_close > bb_upper and REVERSION_BB_ZSCORE <= bb_zscore <= 2.0):
+        if not (
+            prev_close > bb_upper
+            and REVERSION_BB_ZSCORE <= bb_zscore <= -REVERSION_BB_ZSCORE
+        ):
             return None, 0, reasons, ["no_bb_rejection_from_top"]
         reasons.append("bb_rejection_from_top")
 
@@ -562,7 +619,7 @@ class RangeReversionSetup:
             return None, 0, reasons, ["insufficient_rsi_history"]
 
         rsi_recent = rsi5_history[-2:]
-        if not any(r >= 75 for r in rsi_recent):
+        if not any(r >= REVERSION_RSI_THRESHOLD for r in rsi_recent):
             return None, 0, reasons, ["rsi_not_overbought"]
         reasons.append("rsi_overbought")
 

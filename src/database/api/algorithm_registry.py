@@ -10,7 +10,6 @@ ALGORITHM_REGISTRY_SEEDS = (
     ("Claude-sonnet55/BTCUSDStrategyV1", "Claude Sonnet 5.5", "BTC/USD", "AI", 1),
     ("Claude-sonnet55/DAX40", "Claude Sonnet 5.5", "DAX40", "AI", 1),
     ("Claude-sonnet55/EURUSDStrategyV1", "Claude Sonnet 5.5", "EUR/USD", "AI", 1),
-    ("Claude-sonnet55/MicroTransactions", "Claude Sonnet 5.5", None, "AI", 1),
     ("Claude-sonnet55/S&P500", "Claude Sonnet 5.5", "S&P500", "AI", 1),
     ("Claude-sonnet55/USDJPYStrategyV1", "Claude Sonnet 5.5", "USD/JPY", "AI", 1),
     ("Claude-sonnet55/XAUUSDStrategyV1", "Claude Sonnet 5.5", "XAU/USD", "AI", 1),

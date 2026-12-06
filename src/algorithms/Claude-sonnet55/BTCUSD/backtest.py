@@ -219,16 +219,41 @@ def run_backtest(
     signals = []
     trades = []
     last_signal_timestamp = None
+    evaluated_candles = 0
+    below_m5_warmup = 0
+    below_m1_warmup = 0
+    gap_reset_warmup = 0
+    current_segment_candles = 0
+    segment_has_gap = False
+    previous_opened = None
     stop_index = len(ordered) if end_index is None else min(end_index, len(ordered))
     for index, row in enumerate(ordered[:stop_index]):
         opened = as_utc(row["timestamp_utc"])
         closed = opened + config.CANDLE_DURATION
+        if (
+            previous_opened is not None
+            and opened - previous_opened > 2 * config.CANDLE_DURATION
+        ):
+            current_segment_candles = 1
+            segment_has_gap = True
+        else:
+            current_segment_candles += 1
+        previous_opened = opened
+
         result = generate_signal(
             ordered[: index + 1],
             now=closed,
             last_signal_timestamp=last_signal_timestamp,
             minimum_score=minimum_score,
         )
+        evaluated_candles += 1
+        m5_candle_count = int(result.get("params", {}).get("m5_candles", 0))
+        if m5_candle_count < config.M5_WARMUP_CANDLES:
+            below_m5_warmup += 1
+        if current_segment_candles < config.M1_WARMUP_CANDLES:
+            below_m1_warmup += 1
+            if segment_has_gap and index >= config.M1_WARMUP_CANDLES:
+                gap_reset_warmup += 1
         if result["signal"] not in {"LONG", "SHORT"}:
             continue
         last_signal_timestamp = int(opened.timestamp())
@@ -249,6 +274,12 @@ def run_backtest(
         "cost_override_bps": settings.cost_bps,
         "slippage_bps": settings.slippage_bps,
         "max_hold_minutes": settings.max_hold_minutes,
+        "warmup_diagnostics": {
+            "evaluated_candles": evaluated_candles,
+            "below_m5_warmup": below_m5_warmup,
+            "below_m1_warmup": below_m1_warmup,
+            "gap_reset_before_m1_warmup": gap_reset_warmup,
+        },
         **_metrics(trades),
         "signals": signals,
         "trades": trades,

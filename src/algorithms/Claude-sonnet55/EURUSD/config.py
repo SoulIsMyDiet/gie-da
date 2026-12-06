@@ -78,6 +78,7 @@ ATR_RATIO_MAX = 2.5
 MAX_CANDLE_RANGE_MULTIPLIER = 3.0  # Zakres świecy ≤ 3 * ATR
 MIN_RELATIVE_VOLUME = 0.6  # vol / SMA(vol, 20) ≥
 MIN_CANDLE_HISTORY = 300  # Minimum świec do analizy
+HISTORY_LIMIT = 500
 MAX_STALE_DATA_MINUTES = 2  # Ostatnia świeca nie starsza niż X minut
 
 # ============================================================================
@@ -96,6 +97,10 @@ RANGE_EMA55_SLOPE_THRESHOLD = 0.3  # EMA55 nachylenie (× ATR) dla płaskiego
 BB_ZSCORE_EXTREME = -2.0  # Bollinger ekstremum
 RSI_OVERSOLD_RANGE = 25  # RSI threshold dla range
 REVERSION_ATR_DISTANCE = 1.5  # Odległość od VWAP (× ATR)
+REVERSION_EMA55_SLOPE_THRESHOLD = RANGE_EMA55_SLOPE_THRESHOLD
+# SHORT stosuje lustrzane progi RSI i Bollingera względem LONG.
+REVERSION_BB_ZSCORE = BB_ZSCORE_EXTREME
+REVERSION_RSI_THRESHOLD = 100 - RSI_OVERSOLD_RANGE
 
 # Strefa niepewna między 0.20 a 0.30
 REGIME_UNCERTAIN_ZONE = (0.20, 0.30)
@@ -127,7 +132,8 @@ COOLDOWN_MINUTES = 10  # Czekaj po sygnale LONG/SHORT
 # ZAPIS SYGNAŁÓW I TESTING
 # ============================================================================
 SAVE_NONE_SIGNALS = False
-STRATEGY_NAME = "Claude-sonnet55/MicroTransactions"
+STRATEGY_NAME = "Claude-sonnet55/EURUSDStrategyV1"
+BEEP_ENABLED = True
 
 # ============================================================================
 # STREFY CZASOWE

@@ -11,6 +11,7 @@ from claude_btcusd_test import (
     signal_logic,
     strategy_context,
 )
+from claude_btcusd_test import backtest
 
 UTC = timezone.utc
 
@@ -464,6 +465,22 @@ def test_gap_resets_warmup_and_single_missing_does_not_reset() -> None:
     assert len(segment) == 100
     assert params["m5_candles"] == 19
     assert params["trend_5m"] is None
+
+
+def test_backtest_reports_m5_warmup_and_gap_reset_counts() -> None:
+    """Raport backtestu liczy brak M5 i okres rozgrzewania po luce."""
+    start = datetime(2026, 4, 15, 10, 0, tzinfo=UTC)
+    first_segment = history(110, start)
+    second_segment = history(
+        10,
+        start + timedelta(minutes=113),
+    )
+
+    report = backtest.run_backtest(first_segment + second_segment)
+
+    assert report["warmup_diagnostics"]["evaluated_candles"] == 120
+    assert report["warmup_diagnostics"]["below_m5_warmup"] == 120
+    assert report["warmup_diagnostics"]["gap_reset_before_m1_warmup"] == 10
 
 
 def test_local_warsaw_datetime_converts_to_epoch_of_close() -> None:

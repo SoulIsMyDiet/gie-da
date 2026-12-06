@@ -495,6 +495,33 @@ claude_btcusd_package = importlib.util.module_from_spec(
 sys.modules[claude_btcusd_package_name] = claude_btcusd_package
 claude_btcusd_package_spec.loader.exec_module(claude_btcusd_package)
 
+claude_eurusd_algorithm_directory = (
+    Path(__file__).resolve().parent / "claude_eurusd_algorithm"
+)
+if not claude_eurusd_algorithm_directory.is_dir():
+    claude_eurusd_algorithm_directory = (
+        Path(__file__).resolve().parents[2]
+        / "algorithms"
+        / "Claude-sonnet55"
+        / "EURUSD"
+    )
+claude_eurusd_package_name = "claude_sonnet55_eurusd"
+claude_eurusd_package_spec = importlib.util.spec_from_file_location(
+    claude_eurusd_package_name,
+    claude_eurusd_algorithm_directory / "__init__.py",
+    submodule_search_locations=[str(claude_eurusd_algorithm_directory)],
+)
+if (
+    claude_eurusd_package_spec is None
+    or claude_eurusd_package_spec.loader is None
+):
+    raise ImportError("Nie można załadować strategii Claude EUR/USD.")
+claude_eurusd_package = importlib.util.module_from_spec(
+    claude_eurusd_package_spec
+)
+sys.modules[claude_eurusd_package_name] = claude_eurusd_package
+claude_eurusd_package_spec.loader.exec_module(claude_eurusd_package)
+
 human_algorithm_directory = Path(__file__).resolve().parent / "human_algorithm"
 if not human_algorithm_directory.is_dir():
     human_algorithm_directory = (
@@ -627,6 +654,13 @@ from claude_sonnet55_btcusd.config import (  # noqa: E402
 )
 from claude_sonnet55_btcusd.storage import (  # noqa: E402
     BTCUSDStorage as ClaudeBTCUSDStorage,
+)
+from claude_sonnet55_eurusd import (  # noqa: E402
+    BEEP_ENABLED as CLAUDE_EURUSD_BEEP_ENABLED,
+    COOLDOWN_MINUTES as CLAUDE_EURUSD_COOLDOWN_MINUTES,
+    EURUSDStrategyV1 as ClaudeEURUSDStrategy,
+    HISTORY_LIMIT as CLAUDE_EURUSD_HISTORY_LIMIT,
+    STRATEGY_NAME as CLAUDE_EURUSD_STRATEGY_NAME,
 )
 
 WARSAW_TIME_ZONE = ZoneInfo("Europe/Warsaw")
@@ -1503,9 +1537,24 @@ class MarketDataRepository:
             ("Chat-gpt6/DAX40/DAX40StrategyV1", "Chat-gpt6/DAX40StrategyV1"),
             ("Chat-gpt6/USDMXN/USDMXNStrategyV1", "Chat-gpt6/USDMXNStrategyV1"),
             ("Chat-gpt6/USDJPY/USDJPYStrategyV1", "Chat-gpt6/USDJPYStrategyV1"),
-            ("Claude-sonnet55/EURUSD/MicroTransactions", "Claude-sonnet55/MicroTransactions"),
+            ("Claude-sonnet55/BTCUSD", "Claude-sonnet55/BTCUSDStrategyV1"),
+            ("Claude-sonnet55/EURUSD/MicroTransactions", "Claude-sonnet55/EURUSDStrategyV1"),
+            ("Claude-sonnet55/MicroTransactions", "Claude-sonnet55/EURUSDStrategyV1"),
         )
         for old_name, new_name in name_mappings:
+            cursor.execute(
+                "SELECT 1 FROM algorithms WHERE name = %s LIMIT 1",
+                (new_name,),
+            )
+            if cursor.fetchone() is not None:
+                cursor.execute(
+                    "DELETE FROM algorithms WHERE name = %s", (old_name,)
+                )
+            else:
+                cursor.execute(
+                    "UPDATE algorithms SET name = %s WHERE name = %s",
+                    (new_name, old_name),
+                )
             for table_name in ("signals", "algorithm_evaluations"):
                 if table_name == "signals":
                     collision_query = """SELECT COUNT(*) FROM signals old
@@ -3165,7 +3214,8 @@ class MarketDataRepository:
             try:
                 cursor.execute(
                     """
-                    SELECT datetime, utc_offset_minutes, open, high, low, close, volume
+                    SELECT datetime, utc_offset_minutes, open, high, low, close,
+                           volume, bid, ask
                     FROM candles_IBKR
                     WHERE symbol = %s
                         AND DATE_SUB(
@@ -6432,6 +6482,150 @@ def _process_human_reference_candle(
     return signal_count
 
 
+def _process_claude_eurusd_candle(
+    request: Request,
+    candle: IBKRCandleRecord,
+    now_utc: datetime,
+    *,
+    enqueue_notifications: bool,
+) -> tuple[int, bool]:
+    """Ocenia zamkniętą świecę EUR/USD strategią Claude i zapisuje wynik osobno.
+
+    Args:
+        request: Żądanie API z repozytorium i stanem aplikacji.
+        candle: Zamknięta świeca IBKR EUR/USD.
+        now_utc: Czas UTC używany do walidacji zamknięcia i aktualności świecy.
+        enqueue_notifications: Czy nowy sygnał może utworzyć powiadomienie.
+
+    Returns:
+        Liczbę nowych sygnałów kwalifikujących się do powiadomienia oraz
+        informację, czy ewaluacja zakończyła się błędem.
+    """
+    repository = request.app.state.repository
+    candle_timestamp = candle.datetime.astimezone(timezone.utc)
+    source_timestamp = int(candle_timestamp.timestamp())
+    state_prefix = "claude_eurusd"
+    last_processed = getattr(
+        request.app.state,
+        f"{state_prefix}_last_processed_timestamp",
+        None,
+    )
+    if last_processed is not None and candle_timestamp <= last_processed:
+        return 0, False
+
+    try:
+        if repository.has_algorithm_evaluation(
+            "EUR/USD",
+            CLAUDE_EURUSD_STRATEGY_NAME,
+            source_timestamp,
+        ):
+            setattr(
+                request.app.state,
+                f"{state_prefix}_last_processed_timestamp",
+                candle_timestamp,
+            )
+            return 0, False
+
+        candles = repository.fetch_recent_candle_history(
+            "EUR/USD",
+            CLAUDE_EURUSD_HISTORY_LIMIT,
+            candle_timestamp,
+        )
+        if not candles or candles[-1]["timestamp_utc"] != candle_timestamp:
+            logger.error(
+                "Historia EUR/USD nie zawiera świecy Claude %s.",
+                candle_timestamp.isoformat(),
+            )
+            return 0, True
+
+        strategy_candles = [
+            {**row, "datetime_utc": row["timestamp_utc"]}
+            for row in candles
+        ]
+        strategy = ClaudeEURUSDStrategy()
+        strategy.warm_up(strategy_candles[:-1])
+        last_signal_timestamp = (
+            repository.fetch_recent_algorithm_signal_timestamp(
+                "EUR/USD",
+                CLAUDE_EURUSD_STRATEGY_NAME,
+                source_timestamp,
+                CLAUDE_EURUSD_COOLDOWN_MINUTES * 60,
+            )
+        )
+        if last_signal_timestamp is not None:
+            strategy.last_signal_time = datetime.fromtimestamp(
+                last_signal_timestamp, timezone.utc
+            )
+
+        result = strategy.generate_signal(strategy_candles, now=now_utc)
+        if "indicator_error" in (result.get("blocked_by") or []):
+            raise RuntimeError(
+                "Strategia Claude EUR/USD nie obliczyła wskaźników."
+            )
+
+        direction = str(result.get("signal", "")).upper()
+        signal_records = []
+        if direction in {"LONG", "SHORT"}:
+            close_timestamp = candle_timestamp + timedelta(minutes=1)
+            price = result.get("price")
+            if price is None:
+                raise ValueError(
+                    "Wynik Claude EUR/USD nie zawiera ceny sygnału."
+                )
+            reasons = result.get("reasons") or []
+            signal_parameters = {
+                "price": float(price),
+                "signal": direction,
+                "timestamp": int(close_timestamp.timestamp()),
+                "instrument": "EUR/USD",
+                "reason": "; ".join(str(reason) for reason in reasons),
+                "setup": result.get("setup"),
+                "score": result.get("score"),
+                "tp_price": result.get("tp_price"),
+                "sl_price": result.get("sl_price"),
+            }
+            signal_records.append(
+                {
+                    "signal": direction,
+                    "price": float(price),
+                    "timestamp": close_timestamp.isoformat(),
+                    "candle_open_epoch": source_timestamp,
+                    "signal_parameters": signal_parameters,
+                }
+            )
+
+        saved = repository.save_algorithm_signals(
+            "EUR/USD",
+            CLAUDE_EURUSD_STRATEGY_NAME,
+            signal_records,
+            len(candles),
+            source_timestamp=source_timestamp,
+            record_evaluation=True,
+            save_signal=True,
+            enqueue_notification=(
+                enqueue_notifications and CLAUDE_EURUSD_BEEP_ENABLED
+            ),
+        )
+        setattr(
+            request.app.state,
+            f"{state_prefix}_last_processed_timestamp",
+            candle_timestamp,
+        )
+        return (
+            int(
+                saved
+                and direction in {"LONG", "SHORT"}
+                and CLAUDE_EURUSD_BEEP_ENABLED
+            ),
+            False,
+        )
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        logger.exception(
+            "Nie udało się przetworzyć świecy EUR/USD dla Claude."
+        )
+        return 0, True
+
+
 def _process_closed_strategy_candle(
     request: Request,
     candle: CandleRecord,
@@ -6811,6 +7005,7 @@ def _process_live_ibkr_candle(
     xauusd_error = False
     claude_xauusd_error = False
     claude_usdjpy_error = False
+    claude_eurusd_error = False
     try:
         with strategy_lock:
             if not request.app.state.strategy_ready:
@@ -6888,13 +7083,30 @@ def _process_live_ibkr_candle(
             new_gap_count = 0
             saved_candle_count = int(saved_candle)
             signal_save_count = int(signal_save_count)
+            now_utc = datetime.now(timezone.utc)
             _process_human_reference_candle(
                 request,
                 candle.symbol,
                 candle.datetime,
-                datetime.now(timezone.utc),
+                now_utc,
                 source="ibkr",
             )
+            if (
+                candle.symbol == "EUR/USD"
+                and saved_candle_count
+                and candle.datetime.astimezone(timezone.utc)
+                    + timedelta(minutes=1)
+                    <= now_utc
+            ):
+                claude_eurusd_signal_count, claude_eurusd_error = (
+                    _process_claude_eurusd_candle(
+                        request,
+                        candle,
+                        now_utc,
+                        enqueue_notifications=True,
+                    )
+                )
+                signal_save_count += claude_eurusd_signal_count
             if (
                 candle.symbol == USDJPY_DATABASE_SYMBOL
                 and saved_candle_count
@@ -7092,6 +7304,7 @@ def _process_live_ibkr_candle(
                 ("X-XAUUSD-Strategy-Error", xauusd_error),
                 ("X-Claude-XAUUSD-Strategy-Error", claude_xauusd_error),
                 ("X-Claude-USDJPY-Strategy-Error", claude_usdjpy_error),
+                ("X-Claude-EURUSD-Strategy-Error", claude_eurusd_error),
             )
             if enabled
         } or None,
