@@ -239,22 +239,25 @@ def calculate_indicators(
             )
             >= VWAP_ANCHOR_TIME
         ]
-    vwap_volume = sum(float(item.get("volume") or 0) for item in vwap_candidates)
-    vwap = (
-        sum(
-            (
-                float(item["high"])
-                + float(item["low"])
-                + float(item["close"])
-            )
-            / 3
-            * float(item.get("volume") or 0)
-            for item in vwap_candidates
-        )
-        / vwap_volume
-        if vwap_volume > 0
-        else None
+    typical_prices = [
+        (float(item["high"]) + float(item["low"]) + float(item["close"])) / 3
+        for item in vwap_candidates
+    ]
+    vwap_volumes = [item.get("volume") for item in vwap_candidates]
+    has_complete_volume = bool(vwap_candidates) and all(
+        volume is not None and float(volume) > 0
+        for volume in vwap_volumes
     )
+    if not vwap_candidates:
+        vwap = None
+    elif has_complete_volume:
+        total_volume = sum(float(volume) for volume in vwap_volumes)
+        vwap = sum(
+            price * float(volume)
+            for price, volume in zip(typical_prices, vwap_volumes)
+        ) / total_volume
+    else:
+        vwap = sum(typical_prices) / len(typical_prices)
     completed_5m = completed_five_minute_candles(candles, now)
     ema5_values = _ema(
         [float(item["close"]) for item in completed_5m], FIVE_MINUTE_EMA_PERIOD

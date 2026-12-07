@@ -76,7 +76,6 @@ ATR_RATIO_MAX = 2.5
 # FILTRY ANOMALII
 # ============================================================================
 MAX_CANDLE_RANGE_MULTIPLIER = 3.0  # Zakres świecy ≤ 3 * ATR
-MIN_RELATIVE_VOLUME = 0.6  # vol / SMA(vol, 20) ≥
 MIN_CANDLE_HISTORY = 300  # Minimum świec do analizy
 HISTORY_LIMIT = 500
 MAX_STALE_DATA_MINUTES = 2  # Ostatnia świeca nie starsza niż X minut

@@ -256,7 +256,7 @@ class KaufmanEfficiencyRatio:
 
 
 class VolumeWeightedAveragePrice:
-    """Backend - VWAP kotwiczony na sesję (UTC start)."""
+    """Oblicza VWAP sesji albo średnią cen typowych bez używania fikcyjnego wolumenu."""
 
     def __init__(self, anchor_time_utc=None) -> None:
         """anchor_time_utc - czas UTC startu sesji (lub None dla domyślnego dzisiaj)."""
@@ -265,18 +265,12 @@ class VolumeWeightedAveragePrice:
         self.last_session_date = None  # Śledzenie daty sesji
 
     def add(self, timestamp, high: float, low: float, close: float, volume: Optional[float]) -> Optional[float]:
-        """
-        Dodaje świecę i zwraca VWAP.
-        timestamp: datetime UTC
-        volume: wolumen (jeśli None, używamy 1.0)
-        """
-        if volume is None or volume <= 0:
-            volume = 1.0
+        """Dodaje świecę i zwraca VWAP lub średnią cen typowych bez wolumenu."""
+        if volume is not None and volume <= 0:
+            volume = None
 
-        # Średnia cena z OHLC
         typical_price = (high + low + close) / 3.0
 
-        # Jeśli to nowa sesja, resetuj
         if self._is_new_session(timestamp):
             self.candles_in_session = []
             self.last_session_date = timestamp.date() if timestamp else None
@@ -284,25 +278,25 @@ class VolumeWeightedAveragePrice:
         self.candles_in_session.append(
             {"typical_price": typical_price, "volume": volume, "timestamp": timestamp}
         )
-
-        # VWAP = suma(typical_price * volume) / suma(volume)
-        cum_tp_vol = sum(c["typical_price"] * c["volume"] for c in self.candles_in_session)
-        cum_vol = sum(c["volume"] for c in self.candles_in_session)
-
-        if cum_vol == 0:
-            return close
-
-        return cum_tp_vol / cum_vol
+        return self.value()
 
     def value(self) -> Optional[float]:
-        """Zwraca ostatnią wartość VWAP."""
+        """Zwraca VWAP albo średnią cen typowych, gdy brak pełnego wolumenu."""
         if not self.candles_in_session:
             return None
-        cum_tp_vol = sum(c["typical_price"] * c["volume"] for c in self.candles_in_session)
-        cum_vol = sum(c["volume"] for c in self.candles_in_session)
-        if cum_vol == 0:
-            return None
-        return cum_tp_vol / cum_vol
+        volumes = [candle["volume"] for candle in self.candles_in_session]
+        typical_prices = [
+            candle["typical_price"] for candle in self.candles_in_session
+        ]
+        if any(volume is None for volume in volumes):
+            return sum(typical_prices) / len(typical_prices)
+        total_volume = sum(volumes)
+        if total_volume <= 0:
+            return sum(typical_prices) / len(typical_prices)
+        return sum(
+            price * volume
+            for price, volume in zip(typical_prices, volumes)
+        ) / total_volume
 
     def _is_new_session(self, timestamp) -> bool:
         """Sprawdza czy to nowa sesja (nowy dzień UTC)."""

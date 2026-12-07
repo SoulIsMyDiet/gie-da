@@ -21,15 +21,15 @@ lub starsza niż 3 minuty jest odrzucana.
 ## Setupy i filtry
 
 - `OPENING_RANGE_BREAKOUT`: 09:15–10:30, wybicie zamknięciem poza zakres
-  09:00–09:15 (co najmniej 13 świec), szerokość 15–90 punktów i wymagane
-  potwierdzenia wolumenu, VWAP, ukończonego 5M EMA20 oraz odległości.
+  09:00–09:15 (co najmniej 13 świec), szerokość 15–90 punktów i potwierdzenia
+  VWAP, ukończonego 5M EMA20 oraz odległości. Wolumen nie jest warunkiem setupu.
 - `TREND_PULLBACK`: trend EMA 9/21/55, cofnięcie do EMA21 i potwierdzenie
   ukończonego trendu 5M; działa 09:30–11:30 oraz 14:00–17:20, wymaga ER(30) ≥
   0.30 i 100 świec w bieżącym segmencie.
 - `RANGE_REVERSION`: skrajne pasmo Bollingera, RSI i odchylenie od VWAP;
   działa 11:00–15:15, wymaga ER(30) ≤ 0.20 i 60 świec w bieżącym segmencie.
 
-Twarde filtry: ATR(14) 2.5–20 punktów, ATR ratio 0.7–2.5, wolumen względny ≥ 0.6,
+Twarde filtry: ATR(14) 2.5–20 punktów, ATR ratio 0.7–2.5,
 ostatni zakres świecy ≤ 3 ATR, cel co najmniej 3 × domyślny koszt (1.5 punktu),
 10-minutowa przerwa po sygnale i maksymalnie 12 LONG/SHORT dziennie. Okno sygnałów
 to dni robocze 09:05–17:25 Warszawa; obowiązują też wyłączenia 09:00–09:04,
@@ -41,8 +41,9 @@ Rozgrzewka: ATR/RSI/BB liczone są odpowiednio dla 14/5/20, pullback wymaga 100
 ciągłych świec, reversion 60, a ORB 15 minut zakresu. VWAP jest liczony od 09:00
 Warszawa z pełnej historii bieżącej sesji i nie resetuje się po luce. EMA używa
 rekurencji `ewm(span=n, adjust=False)`. Wskaźniki segmentowe rozpoczynają się od
-nowa po brakującej minucie i na nowej sesji. Jeśli wolumen sesji wynosi zero,
-VWAP jest niezdefiniowany i nie jest zastępowany średnią arytmetyczną.
+nowa po brakującej minucie i na nowej sesji. Gdy brakuje dodatniego wolumenu
+sesji, VWAP jest zastępowany średnią cen typowych; brak wolumenu nie blokuje
+setupów ani nie jest uzupełniany sztucznymi wartościami.
 Brakujące minuty poza planem handlu nie są lukami.
 
 Wszystkie wskaźniki są resetowane po luce. Luki w zaplanowanym zamknięciu rynku

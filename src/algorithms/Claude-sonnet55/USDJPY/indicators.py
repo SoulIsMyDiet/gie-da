@@ -200,9 +200,9 @@ def anchored_vwap(
     session = candles.loc[candles["timestamp_utc"] >= start].copy()
     if session.empty:
         return None, start, "unavailable"
-    volume = pd.to_numeric(session["volume"], errors="coerce").fillna(0).clip(lower=0)
-    total = float(volume.sum())
+    volume = pd.to_numeric(session["volume"], errors="coerce")
     typical = (session["high"] + session["low"] + session["close"]) / 3.0
-    if total <= 0:
+    if volume.isna().any() or (volume <= 0).any():
         return float(typical.mean()), start, "typical_price_mean"
+    total = float(volume.sum())
     return float((typical * volume).sum() / total), start, "volume_weighted"

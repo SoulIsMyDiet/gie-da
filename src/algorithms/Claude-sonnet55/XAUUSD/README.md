@@ -63,6 +63,10 @@ przed przerwą rynku. Pętla nie podejmuje decyzji dla świecy poza sesją.
 - `MEAN_REVERSION`: skrajne pasmo Bollingera, niski ER(30), RSI(5) i powrót
   ceny w kierunku VWAP.
 
+Wolumen jest wyłącznie dodatkową premią i nie jest warunkiem żadnego setupu.
+Gdy wolumenu brakuje lub wynosi zero w sesji, VWAP korzysta ze średniej cen
+typowych zamiast traktować brak jako zerowe potwierdzenie.
+
 Wynik setupu zaczyna się od 60 punktów; premie są naliczane wyłącznie po
 spełnieniu jego warunków bazowych. Sygnał wymaga co najmniej 70 punktów.
 TP/SL są liczone od zamknięcia świecy, a maksymalny czas trzymania wynosi

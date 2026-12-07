@@ -322,7 +322,62 @@ def test_analyze_writes_closed_candle_once(monkeypatch):
     storage.get_processed_signal.assert_called_once_with(
         int((OPENED + timedelta(minutes=1)).timestamp())
     )
-    storage.save_signal.assert_called_once()
+    storage.load_context.assert_called_once_with(OPENED)
+    storage.signal_history.assert_called_once_with(
+        OPENED + timedelta(minutes=1)
+    )
+    storage.save_signal.assert_called_once_with(result, 1)
+
+
+def test_api_batch_reuses_one_history_read_for_all_candles(monkeypatch):
+    """Paczkowa analiza pobiera historię raz i przekazuje rosnący prefiks."""
+    first_open = OPENED
+    second_open = first_open + timedelta(minutes=1)
+    history = [
+        {
+            "timestamp_utc": first_open,
+            "open": 155.0,
+            "high": 155.1,
+            "low": 154.9,
+            "close": 155.0,
+            "volume": None,
+        },
+        {
+            "timestamp_utc": second_open,
+            "open": 155.0,
+            "high": 155.1,
+            "low": 154.9,
+            "close": 155.0,
+            "volume": None,
+        },
+    ]
+    storage = Mock()
+    storage.load_context.return_value = history
+    analyzed_contexts = []
+
+    def analyze(_storage, opened, _now, context_candles=None):
+        analyzed_contexts.append(
+            (opened, [candle["timestamp_utc"] for candle in context_candles])
+        )
+        return _result(), False
+
+    monkeypatch.setattr(trigger, "analyze_candle", analyze)
+
+    results = trigger._analyze_api_batch(
+        storage,
+        [int(first_open.timestamp()), int(second_open.timestamp())],
+        second_open + timedelta(minutes=1),
+    )
+
+    storage.load_context.assert_called_once_with(
+        second_open,
+        limit=config.HISTORY_LIMIT + 2,
+    )
+    assert analyzed_contexts == [
+        (first_open, [first_open]),
+        (second_open, [first_open, second_open]),
+    ]
+    assert [result["signal"] for result in results] == ["NONE", "NONE"]
 
 
 def test_state_file_is_written_atomically(tmp_path):

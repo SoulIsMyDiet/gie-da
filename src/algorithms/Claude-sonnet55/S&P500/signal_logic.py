@@ -71,7 +71,7 @@ def _blackout(closed: datetime) -> bool:
 def _score_details(setup: str, direction: str, params: dict, clock: time) -> tuple[int, list[str]]:
     """Zwraca ocenę i opisy jej składników dla spełnionego setupu, kierunku, wskaźników i czasu ET."""
     core_descriptions = {
-        "OPENING_RANGE_BREAKOUT": "pierwsze wybicie zakresu otwarcia, wolumen, korpus, VWAP i zgodne M5",
+        "OPENING_RANGE_BREAKOUT": "pierwsze wybicie zakresu otwarcia, korpus, VWAP i zgodne M5",
         "TREND_PULLBACK": "trend EMA i M5, dotknięcie EMA21, RSI oraz kierunkowa świeca względem VWAP",
         "VWAP_REVERSION": "niski ER i nachylenie EMA55, powrót w pasmo, RSI, odległość od VWAP i knot",
     }
@@ -100,7 +100,7 @@ def _score(setup: str, direction: str, params: dict, clock: time) -> int:
 
 def _candidates(segment: list[dict], params: dict, clock, orb_directions_today) -> list[tuple[str, str, int]]:
     """Zwraca spełnione setupy, kierunki i oceny na podstawie wyłącznie bieżącego segmentu."""
-    atr, vwap, volume, er = params["atr"], params["vwap"], params["relative_volume"], params["er"]
+    atr, vwap, er = params["atr"], params["vwap"], params["er"]
     if not atr or vwap is None or len(segment) < 2:
         return []
     row, previous = segment[-1], segment[-2]
@@ -114,7 +114,7 @@ def _candidates(segment: list[dict], params: dict, clock, orb_directions_today) 
     if (config.OPENING_END <= clock < config.ORB_END and len(segment) >= config.WARMUP_ORB
             and params["or_count"] >= config.ORB_MIN_CANDLES and params["or_width"] is not None
             and config.ORB_MIN_WIDTH <= params["or_width"] <= config.ORB_MAX_WIDTH
-            and volume is not None and volume >= config.ORB_MIN_VOLUME and body >= config.ORB_MIN_BODY):
+            and body >= config.ORB_MIN_BODY):
         top, bottom = params["or_high"], params["or_low"]
         used = {str(x).upper() for x in (orb_directions_today or [])}
         if ("LONG" not in used and previous_close <= top and top + config.ORB_BUFFER_ATR * atr < close
@@ -262,13 +262,11 @@ def generate_signal(candles: list[dict], last_signal_time: datetime | None = Non
                   if atr_value and params["vwap"] is not None else None,
                   rel_volume=params["relative_volume"], or_width_points=params["or_width"])
     result["params"] = params
-    atr, ratio, volume = params["atr"], params["atr_ratio"], params["relative_volume"]
+    atr, ratio = params["atr"], params["atr_ratio"]
     if atr is None or not config.ATR_MIN <= atr <= config.ATR_MAX:
         blocked.append("atr")
     if ratio is None or not config.ATR_RATIO_MIN <= ratio <= config.ATR_RATIO_MAX:
         blocked.append("atr_ratio")
-    if volume is None or volume < config.MIN_RELATIVE_VOLUME:
-        blocked.append("relative_volume")
     if atr and float(current["high"]) - float(current["low"]) > config.MAX_CANDLE_RANGE_ATR * atr:
         blocked.append("candle_range")
     if params["vwap"] is None:

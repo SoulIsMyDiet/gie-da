@@ -43,8 +43,10 @@ Setupy mają dodatkowe okna:
 Oprócz rozgrzewki setup wymaga dostępności wszystkich używanych wskaźników;
 EMA20 M5 potrzebuje odpowiednio długiej historii kompletnych kubełków. Świece
 przed 09:30 w tym samym segmencie mogą rozgrzewać wskaźniki, ale VWAP i zakres
-otwarcia liczone są od 09:30 ET. Brak wartości lub zerowy wolumen nie jest
-zastępowany wymyślonymi danymi.
+otwarcia liczone są od 09:30 ET. Wolumen jest wyłącznie wskaźnikiem pomocniczym
+i nie blokuje sygnału. Gdy kompletne dodatnie wartości wolumenu są dostępne,
+VWAP jest ważony wolumenem; w przeciwnym razie używana jest średnia cen
+typowych z sesji. Wolumen nie jest uzupełniany fikcyjnymi wartościami.
 Pierwsze wybicie ORB może zostać potwierdzone po zamknięciu świecy o 09:46 ET:
 świeca zamknięta o 09:45 należy jeszcze do zakresu otwarcia i nie może
 zamknąć się poza własnym maksimum lub minimum.

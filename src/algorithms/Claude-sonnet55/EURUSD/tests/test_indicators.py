@@ -42,6 +42,17 @@ from config import (
 class TestIndicators:
     """Backend - Testy wskaźników."""
 
+    @pytest.mark.parametrize("volume", [None, 0.0])
+    def test_missing_or_zero_volume_is_not_used_as_a_relative_volume(self, volume):
+        """Brak lub zero wolumenu nie powoduje błędu ani fikcyjnego wskaźnika."""
+        strategy = EURUSDStrategyV1()
+        for _ in range(20):
+            strategy.volume_sma.add(100.0)
+
+        result = strategy._collect_indicators({"volume": volume})
+
+        assert result["relative_volume"] is None
+
     def test_sma_calculation(self):
         """SMA powinna obliczać prawidłową średnią."""
         sma = SimpleMovingAverage(3)
@@ -282,6 +293,21 @@ class TestVWAPSessionDetection:
         # VWAP w nowej sesji powinien być równy typowej cenie pierwszej świecy
         typical_price_day2 = (1.1050 + 1.1040 + 1.1045) / 3
         assert abs(v2 - typical_price_day2) < 0.00001, f"Expected {typical_price_day2}, got {v2}"
+
+    def test_missing_volume_uses_equal_weighted_typical_prices(self):
+        """Brak wolumenu używa średniej cen, nie sztucznych wartości wolumenu."""
+        vwap = VolumeWeightedAveragePrice()
+        first = datetime(2025, 1, 27, 10, 0, tzinfo=UTC_TIMEZONE)
+        second = first + timedelta(minutes=1)
+
+        vwap.add(first, 101.0, 99.0, 100.0, None)
+        result = vwap.add(second, 201.0, 199.0, 200.0, 0.0)
+
+        assert result == pytest.approx(150.0)
+        assert [candle["volume"] for candle in vwap.candles_in_session] == [
+            None,
+            None,
+        ]
 
 
 def test_range_reversion_short_uses_configured_mirror_thresholds():

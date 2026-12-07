@@ -7,7 +7,7 @@ import logging
 import sys
 from pathlib import Path
 from threading import Event
-from typing import Callable
+from typing import Any, Callable
 
 import mysql.connector
 
@@ -29,8 +29,15 @@ def analyze_candle(
     storage: USDJPYStorage,
     opened: datetime,
     now: datetime | None = None,
+    context_candles: list[dict[str, Any]] | None = None,
 ) -> tuple[dict, bool]:
     """Analizuje i zapisuje jedną zamkniętą świecę, chroniąc przed duplikatem.
+
+    Args:
+        storage: Odczytuje historię i zapisuje wynik w MySQL.
+        opened: Czas otwarcia ocenianej świecy.
+        now: Opcjonalny czas odniesienia; domyślnie aktualny czas UTC.
+        context_candles: Opcjonalna, już pobrana historia kończąca się na tej świecy.
 
     Raises:
         ValueError: Gdy czas jest nieprawidłowy, świeca otwarta lub brak jej w bazie.
@@ -52,7 +59,11 @@ def analyze_candle(
     previous = storage.get_processed_signal(closed_epoch)
     if previous is not None:
         return previous, False
-    candles = storage.load_context(opened)
+    candles = (
+        storage.load_context(opened)
+        if context_candles is None
+        else context_candles
+    )
     if not candles or candles[-1]["timestamp_utc"].astimezone(UTC) != opened:
         raise ValueError("Nie znaleziono wskazanej świecy w historii.")
     signal_history = storage.signal_history(closed)
@@ -68,12 +79,55 @@ def _analyze_api_batch(
     candle_open_epochs: list[int],
     now: datetime,
 ) -> list[dict[str, object]]:
-    """Analizuje zamknięte świece z paczki, izolując błędy poszczególnych minut."""
+    """Analizuje paczkę z jednym odczytem historii, izolując błędy minut.
+
+    Args:
+        storage: Odczytuje historię i zapisuje wyniki w MySQL.
+        candle_open_epochs: Epoki UTC otwarć świec przeznaczonych do oceny.
+        now: Wspólny czas odniesienia dla wszystkich świec z paczki.
+
+    Returns:
+        Wynik LONG/SHORT/NONE albo znacznik błędu dla każdej epoki wejściowej.
+    """
+    if not candle_open_epochs:
+        return []
+
+    ordered_epochs = sorted(candle_open_epochs)
+    latest_open = datetime.fromtimestamp(ordered_epochs[-1], UTC)
+    history_limit = config.HISTORY_LIMIT + len(ordered_epochs)
+    try:
+        complete_history = storage.load_context(
+            latest_open, limit=history_limit
+        )
+    except (mysql.connector.Error, ValueError):
+        logger.exception(
+            "Nie udało się pobrać historii dla paczki USD/JPY."
+        )
+        return [
+            {"candle_open_epoch": epoch, "error": True}
+            for epoch in ordered_epochs
+        ]
+
     results = []
-    for candle_open_epoch in candle_open_epochs:
+    available_candles = []
+    next_candle_index = 0
+    for candle_open_epoch in ordered_epochs:
         opened = datetime.fromtimestamp(candle_open_epoch, UTC)
+        while (
+            next_candle_index < len(complete_history)
+            and complete_history[next_candle_index]["timestamp_utc"].astimezone(UTC)
+            <= opened
+        ):
+            available_candles.append(complete_history[next_candle_index])
+            next_candle_index += 1
+        context_candles = available_candles[-config.HISTORY_LIMIT:]
         try:
-            result, saved = analyze_candle(storage, opened, now)
+            result, saved = analyze_candle(
+                storage,
+                opened,
+                now,
+                context_candles=context_candles,
+            )
             results.append(
                 {
                     "candle_open_epoch": candle_open_epoch,

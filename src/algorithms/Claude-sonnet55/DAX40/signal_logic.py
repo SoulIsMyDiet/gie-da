@@ -30,7 +30,6 @@ from .config import (
     MAX_SIGNALS_PER_DAY,
     MAX_STALE_DATA_MINUTES,
     HIGH_LIQUIDITY_WINDOWS,
-    MIN_RELATIVE_VOLUME,
     MIN_SCORE,
     MIN_TP_POINTS,
     US_EVENT_BLACKOUT_MINUTES,
@@ -45,7 +44,6 @@ from .config import (
     ORB_BREAKOUT_BUFFER_ATR,
     ORB_MAX_EXTENSION_ATR,
     ORB_MAX_WIDTH_POINTS,
-    ORB_MIN_RELATIVE_VOLUME,
     ORB_MIN_BODY_RATIO,
     ORB_MIN_WIDTH_POINTS,
     OPENING_RANGE_END,
@@ -204,7 +202,6 @@ def _setup_candidates(
     if atr is None:
         return []
     local_time = close_time.astimezone(WARSAW_TIMEZONE).timetz().replace(tzinfo=None)
-    relative_volume = indicators["relative_volume"]
     vwap = indicators["vwap"]
     ema5 = indicators.get("ema20_5m")
     ema5_previous = indicators.get("ema20_5m_previous")
@@ -226,8 +223,6 @@ def _setup_candidates(
             body_ratio = indicators["body_ratio"]
             if (
                 previous is not None
-                and relative_volume is not None
-                and relative_volume >= ORB_MIN_RELATIVE_VOLUME
                 and body_ratio >= ORB_MIN_BODY_RATIO
                 and vwap is not None
                 and ema5 is not None
@@ -530,8 +525,6 @@ def generate_signal(
         hard_filters.append("atr_ratio_out_of_range")
     if indicators["candle_range"] > atr * MAX_CANDLE_RANGE_ATR:
         hard_filters.append("candle_range_spike")
-    if indicators["relative_volume"] is None or indicators["relative_volume"] < MIN_RELATIVE_VOLUME:
-        hard_filters.append("relative_volume_below_minimum")
     if hard_filters:
         return blocked("Twardy filtr rynkowy nie został spełniony.", hard_filters, indicators)
     if signals_today >= MAX_SIGNALS_PER_DAY:

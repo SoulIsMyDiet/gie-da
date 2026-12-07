@@ -56,19 +56,6 @@ def test_configuration_matches_storage_contract():
     assert config.BEEP_ENABLED is True
 
 
-@pytest.mark.parametrize(
-    "relative_volume,minimum,expected",
-    [(None, 0.6, True), (0.5, 0.6, False), (0.6, 0.6, True)],
-)
-def test_missing_relative_volume_is_neutral_but_low_measured_volume_blocks(
-    relative_volume, minimum, expected
-):
-    """Pomija brak pomiaru, lecz odrzuca wolumen dostępny poniżej progu."""
-    assert signal_logic._relative_volume_meets_minimum(
-        relative_volume, minimum
-    ) is expected
-
-
 def test_wilder_indicators_and_segment_first_true_range():
     """Porównuje ATR/RSI z prostymi wartościami i weryfikuje pierwsze TR."""
     rows = pd.DataFrame([
@@ -124,6 +111,74 @@ def test_anchored_vwap_keeps_volume_weighting_when_volume_exists():
 
     assert value == pytest.approx(expected)
     assert method == "volume_weighted"
+
+    candles[1]["volume"] = None
+    fallback, _, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+    assert fallback == pytest.approx(sum(typical_prices) / len(typical_prices))
+    assert method == "typical_price_mean"
+
+
+@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
+def test_range_breakout_setup_uses_ohlc_without_volume(direction):
+    """Setup ORB może utworzyć sygnał w obu kierunkach bez wolumenu."""
+    opened = datetime(2026, 1, 5, 8, 15, tzinfo=UTC)
+    if direction == "LONG":
+        previous = {"open": 2399.0, "high": 2400.0, "low": 2398.8, "close": 2399.8}
+        current = {"open": 2400.2, "high": 2400.9, "low": 2400.1, "close": 2400.8}
+        vwap = 2400.4
+        m5 = {"close": 2401.0, "ema20_5m": 2400.0, "ema20_5m_slope": 0.1}
+        opening_range = (2400.0, 2390.0, 10.0)
+    else:
+        previous = {"open": 2401.0, "high": 2401.2, "low": 2400.0, "close": 2400.2}
+        current = {"open": 2399.8, "high": 2399.9, "low": 2399.1, "close": 2399.2}
+        vwap = 2399.6
+        m5 = {"close": 2399.0, "ema20_5m": 2400.0, "ema20_5m_slope": -0.1}
+        opening_range = (2410.0, 2400.0, 10.0)
+    rows = [
+        {
+            "timestamp_utc": opened - timedelta(minutes=19 - index),
+            "open": 2395.0,
+            "high": 2396.0,
+            "low": 2394.0,
+            "close": 2395.0,
+            "atr14_usd": 1.0,
+            "body_ratio": 0.5,
+            "rel_volume": None,
+            "volume": None,
+        }
+        for index in range(config.WARMUP_BREAKOUT - 2)
+    ]
+    rows.extend([
+        {
+            "timestamp_utc": opened - timedelta(minutes=1),
+            **previous,
+            "atr14_usd": 1.0,
+            "body_ratio": 0.8,
+            "rel_volume": None,
+            "volume": None,
+        },
+        {
+            "timestamp_utc": opened,
+            **current,
+            "atr14_usd": 1.0,
+            "body_ratio": 0.8,
+            "rel_volume": None,
+            "volume": None,
+        },
+    ])
+    frame = pd.DataFrame(rows)
+    m5_rows = pd.DataFrame([{
+        "timestamp_utc": opened - timedelta(minutes=5),
+        **m5,
+    }])
+
+    candidates = signal_logic._detect_setups(
+        frame, m5_rows, vwap, *opening_range
+    )
+
+    assert direction in [candidate["direction"] for candidate in candidates]
 
 
 def test_wilder_atr_starts_with_sma_seed():
@@ -455,7 +510,7 @@ def test_opposite_setups_conflict_even_if_one_score_is_below_threshold(monkeypat
         "high": 2401.0,
         "low": 2399.0,
         "close": 2400.5,
-        "volume": 100.0,
+        "volume": None,
     }]
     candidates = [
         {"direction": "LONG", "score": 80, "setup": "RANGE_BREAKOUT"},

@@ -31,7 +31,6 @@ try:
         ATR_RATIO_MIN,
         ATR_RATIO_MAX,
         MAX_CANDLE_RANGE_MULTIPLIER,
-        MIN_RELATIVE_VOLUME,
         EMA_SHORT,
         EMA_MEDIUM,
         EMA_LONG,
@@ -79,7 +78,6 @@ except ImportError:
         ATR_RATIO_MIN,
         ATR_RATIO_MAX,
         MAX_CANDLE_RANGE_MULTIPLIER,
-        MIN_RELATIVE_VOLUME,
         EMA_SHORT,
         EMA_MEDIUM,
         EMA_LONG,
@@ -240,21 +238,6 @@ class DataAnomalyFilter:
             return False, [f"candle_range_spike ({candle_range:.6f} > {max_range:.6f})"]
 
         return True, []
-
-    @staticmethod
-    def check_relative_volume(
-        current_volume: Optional[float], avg_volume: Optional[float]
-    ) -> Tuple[bool, List[str]]:
-        """Sprawdza czy relatywny wolumen >= MIN_RELATIVE_VOLUME."""
-        if current_volume is None or avg_volume is None or avg_volume == 0:
-            return True, []  # Brak danych - pomiń filtr
-
-        rel_vol = current_volume / avg_volume
-        if rel_vol < MIN_RELATIVE_VOLUME:
-            return False, [f"low_relative_volume ({rel_vol:.2f})"]
-
-        return True, []
-
 
 class TrendPullbackSetup:
     """Backend - Setup TREND_PULLBACK (ER >= 0.30)."""

@@ -70,7 +70,6 @@ RANGE_MIN_PIPS = 15.0
 RANGE_MAX_PIPS = 80.0
 RANGE_BREAKOUT_ATR_BUFFER = 0.1
 RANGE_BREAKOUT_MAX_EXTENSION_ATR = 1.0
-RANGE_BREAKOUT_REL_VOLUME_MIN = 1.2
 RANGE_BREAKOUT_BODY_RATIO_MIN = 0.5
 RANGE_BREAKOUT_LONDON_START = time(8, 10)
 RANGE_BREAKOUT_LONDON_END = time(11, 0)
@@ -98,7 +97,6 @@ BB_PERIOD = 20
 BB_DEVIATIONS = 2.0
 EFFICIENCY_PERIOD = 30
 RELATIVE_VOLUME_PERIOD = 20
-RELATIVE_VOLUME_HARD_MIN = 0.5
 RELATIVE_VOLUME_BONUS_MIN = 1.2
 VWAP_RESET_ET = time(17, 0)
 
@@ -193,7 +191,6 @@ BLOCKED_REASON_PL = {
     "cost_filter": "potencjalny zysk nie pokrywa minimalnego kosztu",
     "candle_anomaly": "zakres ostatniej świecy jest nietypowo duży",
     "spike_cooldown": "obowiązuje przerwa po wykrytym skoku ceny",
-    "low_relative_volume": "wolumen tickowy jest zbyt niski względem średniej",
     "regime_unclear": "reżim rynku jest niejednoznaczny",
     "cooldown": "obowiązuje przerwa po poprzednim sygnale",
     "daily_limit": "osiągnięto dzienny limit sygnałów",

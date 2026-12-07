@@ -62,7 +62,6 @@ from config import (
     RANGE_BREAKOUT_BODY_RATIO_MIN,
     RANGE_BREAKOUT_LONDON_END,
     RANGE_BREAKOUT_LONDON_START,
-    RANGE_BREAKOUT_REL_VOLUME_MIN,
     RANGE_ASIA_END,
     RANGE_ASIA_MIN_COVERAGE,
     RANGE_ASIA_START,
@@ -70,7 +69,6 @@ from config import (
     RANGE_BREAKOUT_MAX_EXTENSION_ATR,
     RANGE_MAX_USD,
     RANGE_MIN_USD,
-    RELATIVE_VOLUME_HARD_MIN,
     RELATIVE_VOLUME_BONUS_MIN,
     REVERSION_ER_MAX,
     REVERSION_RSI_SHORT_THRESHOLD,
@@ -306,22 +304,6 @@ def _candidate_score(
     return score, bonuses
 
 
-def _relative_volume_meets_minimum(
-    relative_volume: float | None,
-    minimum: float,
-) -> bool:
-    """Sprawdza próg wolumenu, nie uznając braku pomiaru za niski wolumen.
-
-    Args:
-        relative_volume: Zmierzony wolumen względny albo ``None``.
-        minimum: Minimalny akceptowany wolumen względny.
-
-    Returns:
-        ``True``, gdy pomiar spełnia próg albo jest niedostępny.
-    """
-    return relative_volume is None or relative_volume >= minimum
-
-
 def _detect_setups(
     rows: pd.DataFrame,
     m5_rows: pd.DataFrame,
@@ -385,10 +367,6 @@ def _detect_setups(
                 first_break
                 and directional_candle
                 and float(current["body_ratio"]) >= RANGE_BREAKOUT_BODY_RATIO_MIN
-                and _relative_volume_meets_minimum(
-                    _finite_or_none(current.get("rel_volume")),
-                    RANGE_BREAKOUT_REL_VOLUME_MIN,
-                )
                 and vwap is not None
                 and (price > vwap if long else price < vwap)
                 and trend_aligned
@@ -701,9 +679,6 @@ def generate_signal(
             blocked.append("atr_ratio_out_of_range")
         if atr is not None and params["candle_range_usd"] > CANDLE_RANGE_ATR_MAX * atr:
             blocked.append("candle_anomaly")
-        rel_volume = _finite_or_none(current.get("rel_volume"))
-        if not _relative_volume_meets_minimum(rel_volume, RELATIVE_VOLUME_HARD_MIN):
-            blocked.append("low_relative_volume")
     history = signal_history or {}
     close_epoch = int(closed.timestamp())
     last_signal_epoch = history.get("last_signal_epoch")

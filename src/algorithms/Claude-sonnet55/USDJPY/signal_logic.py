@@ -276,22 +276,6 @@ def _score_candidate(
     return score, reasons
 
 
-def _relative_volume_meets_minimum(
-    relative_volume: float | None,
-    minimum: float,
-) -> bool:
-    """Sprawdza próg wolumenu, nie uznając braku pomiaru za niski wolumen.
-
-    Args:
-        relative_volume: Zmierzony wolumen względny albo ``None``.
-        minimum: Minimalny akceptowany wolumen względny.
-
-    Returns:
-        ``True``, gdy pomiar spełnia próg albo jest niedostępny.
-    """
-    return relative_volume is None or relative_volume >= minimum
-
-
 def _detect_setups(
     rows: pd.DataFrame,
     m5_rows: pd.DataFrame,
@@ -376,10 +360,6 @@ def _detect_setups(
                 and directional
                 and float(current["body_ratio"])
                 >= config.RANGE_BREAKOUT_BODY_RATIO_MIN
-                and _relative_volume_meets_minimum(
-                    _finite(current.get("rel_volume")),
-                    config.RANGE_BREAKOUT_REL_VOLUME_MIN,
-                )
                 and vwap is not None
                 and (price > vwap if is_long else price < vwap)
                 and (m5_up if is_long else m5_down)
@@ -800,11 +780,6 @@ def generate_signal(
         > config.CANDLE_RANGE_ATR_MAX * atr
     ):
         blocked.append("candle_anomaly")
-    relative_volume = _finite(current.get("rel_volume"))
-    if not _relative_volume_meets_minimum(
-        relative_volume, config.RELATIVE_VOLUME_HARD_MIN
-    ):
-        blocked.append("low_relative_volume")
     if params["spike_cooldown_active"]:
         blocked.append("spike_cooldown")
 

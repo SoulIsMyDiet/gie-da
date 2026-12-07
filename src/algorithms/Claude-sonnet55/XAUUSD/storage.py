@@ -100,11 +100,27 @@ class XAUUSDStorage:
         return payload
 
     def load_context(self, cutoff: datetime, limit: int | None = None) -> list[dict[str, Any]]:
-        """Zwraca historię do otwarcia cutoff UTC, w kolejności chronologicznej."""
+        """Pobiera ograniczoną historię do cutoff UTC, zachowując kolejność.
+
+        Args:
+            cutoff: Najpóźniejszy dozwolony czas otwarcia w strefie UTC.
+            limit: Maksymalna liczba zwracanych świec; domyślnie HISTORY_LIMIT.
+
+        Returns:
+            Świece OHLC z opcjonalnym wolumenem, od najstarszej do najnowszej.
+
+        Raises:
+            ValueError: Gdy czas odcięcia lub limit jest nieprawidłowy.
+            MySQLError: Gdy odczyt bazy danych się nie powiedzie.
+        """
         cutoff = utc_time(cutoff)
         limit = config.HISTORY_LIMIT if limit is None else limit
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("Limit historii musi być dodatnią liczbą całkowitą.")
+        cutoff_utc = cutoff.replace(tzinfo=None)
+        local_cutoff_bound = cutoff_utc + timedelta(
+            minutes=config.MAX_LOCAL_UTC_OFFSET_MINUTES
+        )
         connection = self._connect()
         cursor = None
         try:
@@ -113,16 +129,25 @@ class XAUUSDStorage:
                 """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
                    FROM candles_IBKR
                    WHERE symbol = %s
-                     AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) <= %s
-                   ORDER BY DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) DESC
+                     AND `datetime` <= %s
+                     AND utc_offset_minutes BETWEEN %s AND %s
+                   ORDER BY `datetime` DESC, utc_offset_minutes DESC
                    LIMIT %s""",
-                (config.DB_SYMBOL, cutoff.replace(tzinfo=None), limit),
+                (
+                    config.DB_SYMBOL,
+                    local_cutoff_bound,
+                    -config.MAX_VALID_UTC_OFFSET_MINUTES,
+                    config.MAX_VALID_UTC_OFFSET_MINUTES,
+                    limit + config.CANDLE_QUERY_OVERFETCH,
+                ),
             )
             result = []
-            for row in reversed(cursor.fetchall()):
+            for row in cursor.fetchall():
                 opened_utc = (
                     row["datetime"] - timedelta(minutes=int(row["utc_offset_minutes"]))
                 ).replace(tzinfo=UTC)
+                if opened_utc.replace(tzinfo=None) > cutoff_utc:
+                    continue
                 result.append(
                     {
                         "timestamp_utc": opened_utc,
@@ -135,7 +160,8 @@ class XAUUSDStorage:
                         ),
                     }
                 )
-            return result
+            result.sort(key=lambda candle: candle["timestamp_utc"])
+            return result[-limit:]
         finally:
             try:
                 if cursor is not None:
@@ -144,30 +170,45 @@ class XAUUSDStorage:
                 connection.close()
 
     def has_candle(self, opened_epoch: int) -> bool:
-        """Sprawdza istnienie świecy o otwarciu opened_epoch UTC."""
+        """Sprawdza, czy istnieje świeca o podanej epoce otwarcia UTC.
+
+        Args:
+            opened_epoch: Epoka Unix czasu otwarcia świecy.
+
+        Returns:
+            ``True`` dla istniejącej świecy, w przeciwnym razie ``False``.
+
+        Raises:
+            MySQLError: Gdy sprawdzenie w bazie danych się nie powiedzie.
+        """
         opened = datetime.fromtimestamp(opened_epoch, UTC)
+        opened_local = opened.astimezone(WARSAW)
         row = self._fetchone(
             """SELECT 1 FROM candles_IBKR
                WHERE symbol = %s
-                 AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) = %s
+                 AND `datetime` = %s
+                 AND utc_offset_minutes = %s
                LIMIT 1""",
-            (config.DB_SYMBOL, opened.replace(tzinfo=None)),
+            (
+                config.DB_SYMBOL,
+                opened_local.replace(tzinfo=None),
+                int(opened_local.utcoffset().total_seconds() // 60),
+            ),
         )
         return row is not None
 
     def latest_candle_open_epoch(self) -> int | None:
-        """Zwraca otwarcie najnowszej świecy XAU/USD jako epokę UTC."""
-        row = self._fetchone(
-            """SELECT `datetime`, utc_offset_minutes FROM candles_IBKR
-               WHERE symbol = %s
-               ORDER BY DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) DESC
-               LIMIT 1""",
-            (config.DB_SYMBOL,),
+        """Zwraca epokę otwarcia najnowszej świecy UTC albo None przy pustej tabeli.
+
+        Raises:
+            MySQLError: Gdy odczyt bazy danych się nie powiedzie.
+        """
+        candles = self.load_context(datetime.now(UTC), limit=1)
+        return (
+            int(candles[-1]["timestamp_utc"].timestamp())
+            if candles
+            else None
         )
-        if row is None:
-            return None
-        opened = (row[0] - timedelta(minutes=int(row[1]))).replace(tzinfo=UTC)
-        return int(opened.timestamp())
 
     def latest_processed_close_epoch(self) -> int | None:
         """Zwraca epokę zamknięcia ostatniej świecy tej strategii."""

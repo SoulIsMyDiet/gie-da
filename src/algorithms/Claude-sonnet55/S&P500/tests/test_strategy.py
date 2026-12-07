@@ -66,23 +66,23 @@ def test_gap_detection_tolerates_one_and_blocks_two():
     assert "data_gap" in double["blocked_by"]
 
 
-def test_null_volume_blocks_signal_and_is_json_safe():
-    """Nieznany wolumen nie jest zastępowany dodatnią wartością."""
+def test_null_volume_does_not_block_setup_and_is_json_safe():
+    """Brak wolumenu nie blokuje OHLC ani bezpiecznego JSON-u wyniku."""
     rows = history()
     rows[-1]["volume"] = None
     result = generate_signal(rows, now=rows[-1]["timestamp_utc"] + timedelta(minutes=1))
-    assert "relative_volume" in result["blocked_by"]
+    assert "relative_volume" not in result["blocked_by"]
     json.dumps(result, allow_nan=False)
 
 
-def test_missing_historical_volume_makes_vwap_undefined():
-    """Nieznany wolumen w sesji unieważnia VWAP, nawet gdy świeca bieżąca go ma."""
+def test_missing_historical_volume_uses_typical_price_mean_for_vwap():
+    """Brak wolumenu zastępuje VWAP średnią cen typowych z sesji."""
     rows = history()
     rows[-5]["volume"] = None
     result = generate_signal(rows, now=rows[-1]["timestamp_utc"] + timedelta(minutes=1))
-    assert result["params"]["vwap"] is None
+    assert result["params"]["vwap"] is not None
     assert result["params"]["relative_volume"] is None
-    assert "vwap" in result["blocked_by"]
+    assert "vwap" not in result["blocked_by"]
 
 
 def test_future_target_and_outside_window_do_not_query_database():

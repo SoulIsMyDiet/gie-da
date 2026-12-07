@@ -57,6 +57,59 @@ def _mock_storage(monkeypatch):
     return storage_module.XAUUSDStorage({}), connection, cursor
 
 
+
+
+
+def test_load_context_uses_indexed_local_time_bound_and_preserves_cutoff(
+    monkeypatch,
+):
+    """Odczyt historii ogranicza zakres indeksem i nie zwraca przyszłej świecy."""
+    storage, connection, cursor = _mock_storage(monkeypatch)
+    cursor.fetchall.return_value = [
+        {
+            "datetime": datetime(2026, 1, 5, 11, 30),
+            "utc_offset_minutes": 60,
+            "open": 3,
+            "high": 4,
+            "low": 2,
+            "close": 3,
+            "volume": None,
+        },
+        {
+            "datetime": datetime(2026, 1, 5, 11, 0),
+            "utc_offset_minutes": 60,
+            "open": 2,
+            "high": 3,
+            "low": 1,
+            "close": 2,
+            "volume": None,
+        },
+        {
+            "datetime": datetime(2026, 1, 5, 10, 59),
+            "utc_offset_minutes": 60,
+            "open": 1,
+            "high": 2,
+            "low": 1,
+            "close": 2,
+            "volume": None,
+        },
+    ]
+
+    candles = storage.load_context(OPENED, limit=2)
+
+    query, parameters = cursor.execute.call_args.args
+    assert "`datetime` <= %s" in query
+    assert "DATE_SUB" not in query
+    assert parameters[1] == datetime(2026, 1, 5, 12, 0)
+    assert parameters[-1] == 2 + config.CANDLE_QUERY_OVERFETCH
+    assert [candle["timestamp_utc"] for candle in candles] == [
+        datetime(2026, 1, 5, 9, 59, tzinfo=UTC),
+        OPENED,
+    ]
+    assert all(candle["volume"] is None for candle in candles)
+    connection.close.assert_called_once()
+
+
 def test_payload_order_rounding_and_polish_utf8():
     """Weryfikuje dokładny kształt JSON, precyzję oraz polski tekst."""
     payload = storage_module.build_signal_parameters(_result())

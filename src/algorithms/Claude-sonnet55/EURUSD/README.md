@@ -10,6 +10,10 @@ Algorytm skanuje świece 1-minutowe EURUSD w poszukiwaniu szans na krótkie tran
 1. **TREND_PULLBACK** - dla rynków trendowych (Efficiency Ratio ≥ 0.30)
 2. **RANGE_REVERSION** - dla rynków bocznych (Efficiency Ratio ≤ 0.20)
 
+Wolumen jest używany wyłącznie jako dodatkowa premia i nigdy nie blokuje sygnału.
+Brak lub zero wolumenu daje `relative_volume: null`; dla VWAP algorytm używa
+wtedy średniej cen typowych zamiast tworzyć sztuczne wartości wolumenu.
+
 ## Instalacja
 
 ```bash

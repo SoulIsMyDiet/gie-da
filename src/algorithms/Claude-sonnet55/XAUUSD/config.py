@@ -16,6 +16,9 @@ BEEP_ENABLED = True
 SIGNAL_POTENTIAL_SPREAD = 0.30
 
 HISTORY_LIMIT = 5000
+MAX_LOCAL_UTC_OFFSET_MINUTES = 120
+MAX_VALID_UTC_OFFSET_MINUTES = 840
+CANDLE_QUERY_OVERFETCH = 120
 POLL_INTERVAL_SECONDS = 1
 WAIT_FOR_CANDLE_SECONDS = 20
 STATE_FILE_NAME = "xauusd_claude_last_processed.json"
@@ -63,7 +66,6 @@ RANGE_MIN_USD = 4.0
 RANGE_MAX_USD = 40.0
 RANGE_BREAKOUT_ATR_BUFFER = 0.1
 RANGE_BREAKOUT_MAX_EXTENSION_ATR = 1.0
-RANGE_BREAKOUT_REL_VOLUME_MIN = 1.3
 RANGE_BREAKOUT_BODY_RATIO_MIN = 0.5
 RANGE_ASIA_MIN_COVERAGE = 0.8
 RANGE_BREAKOUT_LONDON_START = time(8, 15)
@@ -108,7 +110,6 @@ REVERSION_SLOPE_ATR_MAX = 0.3
 REVERSION_WICK_RATIO_MIN = 0.30
 UNCLEAR_ER_MIN = 0.20
 UNCLEAR_ER_MAX = 0.30
-RELATIVE_VOLUME_HARD_MIN = 0.6
 CANDLE_RANGE_ATR_MAX = 3.0
 PULLBACK_ER_BONUS_MIN = 0.45
 CANDLE_QUALITY_BODY_RATIO_MIN = 0.6
@@ -170,7 +171,6 @@ BLOCKED_REASON_PL = {
     "atr_ratio_out_of_range": "zmienność względem mediany jest poza zakresem",
     "cost_filter": "potencjalny zysk nie pokrywa minimalnego kosztu",
     "candle_anomaly": "zakres ostatniej świecy jest nietypowo duży",
-    "low_relative_volume": "wolumen jest zbyt niski względem średniej",
     "regime_unclear": "reżim rynku jest niejednoznaczny",
     "cooldown": "obowiązuje przerwa po poprzednim sygnale",
     "daily_limit": "osiągnięto dzienny limit sygnałów",

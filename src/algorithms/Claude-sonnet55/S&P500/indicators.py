@@ -98,7 +98,7 @@ def calculate_indicators(segment: list[dict], session: list[dict], cutoff: datet
     movement = (sum(abs(b - a) for a, b in zip(closes[-config.ER_PERIOD - 1:-1], closes[-config.ER_PERIOD:]))
                 if len(closes) > config.ER_PERIOD else None)
     er = abs(closes[-1] - closes[-config.ER_PERIOD - 1]) / movement if movement else (0.0 if movement == 0 else None)
-    # SMA20 obejmuje świecę bieżącą; brak dowolnego wolumenu wyłącza wskaźnik.
+    # Wolumen pozostaje wskaźnikiem pomocniczym; jego brak nie wyłącza OHLC.
     recent_volumes = [x.get("volume") for x in segment[-config.VOLUME_PERIOD:]]
     average_volume = (sum(float(x) for x in recent_volumes) / config.VOLUME_PERIOD
                       if len(recent_volumes) == config.VOLUME_PERIOD and all(x is not None for x in recent_volumes) else None)
@@ -107,10 +107,25 @@ def calculate_indicators(segment: list[dict], session: list[dict], cutoff: datet
     vwap_rows = [x for x in session if as_utc(x["timestamp_utc"]).astimezone(config.NEW_YORK).date() == day
                  and config.CASH_OPEN <= as_utc(x["timestamp_utc"]).astimezone(config.NEW_YORK).time().replace(tzinfo=None)
                  < (config.EARLY_CASH_CLOSE if day in config.EARLY_CLOSE_DATES else config.CASH_CLOSE)]
-    total_volume = (sum(float(x["volume"]) for x in vwap_rows)
-                    if vwap_rows and all(x.get("volume") is not None for x in vwap_rows) else 0)
-    vwap = (sum((float(x["high"]) + float(x["low"]) + float(x["close"])) / 3 * float(x["volume"])
-                for x in vwap_rows) / total_volume if total_volume > 0 else None)
+    typical_prices = [
+        (float(x["high"]) + float(x["low"]) + float(x["close"])) / 3
+        for x in vwap_rows
+    ]
+    vwap_volumes = [x.get("volume") for x in vwap_rows]
+    has_complete_volume = bool(vwap_rows) and all(
+        volume is not None and float(volume) > 0
+        for volume in vwap_volumes
+    )
+    if not vwap_rows:
+        vwap = None
+    elif has_complete_volume:
+        total_volume = sum(float(volume) for volume in vwap_volumes)
+        vwap = sum(
+            price * float(volume)
+            for price, volume in zip(typical_prices, vwap_volumes)
+        ) / total_volume
+    else:
+        vwap = sum(typical_prices) / len(typical_prices)
     five = completed_five_minute_candles(segment, cutoff)
     five_closes = [x["close"] for x in five]
     five_ema = ema(five_closes, config.FIVE_MINUTE_EMA)

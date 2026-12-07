@@ -108,15 +108,15 @@ def test_data_gap_warmup_and_staleness():
 
 
 def test_indicator_zero_and_missing_volume_and_completed_m5():
-    """Brak/zero wolumenu nie tworzy VWAP ani dzielenia przez zero; M5 nie widzi przyszłości."""
+    """VWAP działa bez wolumenu, a agregacja M5 nie widzi przyszłości."""
     rows = bars(datetime(2026, 11, 16, 15, 30, tzinfo=UTC))
     for row in rows:
         row["volume"] = 0
     values = calculate_indicators(rows, rows, datetime(2026, 11, 16, 15, 30, tzinfo=UTC))
-    assert values["vwap"] is None and values["relative_volume"] is None
+    assert values["vwap"] is not None and values["relative_volume"] is None
     rows[-1]["volume"] = None
     values = calculate_indicators(rows, rows, datetime(2026, 11, 16, 15, 30, tzinfo=UTC))
-    assert values["vwap"] is None and values["relative_volume"] is None
+    assert values["vwap"] is not None and values["relative_volume"] is None
     start = datetime(2026, 11, 16, 15, 0, tzinfo=UTC)
     bucket = [bar(start + timedelta(minutes=i)) for i in range(5)]
     assert not completed_five_minute_candles(bucket, start + timedelta(minutes=4))
@@ -126,10 +126,13 @@ def test_indicator_zero_and_missing_volume_and_completed_m5():
 
 @pytest.mark.parametrize("direction", ["LONG", "SHORT"])
 def test_orb_first_breakout_and_daily_direction(direction):
-    """ORB wymaga pierwszego wybicia i pozwala tylko raz na dany kierunek."""
+    """ORB działa bez wolumenu i pozwala tylko raz na dany kierunek."""
     closed = datetime(2026, 11, 16, 15, 5, tzinfo=UTC)
     rows = bars(closed)
     values = fake_indicators()
+    for row in rows:
+        row["volume"] = None
+    values["relative_volume"] = None
     if direction == "LONG":
         rows[-1].update(open=6003.0, low=6002.8, high=6004.0, close=6003.5)
     else:

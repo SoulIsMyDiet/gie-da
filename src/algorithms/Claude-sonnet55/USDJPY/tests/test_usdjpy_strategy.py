@@ -54,19 +54,6 @@ def test_configuration_matches_confirmed_usdjpy_settings():
     assert config.BEEP_ENABLED is True
 
 
-@pytest.mark.parametrize(
-    "relative_volume,minimum,expected",
-    [(None, 0.5, True), (0.4, 0.5, False), (0.5, 0.5, True)],
-)
-def test_missing_relative_volume_is_neutral_but_low_measured_volume_blocks(
-    relative_volume, minimum, expected
-):
-    """Pomija brak pomiaru, lecz odrzuca wolumen dostępny poniżej progu."""
-    assert signal_logic._relative_volume_meets_minimum(
-        relative_volume, minimum
-    ) is expected
-
-
 def test_indicators_use_wilder_smoothing_and_first_true_range():
     """Sprawdza przykładowe TR, ATR i RSI Wildera."""
     frame = pd.DataFrame(
@@ -123,6 +110,13 @@ def test_anchored_vwap_keeps_volume_weighting_when_volume_exists():
 
     assert value == pytest.approx(expected)
     assert method == "volume_weighted"
+
+    candles[1]["volume"] = None
+    fallback, _, method = indicators.anchored_vwap(
+        pd.DataFrame(candles), opened + timedelta(minutes=2)
+    )
+    assert fallback == pytest.approx(sum(typical_prices) / len(typical_prices))
+    assert method == "typical_price_mean"
 
 
 def test_m5_uses_four_real_closed_minutes_and_drops_open_bucket():
@@ -404,8 +398,9 @@ def test_scheduled_publication_and_fixing_blackouts_follow_local_zones(monkeypat
     assert "high_impact_day" in schedule.blackout_codes(boj)
 
 
-def test_zero_volume_and_constant_prices_return_none_without_exception():
-    """Obsługuje zerowy wolumen i stałe ceny bez błędu dzielenia."""
+@pytest.mark.parametrize("volume", [0.0, None])
+def test_missing_or_zero_volume_and_constant_prices_return_none(volume):
+    """Obsługuje brak lub zero wolumenu bez blokady i błędu dzielenia."""
     opened = datetime(2026, 1, 5, 13, 26, tzinfo=UTC)
     candles = _candles(100, opened)
     for candle in candles:
@@ -414,7 +409,7 @@ def test_zero_volume_and_constant_prices_return_none_without_exception():
             high=155.0,
             low=155.0,
             close=155.0,
-            volume=0.0,
+            volume=volume,
         )
 
     result = signal_logic.generate_signal(

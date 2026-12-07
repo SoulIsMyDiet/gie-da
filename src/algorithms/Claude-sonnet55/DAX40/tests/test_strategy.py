@@ -176,7 +176,7 @@ class IndicatorAndGapTests(unittest.TestCase):
             [1.0, 1.5, 2.25, 3.125],
         )
 
-    def test_vwap_uses_session_history_and_stays_undefined_without_volume(self) -> None:
+    def test_vwap_uses_session_history_and_price_mean_without_volume(self) -> None:
         session_candles = [
             {
                 "timestamp_utc": datetime(2026, 1, 12, 8, index, tzinfo=UTC),
@@ -204,7 +204,7 @@ class IndicatorAndGapTests(unittest.TestCase):
             now=datetime(2026, 1, 12, 8, 2, tzinfo=UTC),
             vwap_candles=no_volume,
         )
-        self.assertIsNone(indicators["vwap"])
+        self.assertEqual(indicators["vwap"], 150.0)
 
     def test_flat_prices_and_zero_volume_do_not_raise(self) -> None:
         candles = [
@@ -225,7 +225,7 @@ class IndicatorAndGapTests(unittest.TestCase):
         self.assertEqual(indicators["rsi5"], 50.0)
         self.assertEqual(indicators["efficiency_ratio_30"], 0.0)
         self.assertIsNone(indicators["bb_zscore"])
-        self.assertIsNone(indicators["vwap"])
+        self.assertEqual(indicators["vwap"], 100.0)
 
     def test_five_minute_aggregates_require_closed_bucket_and_four_distinct_members(self) -> None:
         base = datetime(2026, 1, 12, 8, 0, tzinfo=UTC)
@@ -267,6 +267,8 @@ class SetupTests(unittest.TestCase):
     def _orb_data(self, direction: str):
         """Przygotowuje zgodny zakres ORB oraz potwierdzającą świecę."""
         opens = build_candles(datetime(2026, 1, 12, 8, 0, tzinfo=UTC), 16)
+        for candle in opens:
+            candle["volume"] = None
         # Zakres 09:00–09:15 ma 15 otwarć i szerokość 20 punktów.
         for item in opens[:15]:
             item["high"], item["low"] = 18010.0, 17990.0
@@ -275,7 +277,7 @@ class SetupTests(unittest.TestCase):
             opens[-1].update(open=18008.0, high=18016.0, low=18007.0, close=18014.0)
             indicators = {
                 "atr14_points": 5.0,
-                "relative_volume": 1.3,
+                "relative_volume": None,
                 "body_ratio": 6 / 9,
                 "vwap": 18011.0,
                 "ema20_5m": 18012.0,
@@ -286,7 +288,7 @@ class SetupTests(unittest.TestCase):
             opens[-1].update(open=17992.0, high=17993.0, low=17984.0, close=17986.0)
             indicators = {
                 "atr14_points": 5.0,
-                "relative_volume": 1.3,
+                "relative_volume": None,
                 "body_ratio": 6 / 9,
                 "vwap": 17989.0,
                 "ema20_5m": 17988.0,
@@ -332,11 +334,13 @@ class SetupTests(unittest.TestCase):
 
     def test_unclear_efficiency_does_not_block_an_orb_signal(self) -> None:
         candles = build_candles(datetime(2026, 1, 12, 8, 0, tzinfo=UTC), 20)
+        for candle in candles:
+            candle["volume"] = None
         indicators = {
             "atr14_points": 5.0,
             "atr_ratio": 1.0,
             "candle_range": 2.0,
-            "relative_volume": 1.5,
+            "relative_volume": None,
             "body_ratio": 0.8,
             "trend_5m": "UP",
             "rsi5": 52.0,

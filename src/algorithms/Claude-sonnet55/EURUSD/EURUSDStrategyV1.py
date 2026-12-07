@@ -217,7 +217,8 @@ class EURUSDStrategyV1:
             self.atr14.add(high, low, close)
             self.bb20.add(close)
             self.er30.add(close)
-            self.volume_sma.add(volume if volume else 1.0)
+            if volume is not None and volume > 0:
+                self.volume_sma.add(volume)
             self.atr_median.add(self.atr14.value() if self.atr14.value() else 0)
 
             # VWAP (tutaj byś potrzebował timestamp, używam dummy)
@@ -332,9 +333,9 @@ class EURUSDStrategyV1:
         # Aktualizuj wskaźniki
         try:
             self._update_indicators(candles)
-        except Exception as e:
-            logger.error(f"Błąd przy aktualizacji wskaźników: {e}")
-            return self._format_signal("NONE", None, 0, [], ["indicator_error"])
+        except Exception:
+            logger.exception("Błąd podczas aktualizacji wskaźników EUR/USD.")
+            raise
 
         # Zbierz wszystkie wskaźniki
         indicators = self._collect_indicators(last_candle)
@@ -486,7 +487,8 @@ class EURUSDStrategyV1:
         self.atr14.add(high, low, close)
         self.bb20.add(close)
         self.er30.add(close)
-        self.volume_sma.add(volume if volume else 1.0)
+        if volume is not None and volume > 0:
+            self.volume_sma.add(volume)
         self.atr_median.add(self.atr14.value() if self.atr14.value() else 0)
 
         # VWAP
@@ -522,6 +524,17 @@ class EURUSDStrategyV1:
             slope_change = self.ema55_history[-1] - self.ema55_history[-10]
             ema55_slope = slope_change / 10
 
+        current_volume = last_candle.get("volume")
+        average_volume = self.volume_sma.value()
+        relative_volume = (
+            current_volume / average_volume
+            if current_volume is not None
+            and current_volume > 0
+            and average_volume is not None
+            and average_volume > 0
+            else None
+        )
+
         return {
             "atr": atr_value,
             "atr_pips": atr_pips,
@@ -536,11 +549,7 @@ class EURUSDStrategyV1:
             "bollinger_bands": self.bb20.value() if self.bb20.value() else {},
             "efficiency_ratio": self.er30.value() or 0,
             "vwap": self.vwap.value(),
-            "relative_volume": (
-                last_candle.get("volume", 1) / self.volume_sma.value()
-                if self.volume_sma.value()
-                else 1.0
-            ),
+            "relative_volume": relative_volume,
             "ema20_5m": self.ema20_5m.value(),
             "ema20_5m_slope": self._calculate_ema20_5m_slope(),
             "is_prime_session": self._is_prime_session(datetime.now(UTC_TIMEZONE)),
