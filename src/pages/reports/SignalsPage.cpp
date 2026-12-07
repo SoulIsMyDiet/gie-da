@@ -984,6 +984,8 @@ void SignalsPage::open() {
     detailsVisible_ = false;
     detailsSignalDatetime_.clear();
     detailsAlgorithmName_.clear();
+    detailsSignalDirection_.clear();
+    detailsProduct_.clear();
     currentPage_ = 0;
     loadFilterOptions();
     loadCurrentPage();
@@ -1042,6 +1044,8 @@ bool SignalsPage::handleCommand(int controlId, int notificationCode) {
         detailsStatus_.clear();
         detailsSignalDatetime_.clear();
         detailsAlgorithmName_.clear();
+        detailsSignalDirection_.clear();
+        detailsProduct_.clear();
         destroyAIReasonControls();
         updateControls();
         InvalidateRect(parent_, nullptr, TRUE);
@@ -1325,7 +1329,7 @@ void SignalsPage::positionControls() {
                 const LONG titleTop =
                     clientArea.top + WindowScale::size(parent_, 24);
                 LONG nextLine = titleTop +
-                    WindowScale::size(parent_, 28) +
+                    WindowScale::size(parent_, 40) +
                     WindowScale::size(parent_, 8);
                 nextLine = drawPotentialResultDescriptions(
                     deviceContext, parent_, textBounds, nextLine, details_,
@@ -2032,6 +2036,8 @@ void SignalsPage::openDetails(std::size_t signalIndex) {
     detailsStatus_.clear();
     detailsSignalDatetime_.clear();
     detailsAlgorithmName_.clear();
+    detailsSignalDirection_.clear();
+    detailsProduct_.clear();
     if (signalIndex >= signals_.size()) {
         detailsStatus_ = "Nie można odnaleźć wybranego sygnału.";
         ErrorLogger::warning(detailsStatus_);
@@ -2042,6 +2048,8 @@ void SignalsPage::openDetails(std::size_t signalIndex) {
 
     detailsSignalDatetime_ = signals_[signalIndex].datetime;
     detailsAlgorithmName_ = signals_[signalIndex].algorithmName;
+    detailsSignalDirection_ = signals_[signalIndex].direction;
+    detailsProduct_ = signals_[signalIndex].product;
     SignalPotentialDetails receivedDetails;
     std::string error;
     if (!CandleHistoryClient::fetchSignalPotential(
@@ -2138,19 +2146,25 @@ void SignalsPage::drawDetails(
     RECT titleBounds = clientArea;
     titleBounds.top += WindowScale::size(parent_, 24);
     titleBounds.bottom =
-        titleBounds.top + WindowScale::size(parent_, 28);
-    std::wstring title = L"Szczegóły sygnału";
-    if (!detailsAlgorithmName_.empty()) {
-        std::wstring algorithmName;
-        if (!convertUtf8ToWide(detailsAlgorithmName_, algorithmName)) {
-            algorithmName = L"Nieprawidłowa nazwa algorytmu";
-        }
-        title += L" (" + algorithmName + L")";
+        titleBounds.top + WindowScale::size(parent_, 40);
+    titleBounds.left += WindowScale::size(parent_, 24);
+    titleBounds.right -= WindowScale::size(parent_, 24);
+    std::wstring algorithmName = L"--";
+    if (!detailsAlgorithmName_.empty() &&
+        !convertUtf8ToWide(detailsAlgorithmName_, algorithmName)) {
+        algorithmName = L"Nieprawidłowa nazwa algorytmu";
     }
+    std::wstring product = L"--";
+    if (!detailsProduct_.empty() &&
+        !convertUtf8ToWide(detailsProduct_, product)) {
+        product = L"Nieprawidłowa nazwa instrumentu";
+    }
+    const std::wstring title =
+        L"Szczegóły sygnału – " + algorithmName + L" | " +
+        formatSignalDirection(detailsSignalDirection_) + L" | " + product;
     DrawTextW(
         deviceContext, title.c_str(), static_cast<int>(title.size()),
-        &titleBounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE |
-            DT_END_ELLIPSIS);
+        &titleBounds, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
 
     LONG nextLine = titleBounds.bottom + WindowScale::size(parent_, 8);
     nextLine = drawPotentialResultDescriptions(
