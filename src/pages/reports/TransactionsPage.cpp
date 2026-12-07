@@ -945,6 +945,15 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             &tableArea, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
+    HFONT emphasizedFont = CreateFontW(
+        -WindowScale::size(parent_, 10), 0, 0, 0, FW_BOLD,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (emphasizedFont == nullptr) {
+        ErrorLogger::warning(
+            "Nie udało się utworzyć pogrubionej czcionki tabeli.");
+    }
     HFONT argumentsFont = CreateFontW(
         -WindowScale::size(parent_, 8), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -1029,11 +1038,13 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             COLORREF valueColor = defaultSummaryColor;
             if (
                 columnKey == "saldo_20_aggr_candles" ||
+                columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
                 columnKey == averageSaldo20ColumnKey) {
                 valueColor = summary20MinuteColor;
             } else if (
                 columnKey == "saldo_60_aggr_candles" ||
+                columnKey == "best_candle_60_minute" ||
                 columnKey == "deal_60" ||
                 columnKey == averageSaldo60ColumnKey) {
                 valueColor = summary60MinuteColor;
@@ -1192,11 +1203,13 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             const std::string& columnKey = appliedColumns_[columnIndex];
             if (
                 columnKey == "saldo_20_aggr_candles" ||
+                columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
                 columnKey == averageSaldo20ColumnKey) {
                 valueColor = summary20MinuteColor;
             } else if (
                 columnKey == "saldo_60_aggr_candles" ||
+                columnKey == "best_candle_60_minute" ||
                 columnKey == "deal_60" ||
                 columnKey == averageSaldo60ColumnKey) {
                 valueColor = summary60MinuteColor;
@@ -1212,6 +1225,20 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 }
             }
             SetTextColor(deviceContext, valueColor);
+            const bool emphasizeValue =
+                columnKey == "saldo_20_aggr_candles" ||
+                columnKey == "best_candle_20_minute" ||
+                columnKey == "deal_20" ||
+                columnKey == averageSaldo20ColumnKey ||
+                columnKey == "saldo_60_aggr_candles" ||
+                columnKey == "best_candle_60_minute" ||
+                columnKey == "deal_60" ||
+                columnKey == averageSaldo60ColumnKey ||
+                columnKey == "transaction_saldo" ||
+                columnKey == "transaction_100zl_deal";
+            if (emphasizeValue && emphasizedFont != nullptr) {
+                SelectObject(deviceContext, emphasizedFont);
+            }
             if (
                 appliedColumns_[columnIndex] ==
                     "ai_decision_reason_msg" &&
@@ -1226,6 +1253,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             } else {
                 drawCell(deviceContext, wideValue, cell);
             }
+            SelectObject(deviceContext, tableFont);
             SetTextColor(deviceContext, RGB(0, 0, 0));
             columnLeft += columnWidths[columnIndex];
         }
@@ -1305,6 +1333,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     SelectObject(deviceContext, previousFont);
     if (argumentsFont != nullptr) {
         DeleteObject(argumentsFont);
+    }
+    if (emphasizedFont != nullptr) {
+        DeleteObject(emphasizedFont);
     }
     DeleteObject(tableFont);
 }
