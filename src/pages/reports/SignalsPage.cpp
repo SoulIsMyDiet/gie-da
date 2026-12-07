@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <iomanip>
 #include <locale>
 #include <map>
@@ -43,7 +44,7 @@ constexpr int filterButtonHeight = 24;
 constexpr int filterListHeight = 90;
 constexpr int filterButtonGap = 6;
 constexpr int filterMargin = 8;
-constexpr int filterCount = 4;
+constexpr int filterCount = 7;
 constexpr int filterFontHeight = 9;
 constexpr int filterHeaderHeight = 16;
 constexpr int datePickerHeight = 24;
@@ -61,12 +62,15 @@ constexpr int navigationLabelWidth = 120;
 constexpr int navigationLabelHeight = 16;
 constexpr int detailsButtonHeight = 22;
 constexpr int pageContentBottomMargin = navigationButtonHeight + 32;
-constexpr int signalColumnWidths[] = {14, 10, 14, 32, 18, 12};
+constexpr COLORREF signalSummaryColor = RGB(0, 191, 255);
+constexpr int signalColumnWidths[] = {13, 10, 14, 9, 21, 12, 13, 8};
 constexpr std::array<const char*, filterCount> signalFilterKeys{{
-    "product", "algorithm", "ai_decision", "deal_20_sign"
+    "product", "algorithm", "ai_decision", "deal_20_sign",
+    "signal_direction", "average_saldo_20_sign", "max_profit_20_sign"
 }};
 constexpr std::array<const wchar_t*, filterCount> signalFilterLabels{{
-    L"Produkt", L"Algorytm", L"Decyzja AI", L"Wynik 20 min"
+    L"Produkt", L"Algorytm", L"Decyzja AI", L"Wynik 20 min",
+    L"Status sygnału", L"Średnie saldo (20 min)", L"Max zysk (20 min)"
 }};
 
 struct StyledText {
@@ -167,6 +171,49 @@ std::wstring formatSignalDetailsDatetime(const std::string& value) {
     return wideValue.substr(8, 2) + L"." + wideValue.substr(5, 2) +
         L"." + wideValue.substr(2, 2) + L" " +
         wideValue.substr(11, 5) + L" (Polska)";
+}
+
+/**
+ * Formatuje czas tabeli bez sekund, zachowując czas przysłany przez API.
+ */
+std::wstring formatSignalTableDatetime(const std::string& value) {
+    std::wstring wideValue;
+    if (!convertUtf8ToWide(value, wideValue) || wideValue.empty()) {
+        return L"--";
+    }
+
+    const std::size_t digitPositions[] = {
+        0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15
+    };
+    bool hasExpectedFormat =
+        wideValue.size() >= 16 && wideValue[4] == L'-' &&
+        wideValue[7] == L'-' && wideValue[10] == L' ' &&
+        wideValue[13] == L':';
+    for (const std::size_t position : digitPositions) {
+        hasExpectedFormat = hasExpectedFormat &&
+            position < wideValue.size() &&
+            wideValue[position] >= L'0' && wideValue[position] <= L'9';
+    }
+    if (!hasExpectedFormat) {
+        return wideValue;
+    }
+
+    return wideValue.substr(8, 2) + L"." + wideValue.substr(5, 2) +
+        L"." + wideValue.substr(2, 2) + L" " +
+        wideValue.substr(11, 5);
+}
+
+/**
+ * Pokazuje kierunek wyłącznie na podstawie pola sygnału.
+ */
+std::wstring formatSignalDirection(const std::string& direction) {
+    if (direction == "long" || direction == "LONG") {
+        return L"LONG";
+    }
+    if (direction == "short" || direction == "SHORT") {
+        return L"SHORT";
+    }
+    return L"--";
 }
 
 /**
@@ -728,6 +775,9 @@ SignalsPage::~SignalsPage() {
     if (buttonFont_ != nullptr) {
         DeleteObject(buttonFont_);
     }
+    if (detailsButtonFont_ != nullptr) {
+        DeleteObject(detailsButtonFont_);
+    }
     if (aiReasonButtonFont_ != nullptr) {
         DeleteObject(aiReasonButtonFont_);
     }
@@ -1182,10 +1232,11 @@ void SignalsPage::positionControls() {
     std::vector<HWND> controls{
         previousPageButton_, nextPageButton_, backButton_,
         chart20Button_, chart60Button_};
-    controls.insert(
-        controls.end(), detailsButtons_.begin(), detailsButtons_.end());
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14, controls);
+    WindowScale::updateFont(
+        parent_, detailsButtonFont_, detailsButtonFontHeight_, 9,
+        detailsButtons_);
     std::vector<HWND> aiControls{aiVerificationToggleButton_};
     aiControls.insert(
         aiControls.end(),
@@ -1219,20 +1270,20 @@ void SignalsPage::positionControls() {
             WindowScale::size(parent_, pageContentBottomMargin));
     const LONG rowHeight = std::max<LONG>(
         1, (contentBottom - tableTop) /
-                static_cast<LONG>(signals_.size() + 1));
+                static_cast<LONG>(signals_.size() + 2));
     const LONG buttonHeight =
         std::min<LONG>(
             WindowScale::size(parent_, detailsButtonHeight),
             std::max<LONG>(1, rowHeight - WindowScale::size(parent_, 2)));
     LONG buttonX = 0;
-    for (std::size_t column = 0; column < 5; ++column) {
+    for (std::size_t column = 0; column < 7; ++column) {
         buttonX += clientWidth * signalColumnWidths[column] / 100;
     }
     buttonX += WindowScale::size(parent_, 4);
     const LONG buttonWidth =
         std::max<LONG>(
-            1, clientWidth * signalColumnWidths[5] / 100 -
-                   WindowScale::size(parent_, 8));
+            1, clientWidth * signalColumnWidths[7] / 100 -
+                   WindowScale::size(parent_, 4));
     for (std::size_t index = 0; index < detailsButtons_.size(); ++index) {
         const LONG rowTop = tableTop +
             rowHeight * static_cast<LONG>(index + 1);
@@ -1421,10 +1472,11 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
         tableArea.bottom - WindowScale::size(parent_, pageContentBottomMargin));
     const LONG rowHeight = std::max<LONG>(
         1, (tableArea.bottom - tableArea.top) /
-               static_cast<LONG>(signals_.size() + 1));
+               static_cast<LONG>(signals_.size() + 2));
     const wchar_t* columnNames[] = {
-        L"Czas (Polska)", L"Produkt", L"Algorytm", L"Weryfikacja AI",
-        L"Max zysk (po 20 min)", L""
+        L"Czas (Polska)", L"Produkt", L"Algorytm", L"Status sygnału",
+        L"Weryfikacja AI", L"Średnie saldo (20 min)",
+        L"Max zysk (20 min)", L""
     };
     const UINT textFormat =
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
@@ -1434,7 +1486,7 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
     LONG rowTop = tableArea.top;
     LONG columnLeft = tableArea.left;
     const LONG totalWidth = tableArea.right - tableArea.left;
-    for (std::size_t column = 0; column < 6; ++column) {
+    for (std::size_t column = 0; column < 8; ++column) {
         const LONG columnWidth =
             totalWidth * signalColumnWidths[column] / 100;
         const LONG padding = WindowScale::size(parent_, 2);
@@ -1450,15 +1502,24 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
             signal.datetime,
             signal.product,
             signal.algorithmName,
+            signal.direction,
             signal.aiDecision,
+            signal.averageSaldo20Minutes.empty()
+                ? "-"
+                : signal.averageSaldo20Minutes,
             signal.maxProfitAfter20Minutes.empty()
-                ? "--"
+                ? "-"
                 : signal.maxProfitAfter20Minutes,
         };
         columnLeft = tableArea.left;
-        for (std::size_t column = 0; column < 5; ++column) {
+        for (std::size_t column = 0; column < 7; ++column) {
             std::wstring wideValue;
-            if (!convertUtf8ToWide(values[column], wideValue)) {
+            if (column == 0) {
+                wideValue = formatSignalTableDatetime(values[column]);
+            } else if (column == 3) {
+                wideValue = formatSignalDirection(values[column]);
+            } else if (column != 4 &&
+                       !convertUtf8ToWide(values[column], wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
             const LONG columnWidth =
@@ -1468,12 +1529,15 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnLeft + padding, rowTop,
                 columnLeft + columnWidth - padding,
                 rowTop + rowHeight};
-            if (column == 3) {
+            if (column == 4) {
                 drawAiDecisions(deviceContext, signal.aiDecision, cell);
             } else {
-                if (column == 4) {
-                    const int sign =
-                        decimalSign(signal.maxProfitAfter20Minutes);
+                if (column == 5 || column == 6) {
+                    const std::string& numericValue =
+                        column == 5
+                            ? signal.averageSaldo20Minutes
+                            : signal.maxProfitAfter20Minutes;
+                    const int sign = decimalSign(numericValue);
                     SetTextColor(
                         deviceContext,
                         sign > 0 ? RGB(0, 128, 0)
@@ -1490,6 +1554,63 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
 
         rowTop += rowHeight;
     }
+
+    const LONG summaryTop = rowTop;
+    RECT summaryBounds{
+        tableArea.left, summaryTop, tableArea.right,
+        std::min<LONG>(tableArea.bottom, summaryTop + rowHeight)};
+    HBRUSH summaryBrush = CreateSolidBrush(RGB(240, 240, 240));
+    if (summaryBrush != nullptr) {
+        FillRect(deviceContext, &summaryBounds, summaryBrush);
+        DeleteObject(summaryBrush);
+    }
+
+    const auto averageSaldo = parseChartValue(summary_.averageSaldo20Minutes);
+    const auto maxProfit = parseChartValue(summary_.maxProfitAfter20Minutes);
+    const std::wstring averageSaldoText = averageSaldo.has_value()
+        ? formatChartValue(*averageSaldo, 0.00001)
+        : L"-";
+    const std::wstring maxProfitText = maxProfit.has_value()
+        ? formatChartValue(*maxProfit, 0.00001)
+        : L"-";
+    LONG summaryTextX = summaryBounds.left + WindowScale::size(parent_, 4);
+    const LONG summaryTextY = summaryBounds.top +
+        std::max<LONG>(0, (rowHeight - WindowScale::size(parent_, 12)) / 2);
+    const auto drawSummaryItem =
+        [&](const wchar_t* label, const std::wstring& value,
+            COLORREF valueColor) {
+            SIZE textSize{};
+            SetTextColor(deviceContext, RGB(0, 0, 0));
+            GetTextExtentPoint32W(
+                deviceContext, label, static_cast<int>(std::wcslen(label)),
+                &textSize);
+            TextOutW(
+                deviceContext, summaryTextX, summaryTextY, label,
+                static_cast<int>(std::wcslen(label)));
+            summaryTextX += textSize.cx;
+            SetTextColor(deviceContext, valueColor);
+            GetTextExtentPoint32W(
+                deviceContext, value.c_str(),
+                static_cast<int>(value.size()), &textSize);
+            TextOutW(
+                deviceContext, summaryTextX, summaryTextY, value.c_str(),
+                static_cast<int>(value.size()));
+            summaryTextX += textSize.cx;
+            SetTextColor(deviceContext, RGB(0, 0, 0));
+        };
+    drawSummaryItem(
+        L"Średnie saldo (20 min) (średnia): ", averageSaldoText,
+        signalSummaryColor);
+    constexpr wchar_t summarySeparator[] = L"; ";
+    SIZE summarySeparatorSize{};
+    GetTextExtentPoint32W(deviceContext, summarySeparator, 2,
+                          &summarySeparatorSize);
+    TextOutW(
+        deviceContext, summaryTextX, summaryTextY, summarySeparator, 2);
+    summaryTextX += summarySeparatorSize.cx;
+    drawSummaryItem(
+        L"Max zysk (20 min) (suma): ", maxProfitText,
+        signalSummaryColor);
 
     SetTextColor(deviceContext, RGB(0, 0, 0));
     const std::wstring pageLabel =
@@ -1521,13 +1642,16 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
  */
 void SignalsPage::loadCurrentPage() {
     std::vector<SignalReportEntry> receivedSignals;
+    SignalReportSummary receivedSummary;
     bool receivedHasNextPage = false;
     std::size_t receivedPageCount = 1;
     std::string error;
     if (!CandleHistoryClient::fetchSignalPage(
             appliedStartDate_, appliedEndDate_, currentPage_, appliedFilters_,
-            receivedSignals, receivedHasNextPage, receivedPageCount, error)) {
+            receivedSignals, receivedSummary, receivedHasNextPage,
+            receivedPageCount, error)) {
         signals_.clear();
+        summary_ = {};
         hasNextPage_ = false;
         pageCount_ = 1;
         ErrorLogger::error(error);
@@ -1538,6 +1662,7 @@ void SignalsPage::loadCurrentPage() {
     }
 
     signals_ = std::move(receivedSignals);
+    summary_ = std::move(receivedSummary);
     hasNextPage_ = receivedHasNextPage;
     pageCount_ = receivedPageCount;
     status_.clear();
@@ -1573,6 +1698,18 @@ bool SignalsPage::loadFilterOptions() {
     };
     receivedOptions["deal_20_sign"] = {
         {"positive", "Dodatnia (0 i więcej)"},
+        {"negative", "Ujemna"},
+    };
+    receivedOptions["signal_direction"] = {
+        {"long", "LONG"},
+        {"short", "SHORT"},
+    };
+    receivedOptions["average_saldo_20_sign"] = {
+        {"positive", "Dodatnia"},
+        {"negative", "Ujemna"},
+    };
+    receivedOptions["max_profit_20_sign"] = {
+        {"positive", "Dodatnia"},
         {"negative", "Ujemna"},
     };
 

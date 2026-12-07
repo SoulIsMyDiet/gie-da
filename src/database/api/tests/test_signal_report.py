@@ -39,6 +39,9 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
             "--",
             250,
             '{"reason":"test"}',
+            "0.25000",
+            "3.25000",
+            "0.25000",
             "3.25000",
             1,
         )
@@ -47,7 +50,13 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, has_next_page, page_count = repository.fetch_signal_page(0)
+        (
+            rows,
+            has_next_page,
+            page_count,
+            average_saldo_summary,
+            max_profit_summary,
+        ) = repository.fetch_signal_page(0)
 
     assert not has_next_page
     assert page_count == 1
@@ -62,11 +71,16 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
             "--",
             "250",
             '{"reason":"test"}',
+            "0.25000",
             "3.25000",
         )
     ]
+    assert average_saldo_summary == "0.25000"
+    assert max_profit_summary == "3.25000"
     query = cursor.execute.call_args.args[0]
     assert "COUNT(*) OVER()" in query
+    assert "AVG(p.average_saldo_20_minutes) OVER()" in query
+    assert "SUM(p.`100zl_deal_20`) OVER()" in query
     assert "LEFT JOIN signal_potention AS p ON p.signal_id = s.id" in query
     assert "p.`100zl_deal_20`" in query
     assert "CAST(s.price AS CHAR)" not in query
@@ -97,6 +111,9 @@ def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
                 '"signal":"SHORT","parameters":{"ema9":1.095}}'
             ),
             "",
+            "",
+            "",
+            "",
             1,
         )
     ]
@@ -104,7 +121,7 @@ def test_signal_report_recovers_grok_name_from_legacy_spread_value() -> None:
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, _, _ = repository.fetch_signal_page(0)
+        rows, _, _, _, _ = repository.fetch_signal_page(0)
 
     assert rows[0][4] == GROK45_V2_STRATEGY_NAME
     query, parameters = cursor.execute.call_args.args
@@ -128,7 +145,10 @@ def test_signal_report_returns_total_page_count_from_existing_query() -> None:
         "--",
         250,
         '{"reason":"test"}',
+        "0.50000",
         "3.25000",
+        "0.50000",
+        "42.25000",
         25,
     )
     cursor.fetchall.return_value = [row] * 13
@@ -136,7 +156,9 @@ def test_signal_report_returns_total_page_count_from_existing_query() -> None:
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, has_next_page, page_count = repository.fetch_signal_page(0)
+        rows, has_next_page, page_count, _, _ = (
+            repository.fetch_signal_page(0)
+        )
 
     assert len(rows) == 12
     assert has_next_page
@@ -147,14 +169,14 @@ def test_signal_report_returns_total_page_count_from_existing_query() -> None:
 def test_signal_report_endpoint_includes_total_page_count() -> None:
     """Przekazuje całkowitą liczbę stron w nagłówku odpowiedzi TSV."""
     repository = Mock()
-    repository.fetch_signal_page.return_value = ([], False, 3)
+    repository.fetch_signal_page.return_value = ([], False, 3, "", "")
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(repository=repository))
     )
 
     response = signal_report(request, page=0)
 
-    assert response.body.decode() == "0\n3"
+    assert response.body.decode() == "0\n3\n\n"
     repository.fetch_signal_page.assert_called_once()
 
 
@@ -168,7 +190,7 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     repository.database_settings = {}
 
     with patch("app.mysql.connector.connect", return_value=connection):
-        rows, has_next_page, page_count = repository.fetch_signal_page(
+        rows, has_next_page, page_count, _, _ = repository.fetch_signal_page(
             2,
             date(2026, 11, 1),
             date(2026, 11, 30),
@@ -200,6 +222,41 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     assert rows == []
     assert not has_next_page
     assert page_count == 1
+
+
+def test_signal_report_filters_direction_and_strict_stat_signs() -> None:
+    """Rozróżnia wyniki dodatnie i ujemne, pomijając zera oraz braki."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_signal_page(
+            0,
+            filters={
+                "signal_direction": ["long"],
+                "average_saldo_20_sign": ["positive", "negative"],
+                "max_profit_20_sign": ["positive", "negative"],
+            },
+        )
+
+    query, parameters = cursor.execute.call_args.args
+    assert "LOWER(s.`signal`) IN (%s)" in query
+    assert "p.average_saldo_20_minutes > 0" in query
+    assert "p.average_saldo_20_minutes < 0" in query
+    assert "p.`100zl_deal_20` > 0" in query
+    assert "p.`100zl_deal_20` < 0" in query
+    assert "p.average_saldo_20_minutes >= 0" not in query
+    assert "p.`100zl_deal_20` >= 0" not in query
+    assert parameters == (
+        GROK45_V2_STRATEGY_NAME,
+        "long",
+        13,
+        0,
+    )
 
 
 def test_signal_report_options_returns_distinct_products_and_algorithms() -> None:

@@ -141,9 +141,12 @@ private:
     std::size_t pageCount_ = 1;
     std::size_t chartWindowMinutes_ = 20;
     std::vector<SignalReportEntry> signals_;
+    SignalReportSummary summary_;
     SignalPotentialDetails details_;
     std::string detailsSignalDatetime_;
     std::string detailsAlgorithmName_;
+    std::string detailsSignalDirection_;
+    std::string detailsProduct_;
     std::vector<HWND> aiReasonButtons_;
     std::vector<HWND> aiReasonTexts_;
     std::vector<bool> aiReasonExpanded_;
@@ -151,6 +154,8 @@ private:
     std::string status_;
     HFONT buttonFont_ = nullptr;
     int buttonFontHeight_ = 0;
+    HFONT detailsButtonFont_ = nullptr;
+    int detailsButtonFontHeight_ = 0;
     HFONT aiReasonButtonFont_ = nullptr;
     int aiReasonButtonFontHeight_ = 0;
     HFONT filterFont_ = nullptr;

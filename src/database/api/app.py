@@ -5123,7 +5123,7 @@ class MarketDataRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         filters: dict[str, list[str]] | None = None,
-    ) -> tuple[list[tuple[str, ...]], bool, int]:
+    ) -> tuple[list[tuple[str, ...]], bool, int, str, str]:
         """Pobiera stronę sygnałów z filtrami, decyzjami AI i wynikiem 20 min."""
         page_size = 12
         offset = page * page_size
@@ -5233,6 +5233,62 @@ class MarketDataRepository:
                 "(" + " OR ".join(sign_conditions) + ")"
             )
 
+        selected_directions = report_filters.get("signal_direction", [])
+        if selected_directions:
+            if not set(selected_directions).issubset({"long", "short"}):
+                raise ValueError("Filtr statusu sygnału zawiera nieznaną opcję.")
+            placeholders = ", ".join(["%s"] * len(selected_directions))
+            conditions.append(
+                f"LOWER(s.`signal`) IN ({placeholders})"
+            )
+            query_values.extend(selected_directions)
+
+        selected_average_signs = report_filters.get(
+            "average_saldo_20_sign", []
+        )
+        if selected_average_signs:
+            if not set(selected_average_signs).issubset(
+                {"positive", "negative"}
+            ):
+                raise ValueError(
+                    "Filtr średniego salda zawiera nieznaną opcję."
+                )
+            average_sign_conditions = []
+            if "positive" in selected_average_signs:
+                average_sign_conditions.append(
+                    "p.average_saldo_20_minutes > 0"
+                )
+            if "negative" in selected_average_signs:
+                average_sign_conditions.append(
+                    "p.average_saldo_20_minutes < 0"
+                )
+            conditions.append(
+                "(" + " OR ".join(average_sign_conditions) + ")"
+            )
+
+        selected_max_profit_signs = report_filters.get(
+            "max_profit_20_sign", []
+        )
+        if selected_max_profit_signs:
+            if not set(selected_max_profit_signs).issubset(
+                {"positive", "negative"}
+            ):
+                raise ValueError(
+                    "Filtr maksymalnego zysku zawiera nieznaną opcję."
+                )
+            max_profit_sign_conditions = []
+            if "positive" in selected_max_profit_signs:
+                max_profit_sign_conditions.append(
+                    "p.`100zl_deal_20` > 0"
+                )
+            if "negative" in selected_max_profit_signs:
+                max_profit_sign_conditions.append(
+                    "p.`100zl_deal_20` < 0"
+                )
+            conditions.append(
+                "(" + " OR ".join(max_profit_sign_conditions) + ")"
+            )
+
         where_clause = (
             "WHERE " + " AND ".join(conditions) if conditions else ""
         )
@@ -5330,7 +5386,17 @@ class MarketDataRepository:
                         COALESCE(CAST(s.transaction_id AS CHAR), '--'),
                         s.candles_count,
                         CAST(s.signal_parameters AS CHAR),
+                        COALESCE(
+                            CAST(p.average_saldo_20_minutes AS CHAR), ''
+                        ),
                         COALESCE(CAST(p.`100zl_deal_20` AS CHAR), ''),
+                        COALESCE(
+                            CAST(AVG(p.average_saldo_20_minutes) OVER() AS CHAR),
+                            ''
+                        ),
+                        COALESCE(
+                            CAST(SUM(p.`100zl_deal_20`) OVER() AS CHAR), ''
+                        ),
                         COUNT(*) OVER()
                     FROM signals AS s
                     LEFT JOIN signal_potention AS p ON p.signal_id = s.id
@@ -5350,7 +5416,7 @@ class MarketDataRepository:
                 )
                 rows = cursor.fetchall()
                 has_next_page = len(rows) > page_size
-                total_count = int(rows[0][10]) if rows else 0
+                total_count = int(rows[0][13]) if rows else 0
                 page_count = max(
                     1, (total_count + page_size - 1) // page_size
                 )
@@ -5365,6 +5431,7 @@ class MarketDataRepository:
                         transaction_id,
                         str(candles_count),
                         signal_parameters,
+                        average_saldo_20_minutes,
                         max_profit_after_20_minutes,
                     )
                     for (
@@ -5377,11 +5444,23 @@ class MarketDataRepository:
                         transaction_id,
                         candles_count,
                         signal_parameters,
+                        average_saldo_20_minutes,
                         max_profit_after_20_minutes,
+                        average_saldo_summary,
+                        max_profit_summary,
                         _total_count,
                     ) in rows[:page_size]
                 ]
-                return formatted_rows, has_next_page, page_count
+                summary = (
+                    str(rows[0][11] or ""),
+                    str(rows[0][12] or ""),
+                ) if rows else ("", "")
+                return (
+                    formatted_rows,
+                    has_next_page,
+                    page_count,
+                    *summary,
+                )
             finally:
                 cursor.close()
         finally:
@@ -8407,10 +8486,19 @@ def signal_report(
     algorithm: list[str] = Query(default=[]),
     ai_decision: list[str] = Query(default=[]),
     deal_20_sign: list[str] = Query(default=[]),
+    signal_direction: list[str] = Query(default=[]),
+    average_saldo_20_sign: list[str] = Query(default=[]),
+    max_profit_20_sign: list[str] = Query(default=[]),
 ) -> Response:
     """Zwraca filtrowane sygnały wraz z decyzjami AI jako dane TSV."""
     try:
-        rows, has_next_page, page_count = (
+        (
+            rows,
+            has_next_page,
+            page_count,
+            average_saldo_summary,
+            max_profit_summary,
+        ) = (
             request.app.state.repository.fetch_signal_page(
                 page,
                 start_date,
@@ -8420,6 +8508,9 @@ def signal_report(
                     "algorithm": algorithm,
                     "ai_decision": ai_decision,
                     "deal_20_sign": deal_20_sign,
+                    "signal_direction": signal_direction,
+                    "average_saldo_20_sign": average_saldo_20_sign,
+                    "max_profit_20_sign": max_profit_20_sign,
                 },
             )
         )
@@ -8431,7 +8522,12 @@ def signal_report(
             detail="Nie udało się odczytać tabeli sygnałów.",
         ) from error
 
-    report_lines = ["1" if has_next_page else "0", str(page_count)]
+    report_lines = [
+        "1" if has_next_page else "0",
+        str(page_count),
+        average_saldo_summary,
+        max_profit_summary,
+    ]
     report_lines.extend("\t".join(row) for row in rows)
     return Response(
         content="\n".join(report_lines),

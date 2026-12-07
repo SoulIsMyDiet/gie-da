@@ -1412,13 +1412,13 @@ bool splitCandleGapRow(std::string_view row, CandleGapReportEntry& gap) {
 }
 
 /**
- * Sprawdza i rozdziela wiersz raportu zawierający dziesięć pól sygnału.
+ * Sprawdza i rozdziela wiersz raportu zawierający jedenaście pól sygnału.
  */
 bool splitSignalReportRow(
     std::string_view row, SignalReportEntry& signal) {
-    std::string_view fields[10];
+    std::string_view fields[11];
     std::size_t fieldStart = 0;
-    for (std::size_t index = 0; index < 9; ++index) {
+    for (std::size_t index = 0; index < 10; ++index) {
         const std::size_t separator = row.find('\t', fieldStart);
         if (separator == std::string_view::npos) {
             return false;
@@ -1429,12 +1429,12 @@ bool splitSignalReportRow(
     if (row.find('\t', fieldStart) != std::string_view::npos) {
         return false;
     }
-    fields[9] = row.substr(fieldStart);
+    fields[10] = row.substr(fieldStart);
 
-    for (std::size_t index = 0; index < 10; ++index) {
+    for (std::size_t index = 0; index < 11; ++index) {
         const std::size_t maximumFieldSize =
             index == 8 ? 8192 : index == 5 ? 4096 : 512;
-        if ((index != 9 && fields[index].empty()) ||
+        if ((index < 9 && fields[index].empty()) ||
             fields[index].size() > maximumFieldSize) {
             return false;
         }
@@ -1449,7 +1449,8 @@ bool splitSignalReportRow(
     signal.transactionId.assign(fields[6]);
     signal.candlesCount.assign(fields[7]);
     signal.signalParameters.assign(fields[8]);
-    signal.maxProfitAfter20Minutes.assign(fields[9]);
+    signal.averageSaldo20Minutes.assign(fields[9]);
+    signal.maxProfitAfter20Minutes.assign(fields[10]);
     return true;
 }
 
@@ -2794,6 +2795,7 @@ bool CandleHistoryClient::fetchSignalPage(
     std::size_t page,
     const std::map<std::string, std::vector<std::string>>& filters,
     std::vector<SignalReportEntry>& signals,
+    SignalReportSummary& summary,
     bool& hasNextPage,
     std::size_t& pageCount,
     std::string& error) {
@@ -2901,10 +2903,35 @@ bool CandleHistoryClient::fetchSignalPage(
         return false;
     }
 
+    const std::size_t averageSummaryStart = pageCountEnd + 1;
+    const std::size_t averageSummaryEnd =
+        response.find('\n', averageSummaryStart);
+    if (averageSummaryEnd == std::string::npos) {
+        error = "Lokalne API nie zwróciło średniego salda sygnałów.";
+        return false;
+    }
+    const std::size_t profitSummaryStart = averageSummaryEnd + 1;
+    const std::size_t profitSummaryEnd =
+        response.find('\n', profitSummaryStart);
+    if (profitSummaryEnd == std::string::npos) {
+        error = "Lokalne API nie zwróciło sumy maksymalnych zysków sygnałów.";
+        return false;
+    }
+    const std::string_view averageSummary =
+        std::string_view(response).substr(
+            averageSummaryStart, averageSummaryEnd - averageSummaryStart);
+    const std::string_view profitSummary =
+        std::string_view(response).substr(
+            profitSummaryStart, profitSummaryEnd - profitSummaryStart);
+    if (averageSummary.size() > 512 || profitSummary.size() > 512 ||
+        averageSummary.find('\t') != std::string_view::npos ||
+        profitSummary.find('\t') != std::string_view::npos) {
+        error = "Lokalne API zwróciło nieprawidłowe podsumowanie sygnałów.";
+        return false;
+    }
+
     std::vector<SignalReportEntry> receivedSignals;
-    std::size_t lineStart = pageCountEnd == std::string::npos
-        ? response.size()
-        : pageCountEnd + 1;
+    std::size_t lineStart = profitSummaryEnd + 1;
     while (lineStart < response.size()) {
         const std::size_t lineEnd = response.find('\n', lineStart);
         const std::size_t effectiveEnd =
@@ -2931,6 +2958,8 @@ bool CandleHistoryClient::fetchSignalPage(
     }
 
     signals = std::move(receivedSignals);
+    summary.averageSaldo20Minutes.assign(averageSummary);
+    summary.maxProfitAfter20Minutes.assign(profitSummary);
     hasNextPage = hasNextPageText == "1";
     pageCount = receivedPageCount;
     return true;

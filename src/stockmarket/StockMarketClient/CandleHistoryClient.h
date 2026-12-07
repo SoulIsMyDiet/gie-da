@@ -94,6 +94,15 @@ struct SignalReportEntry {
     std::string transactionId;
     std::string candlesCount;
     std::string signalParameters;
+    std::string averageSaldo20Minutes;
+    std::string maxProfitAfter20Minutes;
+};
+
+/**
+ * Przechowuje podsumowania wyliczone dla wszystkich sygnałów po filtracji.
+ */
+struct SignalReportSummary {
+    std::string averageSaldo20Minutes;
     std::string maxProfitAfter20Minutes;
 };
 
@@ -465,6 +474,7 @@ public:
      * @param page Numer strony liczony od zera.
      * @param filters Zaznaczone wartości filtrów.
      * @param signals Otrzymuje wpisy sygnałów z bazy.
+     * @param summary Otrzymuje średnie saldo i sumę maksymalnych zysków.
      * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
      * @param pageCount Otrzymuje całkowitą liczbę stron.
      * @param error Otrzymuje opis błędu, jeśli pobranie się nie powiedzie.
@@ -476,6 +486,7 @@ public:
         std::size_t page,
         const std::map<std::string, std::vector<std::string>>& filters,
         std::vector<SignalReportEntry>& signals,
+        SignalReportSummary& summary,
         bool& hasNextPage,
         std::size_t& pageCount,
         std::string& error);
