@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, call, patch
 
 os.environ.setdefault("MYSQL_HOST", "localhost")
 os.environ.setdefault("MYSQL_USER", "test")
@@ -30,12 +30,13 @@ class HumanReferenceAlgorithmIntegrationTests(unittest.TestCase):
         repository.has_algorithm_evaluation.return_value = False
         repository.fetch_recent_human_candle_history.return_value = [
             {
-                "timestamp_utc": opened,
+                "timestamp_utc": opened - timedelta(minutes=9 - index),
                 "open": 1.0,
                 "high": 1.2,
                 "low": 0.9,
                 "close": 1.1,
             }
+            for index in range(10)
         ]
         repository.save_algorithm_signals.return_value = True
         request = SimpleNamespace(
@@ -60,13 +61,42 @@ class HumanReferenceAlgorithmIntegrationTests(unittest.TestCase):
 
         self.assertEqual(signal_count, 2)
         self.assertEqual(repository.save_algorithm_signals.call_count, 2)
+        repository.fetch_recent_human_candle_history.assert_called_once_with(
+            "EUR/USD",
+            10,
+            opened,
+            source="ibkr",
+        )
         random_save = repository.save_algorithm_signals.call_args_list[0]
+        simple_save = repository.save_algorithm_signals.call_args_list[1]
         self.assertEqual(
             [signal["signal"] for signal in random_save.args[2]],
             ["LONG", "SHORT"],
         )
+        self.assertEqual(
+            random_save.args[1], market_api.HUMAN_RANDOM_STRATEGY_NAME
+        )
+        self.assertEqual(
+            simple_save.args[1], market_api.HUMAN_SIMPLE_STRATEGY_NAME
+        )
+        simple_strategy.evaluate.assert_called_once()
+        self.assertEqual(len(simple_strategy.evaluate.call_args.args[0]), 10)
+        self.assertEqual(random_save.args[3], 6)
+        self.assertEqual(simple_save.args[3], 10)
         self.assertTrue(random_save.kwargs["save_signal_potential"])
         self.assertFalse(random_save.kwargs["enqueue_notification"])
+        self.assertNotIn(
+            market_api.HUMAN_SIMPLE_V1_STRATEGY_NAME,
+            [call.args[1] for call in repository.save_algorithm_signals.call_args_list],
+        )
+        self.assertNotIn(
+            call(
+                "EUR/USD",
+                market_api.HUMAN_SIMPLE_V1_STRATEGY_NAME,
+                ANY,
+            ),
+            repository.has_algorithm_evaluation.call_args_list,
+        )
 
     def test_backfills_human_potential_only_when_source_quotes_exist(self) -> None:
         """Uzupełnia potencjał algorytmów human wyłącznie dla bid/ask."""
@@ -80,16 +110,20 @@ class HumanReferenceAlgorithmIntegrationTests(unittest.TestCase):
 
         legacy_query, legacy_parameters = cursor.execute.call_args_list[0].args
         human_query, human_parameters = cursor.execute.call_args_list[1].args
-        self.assertIn("s.algorithm_name NOT IN (%s, %s)", legacy_query)
+        self.assertEqual(
+            legacy_parameters[-len(market_api.HUMAN_REFERENCE_STRATEGY_NAMES):],
+            market_api.HUMAN_REFERENCE_STRATEGY_NAMES,
+        )
+        self.assertIn("s.algorithm_name NOT IN", legacy_query)
         self.assertIn("INNER JOIN candles_IBKR AS source_candle", human_query)
+        self.assertNotIn(
+            market_api.HUMAN_SIMPLE_V1_STRATEGY_NAME,
+            human_parameters,
+        )
         self.assertIn("source_candle.bid IS NOT NULL", human_query)
         self.assertIn("source_candle.ask IS NOT NULL", human_query)
         self.assertEqual(
-            legacy_parameters[-2:],
-            market_api.HUMAN_REFERENCE_STRATEGY_NAMES,
-        )
-        self.assertEqual(
-            human_parameters, market_api.HUMAN_REFERENCE_STRATEGY_NAMES
+            human_parameters, market_api.HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES
         )
 
     def test_skips_ger30_and_es(self) -> None:
@@ -162,9 +196,9 @@ class HumanReferenceAlgorithmIntegrationTests(unittest.TestCase):
         ):
             saved = repository.save_algorithm_signals(
                 "EUR/USD",
-                market_api.HUMAN_RANDOM_STRATEGY_NAME,
+                market_api.HUMAN_SIMPLE_STRATEGY_NAME,
                 signals,
-                1,
+                10,
                 source_timestamp=opened_epoch,
                 save_signal_potential=True,
                 enqueue_notification=False,
@@ -176,6 +210,24 @@ class HumanReferenceAlgorithmIntegrationTests(unittest.TestCase):
         connection.commit.assert_called_once()
         connection.rollback.assert_not_called()
         connection.close.assert_called_once()
+
+    def test_disabled_v1_cannot_write_signals_or_potential(self) -> None:
+        repository = object.__new__(market_api.MarketDataRepository)
+        repository.database_settings = {}
+
+        with patch.object(market_api.mysql.connector, "connect") as connect:
+            with self.assertRaisesRegex(ValueError, "nieaktywny"):
+                repository.save_algorithm_signals(
+                    "EUR/USD",
+                    market_api.HUMAN_SIMPLE_V1_STRATEGY_NAME,
+                    [],
+                    6,
+                    source_timestamp=1,
+                    save_signal=True,
+                    save_signal_potential=True,
+                )
+
+        connect.assert_not_called()
 
     def test_saves_human_signals_without_potential_when_quotes_are_missing(
         self,

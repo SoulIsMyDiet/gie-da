@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from human.models import Candle  # noqa: E402
 from human.random.randomStrategyV1 import RandomStrategyV1  # noqa: E402
 from human.simple.simpleStrategyV1 import SimpleStrategyV1  # noqa: E402
+from human.simple.simpleStrategyV2 import SimpleStrategyV2  # noqa: E402
 
 
 class FixedRandomSource:
@@ -97,6 +98,54 @@ class SimpleStrategyV1Tests(unittest.TestCase):
         )
 
         self.assertEqual(strategy.evaluate(candles[:5]), ())
+        self.assertEqual(strategy.evaluate(candles), ())
+        candles[-1] = Candle(
+            timestamp=candles[-1].timestamp + timedelta(minutes=1),
+            open=candles[-1].open,
+            high=candles[-1].high,
+            low=candles[-1].low,
+            close=candles[-1].close,
+        )
+        self.assertEqual(strategy.evaluate(candles), ())
+
+
+class SimpleStrategyV2Tests(unittest.TestCase):
+    """Sprawdza identyczne reguły V1 na dziesięciu świecach."""
+
+    def test_requires_ten_candles_and_keeps_v1_trend_conditions(self) -> None:
+        candles = build_candles(
+            [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+            [12, 12, 12, 12, 12, 12, 12, 12, 12, 12],
+        )
+
+        self.assertEqual(SimpleStrategyV2().evaluate(candles[:9]), ())
+        self.assertEqual(
+            SimpleStrategyV2().evaluate(candles),
+            ("LONG", "SHORT"),
+        )
+        self.assertEqual(
+            SimpleStrategyV1().evaluate(candles[:6]),
+            ("LONG", "SHORT"),
+        )
+
+    def test_emits_signals_for_nondecreasing_highs(self) -> None:
+        candles = build_candles(
+            [2] * 10,
+            list(range(5, 15)),
+        )
+
+        self.assertEqual(
+            SimpleStrategyV2().evaluate(candles),
+            ("LONG", "SHORT"),
+        )
+
+    def test_rejects_nonmatching_patterns_and_candle_gaps(self) -> None:
+        strategy = SimpleStrategyV2()
+        candles = build_candles(
+            [2, 1, 2, 1, 2, 1, 2, 1, 2, 1],
+            [10, 11, 10, 11, 10, 11, 10, 11, 10, 11],
+        )
+
         self.assertEqual(strategy.evaluate(candles), ())
         candles[-1] = Candle(
             timestamp=candles[-1].timestamp + timedelta(minutes=1),

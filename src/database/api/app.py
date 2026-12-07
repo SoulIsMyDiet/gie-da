@@ -2223,7 +2223,8 @@ class MarketDataRepository:
                 IF NEW.`signal` IN ('long', 'short')
                     AND NEW.algorithm_name NOT IN (
                         'human/randomStrategyV1',
-                        'human/simpleStrategyV1'
+                        'human/simpleStrategyV1',
+                        'human/simpleStrategyV2'
                     ) THEN
                     INSERT IGNORE INTO ai_verification_jobs (signal_id)
                     VALUES (NEW.id);
@@ -2713,7 +2714,9 @@ class MarketDataRepository:
                     SECOND, s.source_timestamp, '1970-01-01 00:00:00'
                 )
             WHERE s.`signal` IN ('short', 'long')
-                AND s.algorithm_name NOT IN (%s, %s)
+                AND s.algorithm_name NOT IN (
+                    {", ".join(["%s"] * len(HUMAN_REFERENCE_STRATEGY_NAMES))}
+                )
                 AND s.product IN ({product_placeholders})
                 AND (
                     s.id <= {LEGACY_CANDLE_SOURCE_MAX_SIGNAL_ID}
@@ -2725,8 +2728,11 @@ class MarketDataRepository:
             """,
             (*product_parameters, *HUMAN_REFERENCE_STRATEGY_NAMES),
         )
+        active_human_placeholders = ", ".join(
+            "%s" for _ in HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES
+        )
         cursor.execute(
-            """
+            f"""
             INSERT IGNORE INTO signal_potention (signal_id, average_spread)
             SELECT s.id, source_candle.ask - source_candle.bid
             FROM signals AS s
@@ -2739,11 +2745,11 @@ class MarketDataRepository:
                     SECOND, s.source_timestamp, '1970-01-01 00:00:00'
                 )
             WHERE s.`signal` IN ('short', 'long')
-                AND s.algorithm_name IN (%s, %s)
+                AND s.algorithm_name IN ({active_human_placeholders})
                 AND source_candle.bid IS NOT NULL
                 AND source_candle.ask IS NOT NULL
             """,
-            tuple(HUMAN_REFERENCE_STRATEGY_NAMES),
+            tuple(HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES),
         )
 
     def _migrate_candle_timestamps(
@@ -3920,6 +3926,11 @@ class MarketDataRepository:
             RuntimeError: Gdy zapis spójnego outboxa nie powiedzie się logicznie.
             mysql.connector.Error: Gdy zapis do bazy się nie powiedzie.
         """
+        if algorithm_name == HUMAN_SIMPLE_V1_STRATEGY_NAME:
+            raise ValueError(
+                "Algorytm human/simpleStrategyV1 jest nieaktywny "
+                "i nie może zapisywać nowych danych."
+            )
         if isinstance(source_timestamp, bool) or not isinstance(
             source_timestamp, int
         ):
@@ -5584,14 +5595,22 @@ chat_gpt6_btcusd_storage = ChatGPT6BTCUSDSignalStorage(repository)
 claude_btcusd_strategy = ClaudeBTCUSDStrategy()
 claude_btcusd_storage = ClaudeBTCUSDStorage(repository)
 human_random_strategy = human_package.RandomStrategyV1()
-human_simple_strategy = human_package.SimpleStrategyV1()
+human_simple_strategy = human_package.SimpleStrategyV2()
 HUMAN_RANDOM_STRATEGY_NAME = human_package.RANDOM_STRATEGY_NAME
-HUMAN_SIMPLE_STRATEGY_NAME = human_package.SIMPLE_STRATEGY_NAME
+HUMAN_SIMPLE_V1_STRATEGY_NAME = human_package.SIMPLE_V1_STRATEGY_NAME
+HUMAN_SIMPLE_STRATEGY_NAME = human_package.SIMPLE_V2_STRATEGY_NAME
 HUMAN_REFERENCE_STRATEGY_NAMES = (
+    HUMAN_RANDOM_STRATEGY_NAME,
+    HUMAN_SIMPLE_V1_STRATEGY_NAME,
+    HUMAN_SIMPLE_STRATEGY_NAME,
+)
+HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES = (
     HUMAN_RANDOM_STRATEGY_NAME,
     HUMAN_SIMPLE_STRATEGY_NAME,
 )
 HUMAN_REFERENCE_EXCLUDED_SYMBOLS = frozenset({"GER30", "ES"})
+HUMAN_RANDOM_HISTORY_COUNT = 6
+HUMAN_SIMPLE_HISTORY_COUNT = human_package.SIMPLE_V2_CANDLE_COUNT
 strategy_lock = Lock()
 
 
@@ -6531,20 +6550,28 @@ def _process_human_reference_candle(
     repository = request.app.state.repository
     source_timestamp = int(candle_open_time.timestamp())
     pending_strategies = []
-    for strategy_name, strategy in (
-        (HUMAN_RANDOM_STRATEGY_NAME, human_random_strategy),
-        (HUMAN_SIMPLE_STRATEGY_NAME, human_simple_strategy),
+    for strategy_name, strategy, history_count in (
+        (
+            HUMAN_RANDOM_STRATEGY_NAME,
+            human_random_strategy,
+            HUMAN_RANDOM_HISTORY_COUNT,
+        ),
+        (
+            HUMAN_SIMPLE_STRATEGY_NAME,
+            human_simple_strategy,
+            HUMAN_SIMPLE_HISTORY_COUNT,
+        ),
     ):
         if not repository.has_algorithm_evaluation(
             symbol, strategy_name, source_timestamp
         ):
-            pending_strategies.append((strategy_name, strategy))
+            pending_strategies.append((strategy_name, strategy, history_count))
     if not pending_strategies:
         return 0
 
     candle_history = repository.fetch_recent_human_candle_history(
         symbol,
-        6,
+        max(history_count for _, _, history_count in pending_strategies),
         candle_open_time,
         source=source,
     )
@@ -6564,7 +6591,7 @@ def _process_human_reference_candle(
         for candle in candle_history
     ]
     signal_count = 0
-    for strategy_name, strategy in pending_strategies:
+    for strategy_name, strategy, history_count in pending_strategies:
         if strategy_name == HUMAN_RANDOM_STRATEGY_NAME:
             directions = strategy.evaluate(candles[-1])
         else:
@@ -6589,7 +6616,7 @@ def _process_human_reference_candle(
             symbol,
             strategy_name,
             signals,
-            len(candles),
+            min(history_count, len(candles)),
             source_timestamp=source_timestamp,
             record_evaluation=True,
             save_signal=True,

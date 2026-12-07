@@ -20,4 +20,6 @@ ALGORITHM_REGISTRY_SEEDS = (
     ("Grok-45/USDMXNStrategyV1", "Grok 4.5", "USD/MXN", "AI", 1),
     ("HUMAN / RANDOM", "HUMAN", None, "HUMAN", 2),
     ("HUMAN / SIMPLE", "HUMAN", None, "HUMAN", 3),
+    ("human/simpleStrategyV1", "HUMAN", None, "HUMAN", 3),
+    ("human/simpleStrategyV2", "HUMAN", None, "HUMAN", 3),
 )

@@ -255,7 +255,7 @@ def test_initialize_backfills_xau_with_configured_spread():
         repository.initialize()
     calls = [call.args for call in cursor.execute.call_args_list
              if "INSERT IGNORE INTO signal_potention" in call.args[0]]
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert "CASE s.product" in calls[0][0]
     spreads = app.SignalPotentialCalculator.SPREADS_BY_PRODUCT
     expected_xau_pair = ("XAU/USD", spreads["XAU/USD"])
@@ -264,6 +264,8 @@ def test_initialize_backfills_xau_with_configured_spread():
         for index in range(0, 2 * len(spreads), 2)
     )
     assert expected_xau_pair in case_pairs
+    assert "INNER JOIN candles_IBKR AS source_candle" in calls[1][0]
+    assert calls[1][1] == app.HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES
 
 
 def test_initialize_creates_and_seeds_active_prompt():
