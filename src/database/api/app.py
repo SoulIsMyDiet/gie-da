@@ -2673,7 +2673,12 @@ class MarketDataRepository:
     def _sync_signal_potention_spreads(
         self, cursor: mysql.connector.cursor.MySQLCursor
     ) -> None:
-        """Uzupełnia brakujące potencjały bez zmieniania istniejących spreadów."""
+        """Uzupełnia brakujące potencjały bez zmieniania istniejących spreadów.
+
+        Sygnały wzorcowe otrzymują wpis wyłącznie wtedy, gdy świeca źródłowa
+        IBKR zawiera ceny bid i ask. Pozostałe sygnały zachowują dotychczasowe
+        zasady uzupełniania spreadu.
+        """
         configured_spreads = (
             self.signal_potential_calculator.SPREADS_BY_PRODUCT
         )
@@ -2708,6 +2713,7 @@ class MarketDataRepository:
                     SECOND, s.source_timestamp, '1970-01-01 00:00:00'
                 )
             WHERE s.`signal` IN ('short', 'long')
+                AND s.algorithm_name NOT IN (%s, %s)
                 AND s.product IN ({product_placeholders})
                 AND (
                     s.id <= {LEGACY_CANDLE_SOURCE_MAX_SIGNAL_ID}
@@ -2717,7 +2723,27 @@ class MarketDataRepository:
                     )
                 )
             """,
-            product_parameters,
+            (*product_parameters, *HUMAN_REFERENCE_STRATEGY_NAMES),
+        )
+        cursor.execute(
+            """
+            INSERT IGNORE INTO signal_potention (signal_id, average_spread)
+            SELECT s.id, source_candle.ask - source_candle.bid
+            FROM signals AS s
+            INNER JOIN candles_IBKR AS source_candle
+                ON source_candle.symbol = s.product
+                AND DATE_SUB(
+                    source_candle.datetime,
+                    INTERVAL source_candle.utc_offset_minutes MINUTE
+                ) = TIMESTAMPADD(
+                    SECOND, s.source_timestamp, '1970-01-01 00:00:00'
+                )
+            WHERE s.`signal` IN ('short', 'long')
+                AND s.algorithm_name IN (%s, %s)
+                AND source_candle.bid IS NOT NULL
+                AND source_candle.ask IS NOT NULL
+            """,
+            tuple(HUMAN_REFERENCE_STRATEGY_NAMES),
         )
 
     def _migrate_candle_timestamps(
@@ -3829,7 +3855,8 @@ class MarketDataRepository:
             record_evaluation: Czy trwale oznaczyć świecę jako ocenioną.
             save_signal: Czy zapisać rekord również w tabeli ``signals``.
             save_none_signal: Czy zapisać ``NONE`` zamiast tylko ewaluacji.
-            save_signal_potential: Czy zapisać potencjał z rzeczywistym spreadem IBKR.
+            save_signal_potential: Czy zapisać potencjał, jeśli dostępny jest
+                spread z cen bid i ask świecy źródłowej.
             enqueue_notification: Czy po nowym zapisie przygotować dźwięk.
 
         Returns:
@@ -3881,7 +3908,8 @@ class MarketDataRepository:
             record_evaluation: Czy trwale oznaczyć świecę jako ocenioną.
             save_signal: Czy zapisać sygnały w tabeli ``signals``.
             save_none_signal: Czy zapisać ``NONE`` zamiast tylko ewaluacji.
-            save_signal_potential: Czy zapisać potencjał ze spreadem IBKR.
+            save_signal_potential: Czy zapisać potencjał, jeśli dostępny jest
+                spread z cen bid i ask świecy źródłowej.
             enqueue_notification: Czy dodać powiadomienie do outboxa.
 
         Returns:
@@ -4004,6 +4032,11 @@ class MarketDataRepository:
                             cursor, product, source_timestamp
                         )
                         if potential_spread is None:
+                            if (
+                                algorithm_name
+                                in HUMAN_REFERENCE_STRATEGY_NAMES
+                            ):
+                                continue
                             raise ValueError(
                                 "Nie można zapisać potencjału bez spreadu ask-bid "
                                 "świecy źródłowej IBKR."
@@ -5364,25 +5397,27 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 candle_balance_columns = ",\n".join(
-                    f"CAST(`{column_name}` AS CHAR)"
+                    f"CAST(p.`{column_name}` AS CHAR)"
                     for column_name in SINGLE_CANDLE_BALANCE_COLUMNS
                 )
                 cursor.execute(
                     f"""
                     SELECT
-                        CAST(saldo_20_aggr_candles AS CHAR),
-                        CAST(best_candle_20_minute AS CHAR),
-                        CAST(`100zl_deal_20` AS CHAR),
-                        CAST(average_spread AS CHAR),
-                        CAST(best_candle_60_minute AS CHAR),
-                        CAST(saldo_60_aggr_candles AS CHAR),
-                        CAST(`100zl_deal_60` AS CHAR),
-                        CAST(average_saldo_20_minutes AS CHAR),
-                        CAST(average_saldo_60_minutes AS CHAR),
-                        CAST(potential_calculated AS CHAR),
-                        {candle_balance_columns}
-                    FROM signal_potention
-                    WHERE signal_id = %s
+                        CAST(p.saldo_20_aggr_candles AS CHAR),
+                        CAST(p.best_candle_20_minute AS CHAR),
+                        CAST(p.`100zl_deal_20` AS CHAR),
+                        CAST(p.average_spread AS CHAR),
+                        CAST(p.best_candle_60_minute AS CHAR),
+                        CAST(p.saldo_60_aggr_candles AS CHAR),
+                        CAST(p.`100zl_deal_60` AS CHAR),
+                        CAST(p.average_saldo_20_minutes AS CHAR),
+                        CAST(p.average_saldo_60_minutes AS CHAR),
+                        COALESCE(CAST(p.potential_calculated AS CHAR), '0'),
+                        {candle_balance_columns},
+                        CASE WHEN p.signal_id IS NULL THEN '0' ELSE '1' END
+                    FROM signals AS s
+                    LEFT JOIN signal_potention AS p ON p.signal_id = s.id
+                    WHERE s.id = %s
                     """,
                     (signal_id,),
                 )
@@ -5473,6 +5508,10 @@ human_random_strategy = human_package.RandomStrategyV1()
 human_simple_strategy = human_package.SimpleStrategyV1()
 HUMAN_RANDOM_STRATEGY_NAME = human_package.RANDOM_STRATEGY_NAME
 HUMAN_SIMPLE_STRATEGY_NAME = human_package.SIMPLE_STRATEGY_NAME
+HUMAN_REFERENCE_STRATEGY_NAMES = (
+    HUMAN_RANDOM_STRATEGY_NAME,
+    HUMAN_SIMPLE_STRATEGY_NAME,
+)
 HUMAN_REFERENCE_EXCLUDED_SYMBOLS = frozenset({"GER30", "ES"})
 strategy_lock = Lock()
 
@@ -6475,7 +6514,7 @@ def _process_human_reference_candle(
             source_timestamp=source_timestamp,
             record_evaluation=True,
             save_signal=True,
-            save_signal_potential=False,
+            save_signal_potential=True,
             enqueue_notification=False,
         ):
             signal_count += len(signals)

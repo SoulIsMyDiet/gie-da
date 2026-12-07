@@ -121,6 +121,7 @@ struct SignalPotentialDetails {
     std::string averageSaldo20Minutes;
     std::string averageSaldo60Minutes;
     bool potentialCalculated = false;
+    bool potentialAvailable = false;
     std::array<std::string, 60> candleBalances{};
     std::vector<SignalAIVerification> aiVerifications;
 };

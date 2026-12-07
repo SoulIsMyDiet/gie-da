@@ -397,6 +397,15 @@ LONG drawPotentialResultDescriptions(
     HFONT regularFont,
     HFONT boldFont,
     bool shouldDraw) {
+    if (!details.potentialAvailable) {
+        nextLine = drawWrappedParagraph(
+            deviceContext, textBounds, nextLine,
+            {{L"Potencjał nie jest dostępny, ponieważ dla sygnału nie zapisano cen bid i ask.", false}},
+            regularFont, boldFont, WindowScale::size(parent, 2),
+            shouldDraw);
+        return nextLine;
+    }
+
     if (chartWindowMinutes == 20) {
         const bool has20MinuteResult =
             !details.deal100Pln20.empty() &&
@@ -2154,6 +2163,13 @@ void SignalsPage::drawPotentialChart(
     messageBounds.right = std::max(
         messageBounds.left,
         averageBounds.left - WindowScale::size(parent_, 6));
+    if (!details_.potentialAvailable) {
+        DrawTextW(
+            deviceContext,
+            L"Wykres potencjału jest niedostępny bez cen bid i ask.",
+            -1, &messageBounds, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        return;
+    }
     if (!details_.potentialCalculated) {
         DrawTextW(
             deviceContext,

@@ -241,6 +241,7 @@ def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
         "0.00150",
         "1",
         *[str(index) for index in range(1, 61)],
+        "1",
     )
     cursor.fetchone.return_value = expected_values
     repository = MarketDataRepository.__new__(MarketDataRepository)
@@ -250,13 +251,39 @@ def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:
         details = repository.fetch_signal_potential(42)
 
     assert details == expected_values
-    assert len(details) == 70
+    assert len(details) == 71
     query = cursor.execute.call_args.args[0]
     for candle_number in (1, 20, 60):
-        assert f"CAST(`saldo{candle_number}can` AS CHAR)" in query
-    assert "CAST(potential_calculated AS CHAR)" in query
-    assert "CAST(average_saldo_20_minutes AS CHAR)" in query
-    assert "CAST(average_saldo_60_minutes AS CHAR)" in query
+        assert f"CAST(p.`saldo{candle_number}can` AS CHAR)" in query
+    assert "CAST(p.potential_calculated AS CHAR)" in query
+    assert "CAST(p.average_saldo_20_minutes AS CHAR)" in query
+    assert "CAST(p.average_saldo_60_minutes AS CHAR)" in query
+    assert "LEFT JOIN signal_potention AS p ON p.signal_id = s.id" in query
+
+
+def test_signal_potential_returns_unavailable_for_existing_signal_without_quotes(
+) -> None:
+    """Nie zwraca 404 dla sygnału, którego świeca nie ma bid/ask."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchone.return_value = (
+        *([None] * 9),
+        "0",
+        *([None] * 60),
+        "0",
+    )
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        details = repository.fetch_signal_potential(42)
+
+    assert details is not None
+    assert len(details) == 71
+    assert details[9] == "0"
+    assert details[-1] == "0"
+    assert all(value == "" for value in details[:9])
 
 
 def test_signal_ai_verifications_returns_latest_result_for_each_mode() -> None:

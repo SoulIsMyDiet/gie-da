@@ -3019,8 +3019,10 @@ bool CandleHistoryClient::fetchSignalPotential(
     };
     constexpr std::size_t statusFieldIndex = summaryFieldCount;
     constexpr std::size_t candleBalanceStartIndex = statusFieldIndex + 1;
-    constexpr std::size_t detailFieldCount =
+    constexpr std::size_t availabilityFieldIndex =
         candleBalanceStartIndex + candleBalanceCount;
+    constexpr std::size_t detailFieldCount =
+        availabilityFieldIndex + 1;
     std::size_t fieldStart = 0;
     for (std::size_t index = 0; index < detailFieldCount; ++index) {
         const std::size_t fieldEnd = response.find('\t', fieldStart);
@@ -3041,6 +3043,12 @@ bool CandleHistoryClient::fetchSignalPotential(
                 return false;
             }
             receivedDetails.potentialCalculated = value == "1";
+        } else if (index == availabilityFieldIndex) {
+            if (value != "0" && value != "1") {
+                error = "Lokalne API zwróciło nieprawidłowy status potencjału.";
+                return false;
+            }
+            receivedDetails.potentialAvailable = value == "1";
         } else {
             receivedDetails.candleBalances[
                 index - candleBalanceStartIndex] = value;
