@@ -68,6 +68,7 @@ struct SummaryPart {
 constexpr COLORREF summary20MinuteColor = RGB(0, 191, 255);
 constexpr COLORREF summary60MinuteColor = RGB(0, 31, 63);
 constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
+constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
 const std::array<ReportColumnDefinition, 27> reportColumns{{
@@ -200,6 +201,21 @@ void drawCell(HDC deviceContext, const std::wstring& text, RECT bounds) {
     DrawTextW(
         deviceContext, text.c_str(), static_cast<int>(text.size()),
         &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/**
+ * Sprawdza, czy tekst jest dodatnim ID sygnału zapisywanym w bazie.
+ */
+bool isValidSignalId(const std::string& signalId) {
+    return !signalId.empty() && signalId.size() <= 20 &&
+        std::all_of(
+            signalId.begin(), signalId.end(), [](char character) {
+                return character >= '0' && character <= '9';
+            }) &&
+        std::any_of(
+            signalId.begin(), signalId.end(), [](char character) {
+                return character != '0';
+            });
 }
 
 /**
@@ -701,6 +717,147 @@ bool TransactionsPage::handleCommand(
 }
 
 /**
+ * Sprawdza kliknięcie w komórkę zawierającą klikalne ID sygnału.
+ */
+bool TransactionsPage::handleSignalIdClick(
+    POINT point, std::string& signalId) const {
+    std::string clickedSignalId;
+    if (!findSignalIdLink(point, clickedSignalId)) {
+        return false;
+    }
+    signalId = std::move(clickedSignalId);
+    return true;
+}
+
+/**
+ * Ustawia kursor dłoni, gdy znajduje się nad komórką linku ID sygnału.
+ */
+bool TransactionsPage::handleSignalIdSetCursor() const {
+    if (parent_ == nullptr) {
+        return false;
+    }
+    POINT cursorPosition{};
+    if (!GetCursorPos(&cursorPosition) ||
+        !ScreenToClient(parent_, &cursorPosition)) {
+        return false;
+    }
+    std::string signalId;
+    if (!findSignalIdLink(cursorPosition, signalId)) {
+        return false;
+    }
+    HCURSOR handCursor =
+        LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
+    if (handCursor == nullptr) {
+        return false;
+    }
+    SetCursor(handCursor);
+    return true;
+}
+
+/**
+ * Wyznacza komórkę ID sygnału pod kursorem na podstawie geometrii tabeli.
+ */
+bool TransactionsPage::findSignalIdLink(
+    POINT point, std::string& signalId) const {
+    if (
+        parent_ == nullptr || !visible_ || !generated_ || !status_.empty() ||
+        report_.rows.empty() || appliedColumns_.empty()) {
+        return false;
+    }
+
+    const auto signalIdColumn = std::find(
+        appliedColumns_.begin(), appliedColumns_.end(), "signal_id");
+    if (signalIdColumn == appliedColumns_.end()) {
+        return false;
+    }
+    const std::size_t signalIdColumnIndex =
+        static_cast<std::size_t>(
+            std::distance(appliedColumns_.begin(), signalIdColumn));
+
+    RECT clientArea{};
+    if (!GetClientRect(parent_, &clientArea)) {
+        return false;
+    }
+    RECT tableArea = clientArea;
+    tableArea.top += calculateTableTop(parent_, openFilterLists_);
+    tableArea.bottom = std::max(
+        tableArea.top,
+        static_cast<LONG>(
+            clientArea.bottom - WindowScale::size(parent_, formMargin)));
+
+    std::size_t summaryPartCount = 0;
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        if (index < report_.summary.size() &&
+            !report_.summary[index].empty()) {
+            ++summaryPartCount;
+        }
+        const std::string& columnKey = appliedColumns_[index];
+        if (
+            (columnKey == "deal_20" &&
+             !report_.signalStatusSummary.empty()) ||
+            (columnKey == "deal_60" &&
+             !report_.signalStatus60Summary.empty()) ||
+            (columnKey == "transaction_100zl_deal" &&
+             !report_.transactionStatusSummary.empty())) {
+            ++summaryPartCount;
+        }
+    }
+    const std::size_t summaryLineCount = std::max<std::size_t>(
+        1, (summaryPartCount + 2) / 3);
+    const LONG rowHeight = std::max<LONG>(
+        1, (tableArea.bottom - tableArea.top) /
+               static_cast<LONG>(11 + summaryLineCount));
+    const LONG firstDataRowTop = tableArea.top + rowHeight;
+    if (point.y < firstDataRowTop) {
+        return false;
+    }
+    const std::size_t rowIndex = static_cast<std::size_t>(
+        (point.y - firstDataRowTop) / rowHeight);
+    if (rowIndex >= 10 || rowIndex >= report_.rows.size() ||
+        signalIdColumnIndex >= report_.rows[rowIndex].size()) {
+        return false;
+    }
+
+    int totalWeight = 0;
+    for (const std::string& columnKey : appliedColumns_) {
+        totalWeight += reportColumnWidthWeight(columnKey);
+    }
+    if (totalWeight <= 0) {
+        return false;
+    }
+
+    const LONG totalWidth = tableArea.right - tableArea.left;
+    LONG assignedWidth = 0;
+    LONG signalIdCellLeft = tableArea.left;
+    LONG signalIdCellWidth = 0;
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        const LONG width = index + 1 == appliedColumns_.size()
+            ? totalWidth - assignedWidth
+            : totalWidth * reportColumnWidthWeight(appliedColumns_[index]) /
+                totalWeight;
+        if (index == signalIdColumnIndex) {
+            signalIdCellWidth = width;
+            break;
+        }
+        signalIdCellLeft += width;
+        assignedWidth += width;
+    }
+    const LONG padding = WindowScale::size(parent_, 4);
+    RECT linkCell{
+        signalIdCellLeft + padding,
+        firstDataRowTop + static_cast<LONG>(rowIndex) * rowHeight,
+        signalIdCellLeft + signalIdCellWidth - padding,
+        firstDataRowTop + static_cast<LONG>(rowIndex + 1) * rowHeight};
+    const std::string& value =
+        report_.rows[rowIndex][signalIdColumnIndex];
+    if (!isValidSignalId(value) || !PtInRect(&linkCell, point)) {
+        return false;
+    }
+    signalId = value;
+    return true;
+}
+
+/**
  * Rozmieszcza daty, siatkę filtrów, otwarte listy opcji i przyciski nawigacji.
  */
 void TransactionsPage::positionControls() {
@@ -954,6 +1111,15 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         ErrorLogger::warning(
             "Nie udało się utworzyć pogrubionej czcionki tabeli.");
     }
+    HFONT signalIdLinkFont = CreateFontW(
+        -WindowScale::size(parent_, 10), 0, 0, 0, FW_NORMAL,
+        FALSE, TRUE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (signalIdLinkFont == nullptr) {
+        ErrorLogger::warning(
+            "Nie udało się utworzyć czcionki linku ID sygnału.");
+    }
     HFONT argumentsFont = CreateFontW(
         -WindowScale::size(parent_, 8), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -1201,7 +1367,11 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 rowTop + rowHeight};
             COLORREF valueColor = RGB(0, 0, 0);
             const std::string& columnKey = appliedColumns_[columnIndex];
-            if (
+            const bool signalIdLink =
+                columnKey == "signal_id" && isValidSignalId(value);
+            if (signalIdLink) {
+                valueColor = signalIdLinkColor;
+            } else if (
                 columnKey == "saldo_20_aggr_candles" ||
                 columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
@@ -1236,7 +1406,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnKey == averageSaldo60ColumnKey ||
                 columnKey == "transaction_saldo" ||
                 columnKey == "transaction_100zl_deal";
-            if (emphasizeValue && emphasizedFont != nullptr) {
+            if (signalIdLink && signalIdLinkFont != nullptr) {
+                SelectObject(deviceContext, signalIdLinkFont);
+            } else if (emphasizeValue && emphasizedFont != nullptr) {
                 SelectObject(deviceContext, emphasizedFont);
             }
             if (
@@ -1336,6 +1508,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     }
     if (emphasizedFont != nullptr) {
         DeleteObject(emphasizedFont);
+    }
+    if (signalIdLinkFont != nullptr) {
+        DeleteObject(signalIdLinkFont);
     }
     DeleteObject(tableFont);
 }

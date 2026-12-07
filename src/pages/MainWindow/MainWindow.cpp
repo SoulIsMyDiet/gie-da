@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <windowsx.h>
 
 #include "DailySentencePicker.h"
 #include "ErrorLogger.h"
@@ -278,6 +279,21 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case WM_LBUTTONUP: {
+            std::string signalId;
+            const POINT clickPoint{
+                GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (transactionsPage_.handleSignalIdClick(
+                    clickPoint, signalId)) {
+                onNavigationClicked(signalsButtonId);
+                if (!signalsPage_.openDetailsBySignalId(signalId)) {
+                    ErrorLogger::warning(
+                        "Nie można otworzyć szczegółów dla ID sygnału.");
+                }
+                return 0;
+            }
+            break;
+        }
         case WM_MOUSEWHEEL:
             if (todoView_.handleMouseWheel(
                     GET_WHEEL_DELTA_WPARAM(wParam))) {
@@ -287,6 +303,11 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case WM_SETCURSOR:
             if (todoView_.handleSetCursor(
                     reinterpret_cast<HWND>(wParam))) {
+                return TRUE;
+            }
+            if (
+                reinterpret_cast<HWND>(wParam) == handle_ &&
+                transactionsPage_.handleSignalIdSetCursor()) {
                 return TRUE;
             }
             break;

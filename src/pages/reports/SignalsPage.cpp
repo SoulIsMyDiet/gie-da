@@ -1010,6 +1010,54 @@ bool SignalsPage::isVisible() const {
 }
 
 /**
+ * Pobiera pojedynczy wpis raportu i otwiera go w istniejącym panelu szczegółów.
+ */
+bool SignalsPage::openDetailsBySignalId(const std::string& signalId) {
+    if (
+        signalId.empty() || signalId.size() > 20 ||
+        !std::all_of(
+            signalId.begin(), signalId.end(), [](char character) {
+                return character >= '0' && character <= '9';
+            }) ||
+        std::all_of(
+            signalId.begin(), signalId.end(), [](char character) {
+                return character == '0';
+            })) {
+        return false;
+    }
+
+    std::vector<SignalReportEntry> receivedSignals;
+    SignalReportSummary receivedSummary;
+    bool receivedHasNextPage = false;
+    std::size_t receivedPageCount = 1;
+    std::string error;
+    const std::map<std::string, std::vector<std::string>> signalFilter{
+        {"signal_id", {signalId}}
+    };
+    if (!CandleHistoryClient::fetchSignalPage(
+            "", "", 0, signalFilter, receivedSignals, receivedSummary,
+            receivedHasNextPage, receivedPageCount, error)) {
+        ErrorLogger::error(error);
+        resetDetails();
+        detailsStatus_ = std::move(error);
+        detailsVisible_ = true;
+    } else if (
+        receivedSignals.size() != 1 ||
+        receivedSignals.front().id != signalId) {
+        resetDetails();
+        detailsStatus_ = "Nie odnaleziono sygnału o podanym identyfikatorze.";
+        detailsVisible_ = true;
+    } else {
+        openDetails(receivedSignals.front());
+    }
+
+    positionControls();
+    updateControls();
+    InvalidateRect(parent_, nullptr, TRUE);
+    return true;
+}
+
+/**
  * Obsługuje nawigację, szczegóły sygnałów i rozwijanie powodów decyzji AI.
  */
 bool SignalsPage::handleCommand(int controlId, int notificationCode) {
@@ -2025,6 +2073,22 @@ void SignalsPage::destroyAIReasonControls() {
  * Pobiera wyniki sygnału wybranego z tabeli i przełącza widok na szczegóły.
  */
 void SignalsPage::openDetails(std::size_t signalIndex) {
+    if (signalIndex >= signals_.size()) {
+        resetDetails();
+        detailsStatus_ = "Nie można odnaleźć wybranego sygnału.";
+        ErrorLogger::warning(detailsStatus_);
+        detailsVisible_ = true;
+        positionControls();
+        return;
+    }
+
+    openDetails(signals_[signalIndex]);
+}
+
+/**
+ * Czyści poprzedni widok szczegółów przed otwarciem kolejnego sygnału.
+ */
+void SignalsPage::resetDetails() {
     chartWindowMinutes_ = 20;
     aiVerificationsVisible_ = false;
     if (aiVerificationToggleButton_ != nullptr) {
@@ -2038,28 +2102,27 @@ void SignalsPage::openDetails(std::size_t signalIndex) {
     detailsAlgorithmName_.clear();
     detailsSignalDirection_.clear();
     detailsProduct_.clear();
-    if (signalIndex >= signals_.size()) {
-        detailsStatus_ = "Nie można odnaleźć wybranego sygnału.";
-        ErrorLogger::warning(detailsStatus_);
-        detailsVisible_ = true;
-        positionControls();
-        return;
-    }
+}
 
-    detailsSignalDatetime_ = signals_[signalIndex].datetime;
-    detailsAlgorithmName_ = signals_[signalIndex].algorithmName;
-    detailsSignalDirection_ = signals_[signalIndex].direction;
-    detailsProduct_ = signals_[signalIndex].product;
+/**
+ * Pobiera dane dodatkowe i wyświetla szczegóły istniejącego wpisu sygnału.
+ */
+void SignalsPage::openDetails(const SignalReportEntry& signal) {
+    resetDetails();
+    detailsSignalDatetime_ = signal.datetime;
+    detailsAlgorithmName_ = signal.algorithmName;
+    detailsSignalDirection_ = signal.direction;
+    detailsProduct_ = signal.product;
     SignalPotentialDetails receivedDetails;
     std::string error;
     if (!CandleHistoryClient::fetchSignalPotential(
-            signals_[signalIndex].id, receivedDetails, error)) {
+            signal.id, receivedDetails, error)) {
         ErrorLogger::error(error);
         detailsStatus_ = std::move(error);
     } else {
         std::vector<SignalAIVerification> aiVerifications;
         if (!CandleHistoryClient::fetchSignalAIVerifications(
-                signals_[signalIndex].id, aiVerifications, error)) {
+                signal.id, aiVerifications, error)) {
             ErrorLogger::error(error);
             detailsStatus_ = std::move(error);
         } else {

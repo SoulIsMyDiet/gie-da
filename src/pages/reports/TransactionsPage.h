@@ -56,6 +56,20 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
+     * Sprawdza kliknięcie w prawidłowe ID sygnału z bieżącej strony.
+     * @param point Pozycja kliknięcia względem okna aplikacji.
+     * @param signalId Otrzymuje kliknięty identyfikator.
+     * @return true, jeśli kliknięto aktywny link do sygnału.
+     */
+    bool handleSignalIdClick(POINT point, std::string& signalId) const;
+
+    /**
+     * Ustawia kursor dłoni, gdy znajduje się nad linkiem ID sygnału.
+     * @return true, jeśli kursor został zmieniony.
+     */
+    bool handleSignalIdSetCursor() const;
+
+    /**
      * Dopasowuje układ i czcionki kontrolek do rozmiaru okna.
      * @return Brak (funkcja zmienia położenie kontrolek).
      */
@@ -122,6 +136,15 @@ private:
      * @return Brak (funkcja aktualizuje właściwości kontrolek).
      */
     void updateControls();
+
+    /**
+     * Znajduje link ID sygnału pod wskazanym punktem okna.
+     * @param point Pozycja względem okna aplikacji.
+     * @param signalId Otrzymuje identyfikator, jeśli punkt wskazuje link.
+     * @return true, jeśli punkt znajduje się nad prawidłowym linkiem.
+     */
+    bool findSignalIdLink(
+        POINT point, std::string& signalId) const;
 
     HWND parent_ = nullptr;
     HWND fromDateLabel_ = nullptr;

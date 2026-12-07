@@ -5146,6 +5146,23 @@ class MarketDataRepository:
         report_filters = filters or {}
         conditions = []
         query_values: list[Any] = []
+        selected_signal_ids = report_filters.get("signal_id", [])
+        if selected_signal_ids:
+            if any(
+                not isinstance(signal_id, str)
+                or not signal_id
+                or len(signal_id) > 20
+                or not signal_id.isascii()
+                or not signal_id.isdigit()
+                or int(signal_id) < 1
+                for signal_id in selected_signal_ids
+            ):
+                raise ValueError("Filtr ID sygnału zawiera nieprawidłową wartość.")
+            placeholders = ", ".join(
+                "%s" for _ in selected_signal_ids
+            )
+            conditions.append(f"s.id IN ({placeholders})")
+            query_values.extend(selected_signal_ids)
         if start_date is not None and end_date is not None:
             conditions.extend(["s.`datetime` >= %s", "s.`datetime` < %s"])
             query_values.extend(
@@ -8516,6 +8533,7 @@ def signal_report(
     signal_direction: list[str] = Query(default=[]),
     average_saldo_20_sign: list[str] = Query(default=[]),
     max_profit_20_sign: list[str] = Query(default=[]),
+    signal_id: list[str] = Query(default=[]),
 ) -> Response:
     """Zwraca filtrowane sygnały wraz z decyzjami AI jako dane TSV."""
     try:
@@ -8538,6 +8556,7 @@ def signal_report(
                     "signal_direction": signal_direction,
                     "average_saldo_20_sign": average_saldo_20_sign,
                     "max_profit_20_sign": max_profit_20_sign,
+                    "signal_id": signal_id,
                 },
             )
         )

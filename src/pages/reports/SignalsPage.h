@@ -37,6 +37,13 @@ public:
     bool isVisible() const;
 
     /**
+     * Pobiera i otwiera szczegóły wskazanego sygnału w istniejącym widoku.
+     * @param signalId Dodatni identyfikator sygnału zapisany jako tekst.
+     * @return true, jeśli identyfikator miał poprawny format i obsłużono żądanie.
+     */
+    bool openDetailsBySignalId(const std::string& signalId);
+
+    /**
      * Obsługuje filtry, generowanie raportu i zmianę strony.
      * @param controlId Identyfikator klikniętej kontrolki.
      * @param notificationCode Kod powiadomienia Windows.
@@ -86,6 +93,16 @@ private:
      * Pobiera wyniki dla wybranego sygnału i otwiera jego widok szczegółów.
      */
     void openDetails(std::size_t signalIndex);
+
+    /**
+     * Otwiera widok szczegółów dla wpisu pobranego z raportu sygnałów.
+     */
+    void openDetails(const SignalReportEntry& signal);
+
+    /**
+     * Czyści poprzedni widok szczegółów przed otwarciem kolejnego sygnału.
+     */
+    void resetDetails();
 
     /**
      * Tworzy niezależny przycisk i przewijany opis dla każdego wyniku AI.

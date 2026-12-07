@@ -180,6 +180,21 @@ def test_signal_report_endpoint_includes_total_page_count() -> None:
     repository.fetch_signal_page.assert_called_once()
 
 
+def test_signal_report_endpoint_forwards_signal_id_filter() -> None:
+    """Przekazuje ID linku do istniejącego raportu sygnałów."""
+    repository = Mock()
+    repository.fetch_signal_page.return_value = ([], False, 1, "", "")
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+
+    response = signal_report(request, page=0, signal_id=["42"])
+
+    assert response.status_code == 200
+    filters = repository.fetch_signal_page.call_args.args[3]
+    assert filters["signal_id"] == ["42"]
+
+
 def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() -> None:
     """Filtruje sygnały po datach, opcjach i dodatnim wyniku obejmującym zero."""
     connection = Mock()
@@ -257,6 +272,47 @@ def test_signal_report_filters_direction_and_strict_stat_signs() -> None:
         13,
         0,
     )
+
+
+def test_signal_report_can_fetch_a_specific_signal_id() -> None:
+    """Filtr ID zwraca wpis wskazanego sygnału przez istniejący raport."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_signal_page(
+            0,
+            filters={"signal_id": ["987654"]},
+        )
+
+    query, parameters = cursor.execute.call_args.args
+    assert "s.id IN (%s)" in query
+    assert parameters == (GROK45_V2_STRATEGY_NAME, "987654", 13, 0)
+
+
+def test_signal_report_rejects_invalid_signal_id_filter() -> None:
+    """Odrzuca ID niebędące dodatnią liczbą przed wykonaniem zapytania."""
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect") as connect:
+        try:
+            repository.fetch_signal_page(
+                0,
+                filters={"signal_id": ["42 OR 1=1"]},
+            )
+        except ValueError as error:
+            assert "ID sygnału" in str(error)
+        else:
+            raise AssertionError(
+                "Nieprawidłowy ID sygnału został zaakceptowany."
+            )
+
+    connect.assert_not_called()
 
 
 def test_signal_report_options_returns_distinct_products_and_algorithms() -> None:
