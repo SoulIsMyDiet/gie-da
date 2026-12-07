@@ -171,6 +171,11 @@ Zbuduj aplikację w istniejącym katalogu kompilacji:
 ```powershell
 cmake --build cmake-build-debug
 ```
+wlaczenie aplikacji bez odpalonego clionia
+```powershell
+Start-Process -FilePath ".\cmake-build-debug\gieda.exe"
+```
+
 
 Jeśli PowerShell nie rozpoznaje polecenia `cmake`, uruchom kompilację przez przycisk
 Build w CLion.
