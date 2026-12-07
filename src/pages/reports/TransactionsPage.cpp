@@ -975,9 +975,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             } else if (columnKey == "transaction_status") {
                 label = L"Procent dodatnich transakcji";
             } else if (columnKey == "deal_20") {
-                label = L"Najwyższa wartość sygnału (20 min)";
+                label = L"Najw. wart. sygn. (20 min)";
             } else if (columnKey == "deal_60") {
-                label = L"Wartość sygnału z 60 minut (100 zł)";
+                label = L"Najw. wart. sygn. (60 min)";
             } else if (columnKey == signalDatetimeColumnKey) {
                 label = signalDatetimeColumnLabel;
             } else if (
@@ -1188,6 +1188,30 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnLeft + padding, rowTop,
                 columnLeft + columnWidths[columnIndex] - padding,
                 rowTop + rowHeight};
+            COLORREF valueColor = RGB(0, 0, 0);
+            const std::string& columnKey = appliedColumns_[columnIndex];
+            if (
+                columnKey == "saldo_20_aggr_candles" ||
+                columnKey == "deal_20" ||
+                columnKey == averageSaldo20ColumnKey) {
+                valueColor = summary20MinuteColor;
+            } else if (
+                columnKey == "saldo_60_aggr_candles" ||
+                columnKey == "deal_60" ||
+                columnKey == averageSaldo60ColumnKey) {
+                valueColor = summary60MinuteColor;
+            } else if (
+                columnKey == "transaction_saldo" ||
+                columnKey == "transaction_100zl_deal") {
+                valueColor = defaultSummaryColor;
+            } else if (columnKey == "ai_decision") {
+                if (value == "accept" || value == "ACCEPT") {
+                    valueColor = RGB(0, 128, 0);
+                } else if (value == "decline" || value == "DECLINE") {
+                    valueColor = RGB(200, 0, 0);
+                }
+            }
+            SetTextColor(deviceContext, valueColor);
             if (
                 appliedColumns_[columnIndex] ==
                     "ai_decision_reason_msg" &&
@@ -1202,6 +1226,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             } else {
                 drawCell(deviceContext, wideValue, cell);
             }
+            SetTextColor(deviceContext, RGB(0, 0, 0));
             columnLeft += columnWidths[columnIndex];
         }
     }
