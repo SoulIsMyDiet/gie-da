@@ -76,7 +76,7 @@ constexpr std::array<IBKRInstrumentDefinition, 8> ibkrInstrumentRegistry{{
     // Świece rynku krypto wymagają typu AGGTRADES w IBKR.
     {
         9256, 0, "BTC/USD", "BTC", "CRYPTO", "PAXOS", "USD", "AGGTRADES",
-        false},
+        false, false, 1, true},
     {9257, 0, "AAPL", "AAPL", "STK", "SMART", "USD", "TRADES", true},
     // Dane indeksowe DAX pobieramy z opóźnionego strumienia IBKR.
     {
@@ -89,9 +89,9 @@ constexpr std::array<IBKRInstrumentDefinition, 8> ibkrInstrumentRegistry{{
 }};
 
 /**
- * Zwraca identyfikatory trzech serii wymaganych do kompletnej świecy.
+ * Zwraca identyfikatory świecy oraz skonfigurowanych serii BID i ASK.
  * @param instrument Konfiguracja instrumentu odczytywanego cyklicznie.
- * @return Identyfikatory żądań OHLC, BID i ASK.
+ * @return Identyfikatory żądań OHLC, BID i ASK; brakujące serie mają ID 0.
  */
 std::array<int, 3> historicalPollRequestIds(
     const IBKRInstrumentDefinition& instrument) {
@@ -998,6 +998,9 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
     const std::string symbol = instrument->databaseSymbol;
     bool shouldSaveCandle = false;
     bool missingMatchingCandle = false;
+    const bool requiresQuotes =
+        instrument->bidHistoricalRequestId != 0 ||
+        instrument->askHistoricalRequestId != 0;
     {
         const std::lock_guard<std::mutex> lock(statusMutex_);
         const auto pendingRequests =
@@ -1015,12 +1018,13 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
         if (candles != historicalPollCandlesBySymbol_.end()) {
             for (const auto& [timestampUtc, candleParts] : candles->second) {
                 if (!candleParts.candleAvailable ||
-                    !candleParts.bidAvailable ||
-                    !candleParts.askAvailable ||
-                    !std::isfinite(candleParts.bid) ||
-                    !std::isfinite(candleParts.ask) ||
-                    candleParts.bid <= 0.0 ||
-                    candleParts.ask < candleParts.bid ||
+                    (requiresQuotes &&
+                     (!candleParts.bidAvailable ||
+                      !candleParts.askAvailable ||
+                      !std::isfinite(candleParts.bid) ||
+                      !std::isfinite(candleParts.ask) ||
+                      candleParts.bid <= 0.0 ||
+                      candleParts.ask < candleParts.bid)) ||
                     (latestCompleteCandle != nullptr &&
                      timestampUtc <= latestTimestampUtc)) {
                     continue;
@@ -1032,10 +1036,12 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
 
         if (latestCompleteCandle != nullptr) {
             IBKRCandleData candle = latestCompleteCandle->candle;
-            candle.bidAvailable = true;
-            candle.bid = latestCompleteCandle->bid;
-            candle.askAvailable = true;
-            candle.ask = latestCompleteCandle->ask;
+            if (requiresQuotes) {
+                candle.bidAvailable = true;
+                candle.bid = latestCompleteCandle->bid;
+                candle.askAvailable = true;
+                candle.ask = latestCompleteCandle->ask;
+            }
 
             const auto lastCompleted =
                 lastCompletedCandleTimestampBySymbol_.find(symbol);
@@ -1060,8 +1066,11 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
 
     if (missingMatchingCandle) {
         ErrorLogger::warning(
-            "IBKR nie zwróciło wspólnej świecy OHLC, BID i ASK dla " +
-            symbol + "; pominięto zapis tej serii.");
+            requiresQuotes
+                ? "IBKR nie zwróciło wspólnej świecy OHLC, BID i ASK dla " +
+                      symbol + "; pominięto zapis tej serii."
+                : "IBKR nie zwróciło świecy OHLC dla " + symbol +
+                      "; pominięto zapis tej serii.");
     }
     if (shouldSaveCandle) {
         persistNextCompletedCandle();
@@ -1289,7 +1298,10 @@ void IBGatewayClient::runConnection(
                                 if (pollInProgress) {
                                     for (const int requestId :
                                          historicalPollRequestIds(instrument)) {
-                                        client->cancelHistoricalData(requestId);
+                                        if (requestId != 0) {
+                                            client->cancelHistoricalData(
+                                                requestId);
+                                        }
                                     }
                                 }
                             }
@@ -1346,7 +1358,9 @@ void IBGatewayClient::runConnection(
                                     pendingRequests.clear();
                                     for (const int requestId :
                                          historicalPollRequestIds(instrument)) {
-                                        pendingRequests.insert(requestId);
+                                        if (requestId != 0) {
+                                            pendingRequests.insert(requestId);
+                                        }
                                     }
                                     shouldPoll = true;
                                 }
@@ -1372,13 +1386,19 @@ void IBGatewayClient::runConnection(
                                         false,
                                         TagValueListSPtr());
                                 };
-                            requestHistoricalSeries(
-                                instrument.historicalRequestId,
-                                instrument.whatToShow);
-                            requestHistoricalSeries(
-                                instrument.bidHistoricalRequestId, "BID");
-                            requestHistoricalSeries(
-                                instrument.askHistoricalRequestId, "ASK");
+                            if (instrument.historicalRequestId != 0) {
+                                requestHistoricalSeries(
+                                    instrument.historicalRequestId,
+                                    instrument.whatToShow);
+                            }
+                            if (instrument.bidHistoricalRequestId != 0) {
+                                requestHistoricalSeries(
+                                    instrument.bidHistoricalRequestId, "BID");
+                            }
+                            if (instrument.askHistoricalRequestId != 0) {
+                                requestHistoricalSeries(
+                                    instrument.askHistoricalRequestId, "ASK");
+                            }
                             continue;
                         }
                         if (historicalRequestsStarted[index]) {
