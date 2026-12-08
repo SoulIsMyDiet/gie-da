@@ -1,5 +1,7 @@
 fastapi==0.115.12
+exchange-calendars==4.13.4
 mysql-connector-python==9.2.0
 numpy==2.2.4
 pandas==2.2.3
+pandas-market-calendars==5.2.4
 uvicorn[standard]==0.34.0

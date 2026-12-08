@@ -549,6 +549,7 @@ GROK45_CPP_STRATEGY_NAME = "Grok-45/EURUSDC++StrategyV1"
 from market_products import (  # noqa: E402
     get_monitored_symbols,
     get_open_symbols,
+    get_stale_candle_threshold_minutes,
     is_ibkr_product,
     is_market_open,
     is_monitored_product,
@@ -2906,6 +2907,147 @@ class MarketDataRepository:
         finally:
             if cursor is not None:
                 cursor.close()
+            connection.close()
+
+    def has_ibkr_candle(self, candle: IBKRCandleRecord) -> bool:
+        """Sprawdza, czy baza zawiera dokładnie przekazaną świecę IBKR.
+
+        Args:
+            candle: Świeca, której trwały zapis ma zostać zweryfikowany.
+
+        Returns:
+            True, jeśli rekord ma ten sam symbol, czas i wartości danych.
+
+        Raises:
+            mysql.connector.Error: Gdy odczyt z bazy danych się nie powiedzie.
+        """
+        local_datetime = candle.datetime.astimezone(
+            WARSAW_TIME_ZONE
+        ).replace(tzinfo=None)
+        offset_minutes = int(
+            candle.datetime.astimezone(WARSAW_TIME_ZONE)
+            .utcoffset()
+            .total_seconds()
+            // 60
+        )
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT 1
+                    FROM candles_IBKR
+                    WHERE symbol = %s
+                        AND datetime = %s
+                        AND utc_offset_minutes = %s
+                        AND open = %s
+                        AND high = %s
+                        AND low = %s
+                        AND close = %s
+                        AND volume <=> %s
+                        AND bid <=> %s
+                        AND ask <=> %s
+                    LIMIT 1
+                    """,
+                    (
+                        candle.symbol,
+                        local_datetime,
+                        offset_minutes,
+                        candle.open,
+                        candle.high,
+                        candle.low,
+                        candle.close,
+                        candle.volume,
+                        candle.bid,
+                        candle.ask,
+                    ),
+                )
+                return cursor.fetchone() is not None
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_latest_ibkr_candle_times(self) -> dict[str, datetime]:
+        """Pobiera ostatni znacznik UTC z tabeli świec IBKR dla symboli.
+
+        Returns:
+            Mapę symbolu na ostatni zapisany czas UTC.
+
+        Raises:
+            mysql.connector.Error: Gdy zapytanie do bazy danych się nie powiedzie.
+        """
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT
+                        symbol,
+                        MAX(TIMESTAMPADD(
+                            MINUTE,
+                            -utc_offset_minutes,
+                            datetime
+                        )) AS latest_utc
+                    FROM candles_IBKR
+                    GROUP BY symbol
+                    """
+                )
+                latest_by_symbol = {}
+                for symbol, latest_time in cursor.fetchall():
+                    if latest_time.tzinfo is None:
+                        latest_time = latest_time.replace(tzinfo=timezone.utc)
+                    else:
+                        latest_time = latest_time.astimezone(timezone.utc)
+                    latest_by_symbol[str(symbol)] = latest_time
+                return latest_by_symbol
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_latest_ibkr_candle_time(
+        self, symbol: str
+    ) -> datetime | None:
+        """Pobiera ostatnią świecę UTC jednego symbolu z indeksem bazy.
+
+        Args:
+            symbol: Symbol produktu z tabeli ``candles_IBKR``.
+
+        Returns:
+            Czas ostatniej świecy UTC albo None, jeśli symbol nie ma danych.
+
+        Raises:
+            mysql.connector.Error: Gdy zapytanie do bazy danych się nie powiedzie.
+        """
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT MAX(TIMESTAMPADD(
+                        MINUTE,
+                        -utc_offset_minutes,
+                        datetime
+                    ))
+                    FROM candles_IBKR
+                    WHERE symbol = %s
+                    """,
+                    (symbol,),
+                )
+                row = cursor.fetchone()
+                if row is None or row[0] is None:
+                    return None
+                latest_time = row[0]
+                if latest_time.tzinfo is None:
+                    return latest_time.replace(tzinfo=timezone.utc)
+                return latest_time.astimezone(timezone.utc)
+            finally:
+                cursor.close()
+        finally:
             connection.close()
 
     def save_ibkr_candles(self, candles: list[IBKRCandleRecord]) -> int:
@@ -5628,7 +5770,157 @@ HUMAN_ACTIVE_REFERENCE_STRATEGY_NAMES = (
 HUMAN_REFERENCE_EXCLUDED_SYMBOLS = frozenset({"GER30", "ES"})
 HUMAN_RANDOM_HISTORY_COUNT = 6
 HUMAN_SIMPLE_HISTORY_COUNT = human_package.SIMPLE_V2_CANDLE_COUNT
+IBKR_FRESHNESS_CHECK_INTERVAL_SECONDS = 60
+IBKR_FRESHNESS_SCAN_WINDOW = timedelta(days=14)
 strategy_lock = Lock()
+
+
+class IBKRCandleFreshnessMonitor:
+    """Wykrywa brak zapisanych świec w aktywnych minutach sesji IBKR."""
+
+    def __init__(self, repository: MarketDataRepository) -> None:
+        """Przygotowuje monitor odczytujący ostatni zapis każdego symbolu.
+
+        Args:
+            repository: Repozytorium odczytujące ostatnie czasy świec IBKR.
+        """
+        self._repository = repository
+        self._started_at = datetime.now(timezone.utc)
+        self._stale_symbols: set[str] = set()
+        self._stop_event = Event()
+        self._thread = Thread(
+            target=self._run,
+            name="ibkr-candle-freshness",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        """Uruchamia cykliczne sprawdzanie świeżości świec.
+
+        Raises:
+            RuntimeError: Gdy wątek monitora został już uruchomiony.
+        """
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Zatrzymuje monitor i czeka na zakończenie bieżącego odczytu.
+
+        Returns:
+            None.
+        """
+        self._stop_event.set()
+        self._thread.join(timeout=IBKR_FRESHNESS_CHECK_INTERVAL_SECONDS + 5)
+        if self._thread.is_alive():
+            logger.error(
+                "Monitor świeżości świec IBKR nie zakończył pracy "
+                "w wyznaczonym czasie."
+            )
+
+    def check_once(self, now: datetime | None = None) -> None:
+        """Sprawdza opóźnienie świec względem sesji i zapisuje zmianę stanu.
+
+        Args:
+            now: Czas UTC do testów; domyślnie bieżący czas.
+
+        Raises:
+            mysql.connector.Error: Gdy odczyt ostatnich świec z bazy zawiedzie.
+            ValueError: Gdy czas przekazany do sprawdzenia nie ma strefy.
+        """
+        check_time = now or datetime.now(timezone.utc)
+        if check_time.tzinfo is None or check_time.utcoffset() is None:
+            raise ValueError("Czas watchdogu musi zawierać strefę czasową.")
+        check_time = check_time.astimezone(timezone.utc)
+        latest_by_symbol = self._repository.fetch_latest_ibkr_candle_times()
+
+        for symbol in get_monitored_symbols():
+            last_saved = latest_by_symbol.get(symbol)
+            reference_time = last_saved or self._started_at
+            stale_threshold = get_stale_candle_threshold_minutes(symbol)
+            missing_minutes = self._missing_expected_minutes(
+                symbol,
+                reference_time,
+                check_time,
+                stale_threshold,
+            )
+            if len(missing_minutes) >= stale_threshold:
+                if symbol not in self._stale_symbols:
+                    self._stale_symbols.add(symbol)
+                    logger.error(
+                        "Watchdog IBKR: brak %s kolejnych świec M1 dla %s "
+                        "w aktywnej sesji; ostatnia oczekiwana minuta=%s, "
+                        "ostatni zapis=%s.",
+                        len(missing_minutes),
+                        symbol,
+                        missing_minutes[0].isoformat(),
+                        (
+                            last_saved.isoformat()
+                            if last_saved is not None
+                            else "brak wcześniejszego zapisu"
+                        ),
+                    )
+            elif symbol in self._stale_symbols:
+                self._stale_symbols.remove(symbol)
+                logger.warning(
+                    "Watchdog IBKR: świeżość danych dla %s została "
+                    "przywrócona; ostatni zapis=%s.",
+                    symbol,
+                    (
+                        last_saved.isoformat()
+                        if last_saved is not None
+                        else "brak wcześniejszego zapisu"
+                    ),
+                )
+
+    @staticmethod
+    def _missing_expected_minutes(
+        symbol: str,
+        last_saved: datetime,
+        now: datetime,
+        maximum_count: int,
+    ) -> list[datetime]:
+        """Zwraca brakujące minuty sesji, pomijając przerwy i święta.
+
+        Args:
+            symbol: Symbol produktu określający sesję i kalendarz.
+            last_saved: Czas ostatniej świecy zapisanej w bazie.
+            now: Bieżący czas UTC używany do wyznaczenia świec zakończonych.
+            maximum_count: Maksymalna liczba brakujących minut do policzenia.
+
+        Returns:
+            Brakujące czasy UTC, od najnowszego do najstarszego.
+        """
+        last_complete_minute = (
+            now.replace(second=0, microsecond=0) - timedelta(minutes=2)
+        )
+        scan_start = max(
+            last_saved,
+            now - IBKR_FRESHNESS_SCAN_WINDOW,
+        )
+        missing_minutes = []
+        expected_minute = last_complete_minute
+        while (
+            expected_minute > scan_start
+            and len(missing_minutes) < maximum_count
+        ):
+            if is_market_open(symbol, expected_minute):
+                missing_minutes.append(expected_minute)
+            expected_minute -= timedelta(minutes=1)
+        return missing_minutes
+
+    def _run(self) -> None:
+        """Uruchamia watchdog i loguje błędy bez wyłączania wątku.
+
+        Returns:
+            None.
+        """
+        while not self._stop_event.is_set():
+            try:
+                self.check_once()
+            except Exception:
+                logger.exception(
+                    "Nie udało się sprawdzić świeżości danych IBKR."
+                )
+            self._stop_event.wait(IBKR_FRESHNESS_CHECK_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
@@ -5693,19 +5985,32 @@ async def lifespan(application: FastAPI):
     worker: GrokSP500Worker | None = None
     if is_monitored_product("ES"):
         worker = GrokSP500Worker()
-        worker.start()
     else:
         print("[Startup] Pętla Grok S&P 500 pominięta: ES nie jest monitorowany.")
     application.state.grok_sp500_worker = worker
     ai_verification_worker = AIVerificationWorker(repository)
-    ai_verification_worker.start()
     application.state.ai_verification_worker = ai_verification_worker
+    ibkr_freshness_monitor = IBKRCandleFreshnessMonitor(repository)
+    application.state.ibkr_freshness_monitor = ibkr_freshness_monitor
+    worker_started = False
+    ai_verification_worker_started = False
+    ibkr_freshness_monitor_started = False
     try:
+        if worker is not None:
+            worker.start()
+            worker_started = True
+        ai_verification_worker.start()
+        ai_verification_worker_started = True
+        ibkr_freshness_monitor.start()
+        ibkr_freshness_monitor_started = True
         yield
     finally:
-        if worker is not None:
+        if ibkr_freshness_monitor_started:
+            ibkr_freshness_monitor.stop()
+        if worker_started and worker is not None:
             worker.stop()
-        ai_verification_worker.stop()
+        if ai_verification_worker_started:
+            ai_verification_worker.stop()
 
 
 app = FastAPI(title="gie-da market data API", lifespan=lifespan)
@@ -7093,6 +7398,68 @@ def save_ibkr_candle(candle: IBKRCandleRecord, request: Request) -> Response:
     return _process_live_ibkr_candle(candle, request)
 
 
+@app.post("/api/candles/ibkr/verify", response_class=Response)
+def verify_ibkr_candle(candle: IBKRCandleRecord, request: Request) -> Response:
+    """Potwierdza dokładny zapis świecy po niejednoznacznej odpowiedzi HTTP.
+
+    Args:
+        candle: Świeca, której zapis w bazie ma zostać sprawdzony.
+        request: Żądanie udostępniające repozytorium bazy danych.
+
+    Returns:
+        Tekst ``1`` dla zgodnego rekordu lub ``0`` w przeciwnym razie.
+
+    Raises:
+        HTTPException: Gdy symbol nie jest skonfigurowanym instrumentem.
+        mysql.connector.Error: Gdy nie można odczytać rekordu z bazy.
+    """
+    if not is_monitored_product(candle.symbol):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Instrument {candle.symbol} nie jest skonfigurowany.",
+        )
+    candle_exists = request.app.state.repository.has_ibkr_candle(candle)
+    return Response(
+        content="1\n" if candle_exists else "0\n",
+        media_type="text/plain; charset=utf-8",
+    )
+
+
+@app.get("/api/candles/ibkr/latest", response_class=Response)
+def fetch_latest_ibkr_candle_time(
+    request: Request,
+    symbol: str = Query(min_length=1, max_length=32),
+) -> Response:
+    """Zwraca epokę najnowszej zapisanej świecy dla jednego instrumentu.
+
+    Args:
+        request: Żądanie udostępniające repozytorium bazy danych.
+        symbol: Skonfigurowany symbol instrumentu.
+
+    Returns:
+        Znacznik Unix UTC lub ``0``, jeśli baza nie ma jeszcze świecy.
+
+    Raises:
+        HTTPException: Gdy symbol nie jest skonfigurowanym instrumentem.
+        mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
+    """
+    if not is_monitored_product(symbol):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Instrument {symbol} nie jest skonfigurowany.",
+        )
+    latest_time = (
+        request.app.state.repository.fetch_latest_ibkr_candle_time(symbol)
+    )
+    latest_timestamp = (
+        int(latest_time.timestamp()) if latest_time is not None else 0
+    )
+    return Response(
+        content=f"{latest_timestamp}\n",
+        media_type="text/plain; charset=utf-8",
+    )
+
+
 @app.post("/api/candles/ibkr/batch", response_class=Response)
 def save_ibkr_candle_batch(
     batch: IBKRCandleBatch, request: Request
@@ -7153,6 +7520,8 @@ def _process_live_ibkr_candle(
     claude_xauusd_error = False
     claude_usdjpy_error = False
     claude_eurusd_error = False
+    saved_candle_count = 0
+    signal_save_count = 0
     try:
         with strategy_lock:
             if not request.app.state.strategy_ready:
@@ -7417,6 +7786,19 @@ def _process_live_ibkr_candle(
                 updated_grok45_v2_candles
             )
     except mysql.connector.Error as error:
+        if saved_candle_count:
+            logger.exception(
+                "Błąd MySQL po zapisaniu świecy IBKR %s (%s).",
+                candle.symbol,
+                candle.datetime.isoformat(),
+            )
+            return Response(
+                status_code=503,
+                content=(
+                    f"IBKR_PARTIAL\n{saved_candle_count}\n{signal_save_count}"
+                ),
+                media_type="text/plain; charset=utf-8",
+            )
         logger.error(
             "Błąd MySQL podczas zapisu świecy IBKR %s (%s): %s",
             candle.symbol,
@@ -7428,6 +7810,19 @@ def _process_live_ibkr_candle(
             detail="Nie udało się zapisać świecy w bazie MySQL.",
         ) from error
     except ValueError as error:
+        if saved_candle_count:
+            logger.exception(
+                "Błąd przetwarzania po zapisaniu świecy IBKR %s (%s).",
+                candle.symbol,
+                candle.datetime.isoformat(),
+            )
+            return Response(
+                status_code=503,
+                content=(
+                    f"IBKR_PARTIAL\n{saved_candle_count}\n{signal_save_count}"
+                ),
+                media_type="text/plain; charset=utf-8",
+            )
         raise HTTPException(
             status_code=409,
             detail="Świeca jest nieprawidłowa lub nie zachowuje kolejności czasu.",
@@ -7441,7 +7836,22 @@ def _process_live_ibkr_candle(
             ),
             media_type="text/plain; charset=utf-8",
         )
-    
+    except Exception:
+        if saved_candle_count == 0:
+            raise
+        logger.exception(
+            "Błąd przetwarzania strategii po zapisaniu świecy IBKR %s (%s).",
+            candle.symbol,
+            candle.datetime.isoformat(),
+        )
+        return Response(
+            status_code=503,
+            content=(
+                f"IBKR_PARTIAL\n{saved_candle_count}\n{signal_save_count}"
+            ),
+            media_type="text/plain; charset=utf-8",
+        )
+
     return Response(
         content=f"{saved_candle_count}\n{signal_save_count}\n",
         media_type="text/plain; charset=utf-8",

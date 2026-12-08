@@ -250,6 +250,18 @@ public:
         std::string& error);
 
     /**
+     * Pobiera ostatni zapisany czas świecy IBKR dla instrumentu.
+     * @param symbol Symbol instrumentu skonfigurowanego w lokalnym API.
+     * @param timestampUtc Otrzymuje czas UTC albo zero, jeśli brak świec.
+     * @param error Otrzymuje opis błędu zapytania lub odpowiedzi.
+     * @return true, jeśli API zwróciło poprawny czas.
+     */
+    static bool fetchLatestIbkrCandleTime(
+        const std::string& symbol,
+        std::int64_t& timestampUtc,
+        std::string& error);
+
+    /**
      * Zapisuje paczkę świec IBKR bez uruchamiania algorytmów.
      * @param candles Świece jednego instrumentu, uporządkowane chronologicznie.
      * @param savedCandleCount Otrzymuje liczbę świec zaakceptowanych przez API.

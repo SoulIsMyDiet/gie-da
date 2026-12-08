@@ -212,6 +212,201 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
                 connection.commit.assert_called_once()
                 connection.close.assert_called_once()
 
+    def test_ibkr_candle_verification_matches_the_complete_record(self) -> None:
+        """Weryfikacja potwierdza tylko świecę o dokładnych danych i czasie."""
+        repository = app.MarketDataRepository()
+        candle = app.IBKRCandleRecord(
+            symbol="EUR/USD",
+            datetime=datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc),
+            open=Decimal("1.10000"),
+            high=Decimal("1.10100"),
+            low=Decimal("1.09900"),
+            close=Decimal("1.10050"),
+            volume=Decimal("10"),
+            bid=Decimal("1.10040"),
+            ask=Decimal("1.10060"),
+        )
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchone.return_value = (1,)
+
+        with patch(
+            "app.mysql.connector.connect", return_value=connection
+        ):
+            self.assertTrue(repository.has_ibkr_candle(candle))
+
+        query, parameters = cursor.execute.call_args.args
+        self.assertIn("volume <=> %s", query)
+        self.assertIn("bid <=> %s", query)
+        self.assertEqual(parameters[0], "EUR/USD")
+        self.assertEqual(parameters[1], datetime(2026, 1, 15, 13, 34))
+        self.assertEqual(parameters[2], 60)
+        self.assertEqual(parameters[3:], (
+            candle.open,
+            candle.high,
+            candle.low,
+            candle.close,
+            candle.volume,
+            candle.bid,
+            candle.ask,
+        ))
+        cursor.close.assert_called_once()
+        connection.close.assert_called_once()
+
+    def test_latest_ibkr_candle_times_are_returned_as_utc(self) -> None:
+        """Repozytorium odtwarza UTC z lokalnego czasu i offsetu rekordu."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = [
+            ("EUR/USD", datetime(2026, 1, 15, 13, 34)),
+        ]
+
+        with patch(
+            "app.mysql.connector.connect", return_value=connection
+        ):
+            latest = repository.fetch_latest_ibkr_candle_times()
+
+        self.assertEqual(
+            latest,
+            {"EUR/USD": datetime(2026, 1, 15, 13, 34, tzinfo=timezone.utc)},
+        )
+        self.assertIn("TIMESTAMPADD", cursor.execute.call_args.args[0])
+        connection.close.assert_called_once()
+
+    def test_latest_ibkr_candle_time_filters_by_symbol(self) -> None:
+        """Kursor pojedynczego instrumentu wykonuje indeksowane zapytanie."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchone.return_value = (datetime(2026, 1, 15, 13, 34),)
+
+        with patch(
+            "app.mysql.connector.connect", return_value=connection
+        ):
+            latest = repository.fetch_latest_ibkr_candle_time("EUR/USD")
+
+        self.assertEqual(
+            latest,
+            datetime(2026, 1, 15, 13, 34, tzinfo=timezone.utc),
+        )
+        self.assertIn("WHERE symbol = %s", cursor.execute.call_args.args[0])
+        self.assertEqual(cursor.execute.call_args.args[1], ("EUR/USD",))
+        connection.close.assert_called_once()
+
+    def test_latest_ibkr_candle_endpoint_returns_unix_seconds(self) -> None:
+        """Endpoint synchronizacji zwraca kursor UTC albo zero."""
+        request = Mock()
+        request.app.state.repository.fetch_latest_ibkr_candle_time.return_value = (
+            datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc)
+        )
+
+        response = app.fetch_latest_ibkr_candle_time(
+            request=request,
+            symbol="EUR/USD",
+        )
+
+        self.assertEqual(
+            response.body,
+            f"{int(datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc).timestamp())}\n"
+            .encode(),
+        )
+        request.app.state.repository.fetch_latest_ibkr_candle_time.assert_called_once_with(
+            "EUR/USD"
+        )
+
+    def test_ibkr_verification_endpoint_returns_the_persisted_status(self) -> None:
+        """Endpoint weryfikacyjny przekazuje dokładną świecę do repozytorium."""
+        candle = app.IBKRCandleRecord(
+            symbol="EUR/USD",
+            datetime=datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc),
+            open=Decimal("1.10000"),
+            high=Decimal("1.10100"),
+            low=Decimal("1.09900"),
+            close=Decimal("1.10050"),
+        )
+        request = Mock()
+        request.app.state.repository.has_ibkr_candle.return_value = True
+
+        response = app.verify_ibkr_candle(candle, request)
+
+        self.assertEqual(response.body, b"1\n")
+        request.app.state.repository.has_ibkr_candle.assert_called_once_with(
+            candle
+        )
+
+    def test_ibkr_watchdog_counts_only_completed_session_minutes(self) -> None:
+        """Watchdog pomija bieżącą świecę i liczy wyłącznie minuty sesji."""
+        last_saved = datetime(2026, 11, 18, 15, 4, tzinfo=timezone.utc)
+        now = datetime(2026, 11, 18, 15, 10, 30, tzinfo=timezone.utc)
+
+        missing_minutes = app.IBKRCandleFreshnessMonitor._missing_expected_minutes(
+            "EUR/USD",
+            last_saved,
+            now,
+            maximum_count=3,
+        )
+
+        self.assertEqual(
+            missing_minutes,
+            [
+                datetime(2026, 11, 18, 15, 8, tzinfo=timezone.utc),
+                datetime(2026, 11, 18, 15, 7, tzinfo=timezone.utc),
+                datetime(2026, 11, 18, 15, 6, tzinfo=timezone.utc),
+            ],
+        )
+
+    def test_ibkr_watchdog_logs_stale_symbols_once_per_incident(self) -> None:
+        """Monitor raportuje przekroczenie progu, nie powtarzając alarmu."""
+        now = datetime(2026, 11, 18, 15, 10, 30, tzinfo=timezone.utc)
+        latest_time = datetime(2026, 11, 18, 15, 8, tzinfo=timezone.utc)
+        repository = Mock()
+        repository.fetch_latest_ibkr_candle_times.return_value = {
+            symbol: latest_time
+            for symbol in app.get_monitored_symbols()
+        }
+        repository.fetch_latest_ibkr_candle_times.return_value["EUR/USD"] = (
+            datetime(2026, 11, 18, 15, 4, tzinfo=timezone.utc)
+        )
+        monitor = app.IBKRCandleFreshnessMonitor(repository)
+
+        with self.assertLogs(app.logger, level="ERROR") as captured_logs:
+            monitor.check_once(now=now)
+            monitor.check_once(now=now)
+
+        self.assertEqual(monitor._stale_symbols, {"EUR/USD"})
+        self.assertEqual(len(captured_logs.records), 1)
+        self.assertIn("EUR/USD", captured_logs.output[0])
+
+    def test_ibkr_post_commit_strategy_error_is_marked_as_partial_save(self) -> None:
+        """Awaria po commicie zwraca jednoznaczny status trwałego zapisu."""
+        candle = app.IBKRCandleRecord(
+            symbol="AAPL",
+            datetime=datetime(2026, 1, 15, 15, 34, tzinfo=timezone.utc),
+            open=Decimal("250.00"),
+            high=Decimal("251.00"),
+            low=Decimal("249.00"),
+            close=Decimal("250.50"),
+        )
+        request = Mock()
+        request.app.state.strategy_ready = True
+        request.app.state.eurusd_strategy = Mock()
+        request.app.state.grok45_v2_candles = []
+        request.app.state.repository._is_market_open.return_value = True
+        request.app.state.repository.save_ibkr_candle.return_value = (True, 0)
+
+        with patch(
+            "app._process_human_reference_candle",
+            side_effect=RuntimeError("test strategy failure"),
+        ):
+            response = app._process_live_ibkr_candle(candle, request)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.body, b"IBKR_PARTIAL\n1\n0")
+
     def test_ibkr_endpoint_runs_the_live_strategy_pipeline(self) -> None:
         """Endpoint IBKR przekazuje zamkniętą świecę do logiki strategii."""
         candle = app.IBKRCandleRecord(

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -28,9 +29,16 @@ namespace {
 constexpr auto connectionHandshakeTimeout = std::chrono::seconds(15);
 constexpr auto candleSaveRetryDelay = std::chrono::seconds(5);
 constexpr auto delayedHistoricalPollInterval = std::chrono::seconds(60);
+constexpr auto historicalPollResponseTimeout = std::chrono::seconds(45);
+constexpr auto historySyncResponseTimeout = std::chrono::seconds(60);
+constexpr auto historicalPacingWindow = std::chrono::minutes(1);
+constexpr auto historicalRequestGroupSpacing = std::chrono::seconds(1);
 constexpr int eurUsdHistoricalRequestId = 9251;
 constexpr int eurUsdQuoteRequestId = 9252;
 constexpr std::size_t maximumHistoryCandlesPerInstrument = 1000;
+constexpr std::size_t maximumHistoricalRequestsPerWindow = 60;
+constexpr std::int64_t secondsPerDay = 24 * 60 * 60;
+constexpr std::int64_t initialHistoryBackfillSeconds = 7 * secondsPerDay;
 
 /**
  * Opisuje kontrakt, ustawienia świec i symbol używany przez lokalną bazę.
@@ -319,6 +327,34 @@ bool formatLocalTimestamp(
 }
 
 /**
+ * Formatuje czas końca zakresu historii IBKR w formacie jawnie UTC.
+ * @param timestampUtc Czas końca zakresu w sekundach od epoki Unix.
+ * @param formattedTimestamp Otrzymuje tekst w formacie wymaganym przez IBKR.
+ * @return true, jeśli data mieści się w obsługiwanym zakresie kalendarza.
+ */
+bool formatIbkrEndDateTime(
+    std::int64_t timestampUtc, std::string& formattedTimestamp) {
+    const std::chrono::sys_seconds timestamp{
+        std::chrono::seconds{timestampUtc}};
+    const auto day = std::chrono::floor<std::chrono::days>(timestamp);
+    const std::chrono::year_month_day date{day};
+    if (!date.ok()) {
+        return false;
+    }
+    const std::chrono::hh_mm_ss time{timestamp - day};
+    std::ostringstream result;
+    result << std::setfill('0')
+           << std::setw(4) << static_cast<int>(date.year())
+           << std::setw(2) << static_cast<unsigned int>(date.month())
+           << std::setw(2) << static_cast<unsigned int>(date.day()) << ' '
+           << std::setw(2) << time.hours().count() << ':'
+           << std::setw(2) << time.minutes().count() << ':'
+           << std::setw(2) << time.seconds().count() << " UTC";
+    formattedTimestamp = result.str();
+    return true;
+}
+
+/**
  * Przygotowuje czytelny opis błędu zwróconego przez oficjalne API IBKR.
  * @param errorCode Kod błędu przekazany przez IBKR.
  * @param errorString Tekst komunikatu przekazany przez IBKR.
@@ -340,6 +376,17 @@ std::string makeApiErrorMessage(
  */
 IBGatewayClient::~IBGatewayClient() {
     disconnect();
+    {
+        const std::lock_guard<std::mutex> lock(statusMutex_);
+        candleSaveWorkerStopRequested_ = true;
+    }
+    candleSaveCondition_.notify_all();
+    for (std::thread& saveThread : candleSaveThreads_) {
+        if (saveThread.joinable() &&
+            saveThread.get_id() != std::this_thread::get_id()) {
+            saveThread.join();
+        }
+    }
 }
 
 /**
@@ -376,6 +423,7 @@ bool IBGatewayClient::connect(
     }
 
     stopRequested_.store(false);
+    connectionWasEstablished_.store(false);
     updateStatus(
         IBGatewayConnectionState::Connecting,
         "Łączenie z IB Gateway...");
@@ -385,6 +433,17 @@ bool IBGatewayClient::connect(
         candle_.message =
             "Łączenie z IB Gateway przed pobraniem świecy...";
         pendingCandlesBySymbol_.clear();
+        marketConnectivityAvailable_ = true;
+        marketDataFarmAvailable_ = true;
+        historicalDataFarmAvailable_ = true;
+        subscriptionsNeedResubscription_ = false;
+        connectionEstablishedAt_ = {};
+        historicalPollCandlesBySymbol_.clear();
+        pendingHistoricalPollRequestIdsBySymbol_.clear();
+        historicalPollInProgressBySymbol_.clear();
+        historicalPollDeadlineBySymbol_.clear();
+        instrumentsWithoutMarketDataPermissions_.clear();
+        nextHistoricalPollAtBySymbol_.clear();
         quote_ = {};
         quote_.message = "Oczekiwanie na kwotowania bid/ask z IBKR.";
         quotesBySymbol_.clear();
@@ -394,11 +453,35 @@ bool IBGatewayClient::connect(
         historySyncInstrumentIndex_ = 0;
         historySyncSavedCandleCount_ = 0;
         historySyncSkippedInstrumentCount_ = 0;
+        historySyncCursorTimestampUtc_ = 0;
+        historySyncCurrentChunkEndUtc_ = 0;
+        historySyncTargetTimestampUtc_ = 0;
+        historySyncInitialBackfillStartUtc_ = 0;
+        historySyncInitialBackfill_ = false;
+        historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
+        historySyncDeadline_ = {};
     }
     notifyStatusChanged();
     try {
+        if (std::any_of(
+                candleSaveThreads_.begin(),
+                candleSaveThreads_.end(),
+                [](const std::thread& worker) {
+                    return !worker.joinable();
+                })) {
+            {
+                const std::lock_guard<std::mutex> lock(statusMutex_);
+                candleSaveWorkerStopRequested_ = false;
+            }
+            for (std::thread& saveThread : candleSaveThreads_) {
+                if (!saveThread.joinable()) {
+                    saveThread = std::thread(
+                        &IBGatewayClient::runCandleSaveWorker, this);
+                }
+            }
+        }
         connectionThread_ = std::thread(
             &IBGatewayClient::runConnection,
             this,
@@ -458,9 +541,16 @@ bool IBGatewayClient::requestHistorySync(std::string& errorMessage) {
         historySyncRequested_ = true;
         historySyncInProgress_ = true;
         historySyncRequestId_ = 0;
+        historySyncDeadline_ = {};
         historySyncInstrumentIndex_ = 0;
         historySyncSavedCandleCount_ = 0;
         historySyncSkippedInstrumentCount_ = 0;
+        historySyncCursorTimestampUtc_ = 0;
+        historySyncCurrentChunkEndUtc_ = 0;
+        historySyncTargetTimestampUtc_ = 0;
+        historySyncInitialBackfillStartUtc_ = 0;
+        historySyncInitialBackfill_ = false;
+        historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
         candle_.message = "Przygotowywanie synchronizacji historii IBKR...";
@@ -526,6 +616,11 @@ void IBGatewayClient::nextValidId(int orderId) {
     static_cast<void>(orderId);
     if (!stopRequested_.load() &&
         status().state == IBGatewayConnectionState::Connecting) {
+        connectionWasEstablished_.store(true);
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            connectionEstablishedAt_ = std::chrono::steady_clock::now();
+        }
         updateStatus(
             IBGatewayConnectionState::Connected,
             "Połączono z IB Gateway.");
@@ -541,14 +636,82 @@ void IBGatewayClient::error(
     int errorCode,
     const std::string& errorString,
     const std::string& advancedOrderRejectJson) {
-    static_cast<void>(errorTimeMs);
     static_cast<void>(advancedOrderRejectJson);
 
+    const std::string message =
+        makeApiErrorMessage(errorCode, errorString) +
+        " (request_id=" + std::to_string(id) +
+        ", error_time_ms=" + std::to_string(errorTimeMs) + ")";
+    if (errorCode == 1100) {
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            marketConnectivityAvailable_ = false;
+        }
+        ErrorLogger::warning(
+            message + " Połączenie socketowe pozostaje aktywne; "
+            "oczekiwanie na komunikat odzyskania.");
+        if (status().state == IBGatewayConnectionState::Connected) {
+            updateStatus(
+                IBGatewayConnectionState::Connected,
+                "Utracono łączność danych IBKR; oczekiwanie na odzyskanie.");
+        }
+        return;
+    }
+    if (errorCode == 1101 || errorCode == 1102) {
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            marketConnectivityAvailable_ = true;
+            if (errorCode == 1101) {
+                subscriptionsNeedResubscription_ = true;
+            }
+        }
+        ErrorLogger::warning(
+            message +
+            (errorCode == 1101
+                 ? " Dane nie zostały zachowane; strumienie zostaną "
+                   "ponownie zasubskrybowane."
+                 : " Zachowane dane i aktywne subskrypcje pozostają "
+                   "bez zmian."));
+        if (status().state == IBGatewayConnectionState::Connected) {
+            updateStatus(
+                IBGatewayConnectionState::Connected,
+                errorCode == 1101
+                    ? "Łączność IBKR odzyskana; ponawianie subskrypcji..."
+                    : "Łączność IBKR odzyskana; zachowano subskrypcje.");
+        }
+        return;
+    }
+    if (errorCode == 2103 || errorCode == 2104 ||
+        errorCode == 2105 || errorCode == 2106) {
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            if (errorCode == 2103) {
+                marketDataFarmAvailable_ = false;
+            } else if (errorCode == 2104) {
+                marketDataFarmAvailable_ = true;
+            } else if (errorCode == 2105) {
+                historicalDataFarmAvailable_ = false;
+            } else {
+                historicalDataFarmAvailable_ = true;
+            }
+        }
+        ErrorLogger::warning(message);
+        if (status().state == IBGatewayConnectionState::Connected) {
+            updateStatus(
+                IBGatewayConnectionState::Connected,
+                "Zmiana stanu farmy danych IBKR: " + errorString);
+        }
+        return;
+    }
     if (isInformationalError(errorCode)) {
+        ErrorLogger::warning(message);
+        return;
+    }
+    if (errorCode >= 2100 && errorCode <= 2199) {
+        ErrorLogger::warning(message);
         return;
     }
 
-    const std::string message = makeApiErrorMessage(errorCode, errorString);
     const IBGatewayConnectionStatus currentStatus = status();
     if (currentStatus.state == IBGatewayConnectionState::Connecting ||
         currentStatus.state == IBGatewayConnectionState::Error) {
@@ -569,10 +732,44 @@ void IBGatewayClient::error(
                 updateQuoteMessage(message);
             }
         } else if (instrument != nullptr) {
-            ErrorLogger::warning(
-                "Błąd strumienia IBKR dla " +
-                std::string(instrument->databaseSymbol) + ": " + message);
-            if (instrument->pollHistoricalData) {
+            std::string normalizedError = errorString;
+            std::transform(
+                normalizedError.begin(),
+                normalizedError.end(),
+                normalizedError.begin(),
+                [](unsigned char character) {
+                    return static_cast<char>(std::tolower(character));
+                });
+            const bool missingPermissions =
+                instrument->pollHistoricalData &&
+                errorCode == 162 &&
+                (normalizedError.find("permission") != std::string::npos ||
+                 normalizedError.find("not subscribed") !=
+                     std::string::npos ||
+                 normalizedError.find("subscription") !=
+                     std::string::npos);
+            if (missingPermissions) {
+                const std::string symbol = instrument->databaseSymbol;
+                {
+                    const std::lock_guard<std::mutex> lock(statusMutex_);
+                    instrumentsWithoutMarketDataPermissions_.insert(symbol);
+                    historicalPollCandlesBySymbol_.erase(symbol);
+                    pendingHistoricalPollRequestIdsBySymbol_.erase(symbol);
+                    historicalPollDeadlineBySymbol_.erase(symbol);
+                    historicalPollInProgressBySymbol_[symbol] = false;
+                    nextHistoricalPollAtBySymbol_[symbol] =
+                        std::chrono::steady_clock::time_point::max();
+                }
+                ErrorLogger::warning(
+                    "Brak uprawnień do danych IBKR dla " + symbol +
+                    "; zatrzymano automatyczne odpytywanie. Po nadaniu "
+                    "uprawnień rozłącz i połącz Gateway ponownie. " + message);
+            } else {
+                ErrorLogger::warning(
+                    "Błąd strumienia IBKR dla " +
+                    std::string(instrument->databaseSymbol) + ": " + message);
+            }
+            if (instrument->pollHistoricalData && !missingPermissions) {
                 finishHistoricalPollRequest(id);
             }
         } else {
@@ -797,6 +994,10 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
     }
 
     std::string symbol;
+    bool initialBackfill = false;
+    std::int64_t cursorTimestampUtc = 0;
+    std::int64_t chunkEndTimestampUtc = 0;
+    std::int64_t initialBackfillStartUtc = 0;
     {
         const std::lock_guard<std::mutex> lock(statusMutex_);
         if (!historySyncInProgress_ ||
@@ -804,6 +1005,10 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
             return;
         }
         symbol = historySyncSymbol_;
+        initialBackfill = historySyncInitialBackfill_;
+        cursorTimestampUtc = historySyncCursorTimestampUtc_;
+        chunkEndTimestampUtc = historySyncCurrentChunkEndUtc_;
+        initialBackfillStartUtc = historySyncInitialBackfillStartUtc_;
     }
 
     std::int64_t timestampUtc = 0;
@@ -817,6 +1022,15 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
     const auto currentMinuteUtc = std::chrono::duration_cast<
         std::chrono::seconds>(currentMinute.time_since_epoch()).count();
     if (timestampUtc >= currentMinuteUtc) {
+        return;
+    }
+    if (initialBackfill) {
+        if (timestampUtc < initialBackfillStartUtc ||
+            timestampUtc > chunkEndTimestampUtc) {
+            return;
+        }
+    } else if (timestampUtc <= cursorTimestampUtc ||
+               timestampUtc > chunkEndTimestampUtc) {
         return;
     }
     if (!std::isfinite(bar.open) || !std::isfinite(bar.high) ||
@@ -909,8 +1123,7 @@ void IBGatewayClient::historicalDataUpdate(int requestId, const Bar& bar) {
                 timestampUtc > pending->second.timestampUtc) {
                 const std::int64_t completedTimestamp =
                     pending->second.timestampUtc;
-                completedCandlesPendingSave_.push_back(
-                    std::move(pending->second));
+                enqueueCompletedCandle(std::move(pending->second));
                 lastCompletedCandleTimestampBySymbol_[symbol] =
                     completedTimestamp;
             }
@@ -919,8 +1132,7 @@ void IBGatewayClient::historicalDataUpdate(int requestId, const Bar& bar) {
             if (timestampUtc < currentMinuteUtc) {
                 const auto closed = pendingCandlesBySymbol_.find(symbol);
                 if (closed != pendingCandlesBySymbol_.end()) {
-                    completedCandlesPendingSave_.push_back(
-                        std::move(closed->second));
+                    enqueueCompletedCandle(std::move(closed->second));
                     lastCompletedCandleTimestampBySymbol_[symbol] =
                         timestampUtc;
                     pendingCandlesBySymbol_.erase(closed);
@@ -975,8 +1187,7 @@ void IBGatewayClient::flushClosedPendingCandles() {
             lastCompletedCandleTimestampBySymbol_.find(pending->first);
         if (lastCompleted == lastCompletedCandleTimestampBySymbol_.end() ||
             timestampUtc > lastCompleted->second) {
-            completedCandlesPendingSave_.push_back(
-                std::move(pending->second));
+            enqueueCompletedCandle(std::move(pending->second));
             lastCompletedCandleTimestampBySymbol_[pending->first] =
                 timestampUtc;
         }
@@ -1047,7 +1258,7 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
                 lastCompletedCandleTimestampBySymbol_.find(symbol);
             if (lastCompleted == lastCompletedCandleTimestampBySymbol_.end() ||
                 candle.timestampUtc > lastCompleted->second) {
-                completedCandlesPendingSave_.push_back(std::move(candle));
+                enqueueCompletedCandle(std::move(candle));
                 lastCompletedCandleTimestampBySymbol_[symbol] =
                     latestCompleteCandle->candle.timestampUtc;
                 shouldSaveCandle = true;
@@ -1058,6 +1269,7 @@ void IBGatewayClient::finishHistoricalPollRequest(int requestId) {
 
         historicalPollCandlesBySymbol_.erase(symbol);
         pendingHistoricalPollRequestIdsBySymbol_.erase(pendingRequests);
+        historicalPollDeadlineBySymbol_.erase(symbol);
         historicalPollInProgressBySymbol_[symbol] = false;
         nextHistoricalPollAtBySymbol_[symbol] =
             std::chrono::steady_clock::now() +
@@ -1096,6 +1308,10 @@ void IBGatewayClient::historicalDataEnd(
 
     std::vector<IBKRCandleData> synchronizedCandles;
     std::size_t instrumentIndex = 0;
+    std::int64_t currentChunkEndUtc = 0;
+    std::int64_t targetTimestampUtc = 0;
+    bool isInitialBackfill = false;
+    bool continueInitialBackfill = false;
     bool isHistorySyncRequest = false;
     {
         const std::lock_guard<std::mutex> lock(statusMutex_);
@@ -1103,13 +1319,35 @@ void IBGatewayClient::historicalDataEnd(
             requestId == historySyncRequestId_) {
             isHistorySyncRequest = true;
             instrumentIndex = historySyncInstrumentIndex_;
+            currentChunkEndUtc = historySyncCurrentChunkEndUtc_;
+            targetTimestampUtc = historySyncTargetTimestampUtc_;
+            isInitialBackfill = historySyncInitialBackfill_;
             historySyncRequestId_ = 0;
-            historySyncSymbol_.clear();
-            synchronizedCandles.swap(historySyncCandles_);
+            historySyncDeadline_ = {};
+            if (isInitialBackfill &&
+                historySyncCandles_.size() <
+                    maximumHistoryCandlesPerInstrument &&
+                currentChunkEndUtc - secondsPerDay >
+                    historySyncInitialBackfillStartUtc_) {
+                historySyncCurrentChunkEndUtc_ =
+                    currentChunkEndUtc - secondsPerDay;
+                historySyncRequested_ = true;
+                candle_.message =
+                    "Pobieranie wcześniejszego fragmentu historii " +
+                    historySyncSymbol_ + " (zakres 1 dzień).";
+                continueInitialBackfill = true;
+            } else {
+                synchronizedCandles.swap(historySyncCandles_);
+            }
         }
     }
 
     if (isHistorySyncRequest) {
+        if (continueInitialBackfill) {
+            notifyStatusChanged();
+            return;
+        }
+
         std::sort(
             synchronizedCandles.begin(),
             synchronizedCandles.end(),
@@ -1125,7 +1363,8 @@ void IBGatewayClient::historicalDataEnd(
                            first.timestampUtc == second.timestampUtc;
                 }),
             synchronizedCandles.end());
-        if (synchronizedCandles.size() > maximumHistoryCandlesPerInstrument) {
+        if (isInitialBackfill &&
+            synchronizedCandles.size() > maximumHistoryCandlesPerInstrument) {
             synchronizedCandles.erase(
                 synchronizedCandles.begin(),
                 synchronizedCandles.end() -
@@ -1134,11 +1373,24 @@ void IBGatewayClient::historicalDataEnd(
 
         std::size_t savedCandleCount = 0;
         std::string saveError;
-        if (!synchronizedCandles.empty() &&
-            !CandleHistoryClient::saveIbkrCandles(
-                synchronizedCandles, savedCandleCount, saveError)) {
-            failHistorySync(saveError);
-            return;
+        for (std::size_t firstIndex = 0;
+             firstIndex < synchronizedCandles.size();
+             firstIndex += maximumHistoryCandlesPerInstrument) {
+            const std::size_t lastIndex = std::min(
+                firstIndex + maximumHistoryCandlesPerInstrument,
+                synchronizedCandles.size());
+            const std::vector<IBKRCandleData> candleBatch(
+                synchronizedCandles.begin() +
+                    static_cast<std::ptrdiff_t>(firstIndex),
+                synchronizedCandles.begin() +
+                    static_cast<std::ptrdiff_t>(lastIndex));
+            std::size_t batchSavedCount = 0;
+            if (!CandleHistoryClient::saveIbkrCandles(
+                    candleBatch, batchSavedCount, saveError)) {
+                failHistorySync(saveError);
+                return;
+            }
+            savedCandleCount += batchSavedCount;
         }
 
         bool moreInstrumentsRemain = false;
@@ -1148,28 +1400,51 @@ void IBGatewayClient::historicalDataEnd(
                 return;
             }
             historySyncSavedCandleCount_ += savedCandleCount;
-            ++historySyncInstrumentIndex_;
-            moreInstrumentsRemain =
-                historySyncInstrumentIndex_ < ibkrInstrumentRegistry.size();
-            if (moreInstrumentsRemain) {
+            if (!isInitialBackfill &&
+                currentChunkEndUtc < targetTimestampUtc) {
+                historySyncCursorTimestampUtc_ = currentChunkEndUtc;
+                historySyncCurrentChunkEndUtc_ = std::min(
+                    currentChunkEndUtc + secondsPerDay,
+                    targetTimestampUtc);
                 historySyncRequested_ = true;
+                historySyncCandles_.clear();
                 candle_.message =
-                    "Zapisano historię " +
-                    std::string(
-                        ibkrInstrumentRegistry[instrumentIndex].databaseSymbol) +
-                    "; pobieranie kolejnego instrumentu.";
+                    "Zapisano fragment historii " + historySyncSymbol_ +
+                    "; pobieranie kolejnego zakresu 1-dniowego.";
             } else {
-                historySyncInProgress_ = false;
-                historySyncRequested_ = false;
-                candle_.message =
-                    "Synchronizacja historii IBKR zakończona. Zapisano " +
-                    std::to_string(historySyncSavedCandleCount_) +
-                    " świec.";
-                if (historySyncSkippedInstrumentCount_ > 0) {
-                    candle_.message +=
-                        " Pominięto instrumentów: " +
-                        std::to_string(historySyncSkippedInstrumentCount_) +
-                        ".";
+                ++historySyncInstrumentIndex_;
+                historySyncInstrumentPrepared_ = false;
+                historySyncCursorTimestampUtc_ = 0;
+                historySyncCurrentChunkEndUtc_ = 0;
+                historySyncTargetTimestampUtc_ = 0;
+                historySyncInitialBackfillStartUtc_ = 0;
+                historySyncInitialBackfill_ = false;
+                historySyncSymbol_.clear();
+                historySyncCandles_.clear();
+                moreInstrumentsRemain =
+                    historySyncInstrumentIndex_ <
+                    ibkrInstrumentRegistry.size();
+                if (moreInstrumentsRemain) {
+                    historySyncRequested_ = true;
+                    candle_.message =
+                        "Zapisano historię " +
+                        std::string(
+                            ibkrInstrumentRegistry[instrumentIndex]
+                                .databaseSymbol) +
+                        "; pobieranie kolejnego instrumentu.";
+                } else {
+                    historySyncInProgress_ = false;
+                    historySyncRequested_ = false;
+                    candle_.message =
+                        "Synchronizacja historii IBKR zakończona. Zapisano " +
+                        std::to_string(historySyncSavedCandleCount_) +
+                        " świec.";
+                    if (historySyncSkippedInstrumentCount_ > 0) {
+                        candle_.message +=
+                            " Pominięto instrumentów: " +
+                            std::to_string(historySyncSkippedInstrumentCount_) +
+                            ".";
+                    }
                 }
             }
         }
@@ -1195,13 +1470,129 @@ void IBGatewayClient::historicalDataEnd(
  */
 void IBGatewayClient::runConnection(
     std::string host, int port, int clientId) {
+    constexpr std::size_t maximumReconnectAttempts = 10;
+    std::size_t reconnectAttempt = 0;
+
+    while (!stopRequested_.load()) {
+        runConnectionAttempt(host, port, clientId);
+        if (stopRequested_.load() ||
+            !connectionWasEstablished_.load()) {
+            return;
+        }
+
+        bool connectionWasStable = false;
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            if (connectionEstablishedAt_ !=
+                    std::chrono::steady_clock::time_point{} &&
+                std::chrono::steady_clock::now() -
+                        connectionEstablishedAt_ >=
+                    std::chrono::minutes(5)) {
+                connectionEstablishedAt_ = {};
+                connectionWasStable = true;
+            }
+        }
+        if (connectionWasStable) {
+            reconnectAttempt = 0;
+        }
+
+        const IBGatewayConnectionStatus finalStatus = status();
+        if (finalStatus.state != IBGatewayConnectionState::Disconnected &&
+            finalStatus.state != IBGatewayConnectionState::Error) {
+            return;
+        }
+        if (reconnectAttempt >= maximumReconnectAttempts) {
+            updateStatus(
+                IBGatewayConnectionState::Error,
+                "Wykorzystano 10 prób automatycznego połączenia z IB Gateway; "
+                "wymagane jest ponowne połączenie ręczne.");
+            return;
+        }
+
+        ++reconnectAttempt;
+        const std::size_t exponent =
+            std::min<std::size_t>(reconnectAttempt - 1, 6);
+        const auto delay = std::chrono::seconds(
+            std::min<std::size_t>(1ULL << exponent, 60));
+        updateStatus(
+            IBGatewayConnectionState::Connecting,
+            "Utracono połączenie z IB Gateway; ponowienie " +
+                std::to_string(reconnectAttempt) + "/10 za " +
+                std::to_string(delay.count()) + " s.");
+        ErrorLogger::warning(
+            "Automatyczne ponowienie połączenia IBKR " +
+            std::to_string(reconnectAttempt) + "/10 po " +
+            std::to_string(delay.count()) + " sekundach.");
+
+        const auto retryAt = std::chrono::steady_clock::now() + delay;
+        while (!stopRequested_.load() &&
+               std::chrono::steady_clock::now() < retryAt) {
+            readerSignal_.waitForSignal();
+        }
+    }
+}
+
+/**
+ * Łączy socket, odbiera komunikaty API i zawsze zamyka zasoby po zakończeniu.
+ */
+void IBGatewayClient::runConnectionAttempt(
+    std::string host, int port, int clientId) {
     std::unique_ptr<EClientSocket> client;
     bool disconnected = false;
     std::array<bool, ibkrInstrumentRegistry.size()> historicalRequestsStarted{};
     std::array<bool, ibkrInstrumentRegistry.size()> quoteRequestsStarted{};
     std::array<std::string, ibkrInstrumentRegistry.size()>
         activeContractMonths{};
+    if (connectionWasEstablished_.load()) {
+        const std::lock_guard<std::mutex> lock(statusMutex_);
+        pendingCandlesBySymbol_.clear();
+        quotesBySymbol_.clear();
+        historicalPollCandlesBySymbol_.clear();
+        pendingHistoricalPollRequestIdsBySymbol_.clear();
+        historicalPollInProgressBySymbol_.clear();
+        historicalPollDeadlineBySymbol_.clear();
+        nextHistoricalPollAtBySymbol_.clear();
+        marketConnectivityAvailable_ = true;
+        marketDataFarmAvailable_ = true;
+        historicalDataFarmAvailable_ = true;
+        subscriptionsNeedResubscription_ = false;
+        quote_ = {};
+        quote_.message =
+            "Oczekiwanie na kwotowania bid/ask po ponownym połączeniu.";
+    }
     try {
+        std::deque<std::chrono::steady_clock::time_point>
+            historicalRequestTimes;
+        std::chrono::steady_clock::time_point lastHistoricalRequestGroupAt{};
+        const auto reserveHistoricalRequests =
+            [&historicalRequestTimes,
+             &lastHistoricalRequestGroupAt](std::size_t requestCount) {
+                const auto now = std::chrono::steady_clock::now();
+                while (!historicalRequestTimes.empty() &&
+                       now - historicalRequestTimes.front() >=
+                           historicalPacingWindow) {
+                    historicalRequestTimes.pop_front();
+                }
+                if (requestCount >
+                    maximumHistoricalRequestsPerWindow -
+                        historicalRequestTimes.size()) {
+                    return false;
+                }
+                if (requestCount > 0 &&
+                    lastHistoricalRequestGroupAt !=
+                        std::chrono::steady_clock::time_point{} &&
+                    now - lastHistoricalRequestGroupAt <
+                        historicalRequestGroupSpacing) {
+                    return false;
+                }
+                for (std::size_t index = 0; index < requestCount; ++index) {
+                    historicalRequestTimes.push_back(now);
+                }
+                if (requestCount > 0) {
+                    lastHistoricalRequestGroupAt = now;
+                }
+                return true;
+            };
         client = std::make_unique<EClientSocket>(this, &readerSignal_);
         client->asyncEConnect(true);
         if (!client->eConnect(host.c_str(), port, clientId)) {
@@ -1228,6 +1619,82 @@ void IBGatewayClient::runConnection(
                         IBGatewayConnectionState::Disconnecting) {
                     break;
                 }
+                bool shouldResubscribe = false;
+                bool marketConnectivityAvailable = false;
+                bool marketDataFarmAvailable = false;
+                bool historicalDataFarmAvailable = false;
+                {
+                    const std::lock_guard<std::mutex> lock(statusMutex_);
+                    shouldResubscribe = subscriptionsNeedResubscription_;
+                    subscriptionsNeedResubscription_ = false;
+                    marketConnectivityAvailable =
+                        marketConnectivityAvailable_;
+                    marketDataFarmAvailable = marketDataFarmAvailable_;
+                    historicalDataFarmAvailable =
+                        historicalDataFarmAvailable_;
+                }
+                if (shouldResubscribe) {
+                    int activeHistorySyncRequestId = 0;
+                    {
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        if (historySyncRequestId_ > 0) {
+                            activeHistorySyncRequestId =
+                                historySyncRequestId_;
+                        }
+                    }
+                    if (client->isConnected() &&
+                        activeHistorySyncRequestId != 0) {
+                        client->cancelHistoricalData(
+                            activeHistorySyncRequestId);
+                    }
+                    for (std::size_t index = 0;
+                         index < ibkrInstrumentRegistry.size();
+                         ++index) {
+                        const IBKRInstrumentDefinition& instrument =
+                            ibkrInstrumentRegistry[index];
+                        if (client->isConnected() &&
+                            historicalRequestsStarted[index] &&
+                            instrument.historicalRequestId != 0) {
+                            client->cancelHistoricalData(
+                                instrument.historicalRequestId);
+                            historicalRequestsStarted[index] = false;
+                        }
+                        if (instrument.pollHistoricalData) {
+                            for (const int requestId :
+                                 historicalPollRequestIds(instrument)) {
+                                if (client->isConnected() && requestId != 0) {
+                                    client->cancelHistoricalData(requestId);
+                                }
+                            }
+                        }
+                        if (client->isConnected() &&
+                            quoteRequestsStarted[index] &&
+                            instrument.quoteRequestId != 0) {
+                            client->cancelMktData(instrument.quoteRequestId);
+                            quoteRequestsStarted[index] = false;
+                        }
+                    }
+                    {
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        historicalPollCandlesBySymbol_.clear();
+                        pendingHistoricalPollRequestIdsBySymbol_.clear();
+                        historicalPollInProgressBySymbol_.clear();
+                        historicalPollDeadlineBySymbol_.clear();
+                        if (historySyncInProgress_) {
+                            historySyncRequestId_ = 0;
+                            historySyncDeadline_ = {};
+                            historySyncRequested_ = true;
+                        }
+                        for (const IBKRInstrumentDefinition& instrument :
+                             ibkrInstrumentRegistry) {
+                            if (instrument.pollHistoricalData) {
+                                nextHistoricalPollAtBySymbol_[
+                                    instrument.databaseSymbol] =
+                                    std::chrono::steady_clock::now();
+                            }
+                        }
+                    }
+                }
                 if (!client->isConnected()) {
                     if (currentStatus.state ==
                         IBGatewayConnectionState::Connecting) {
@@ -1248,7 +1715,91 @@ void IBGatewayClient::runConnection(
                     startApiSent = true;
                 }
                 if (currentStatus.state ==
-                    IBGatewayConnectionState::Connected) {
+                        IBGatewayConnectionState::Connected &&
+                    marketConnectivityAvailable) {
+                    const auto currentTime =
+                        std::chrono::steady_clock::now();
+                    std::unordered_set<std::string>
+                        permissionBlockedSymbols;
+                    {
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        permissionBlockedSymbols =
+                            instrumentsWithoutMarketDataPermissions_;
+                    }
+                    for (const IBKRInstrumentDefinition& instrument :
+                         ibkrInstrumentRegistry) {
+                        if (!instrument.pollHistoricalData ||
+                            permissionBlockedSymbols.count(
+                                instrument.databaseSymbol) != 0) {
+                            continue;
+                        }
+                        bool pollTimedOut = false;
+                        {
+                            const std::lock_guard<std::mutex> lock(
+                                statusMutex_);
+                            const auto deadline =
+                                historicalPollDeadlineBySymbol_.find(
+                                    instrument.databaseSymbol);
+                            const auto inProgress =
+                                historicalPollInProgressBySymbol_.find(
+                                    instrument.databaseSymbol);
+                            if (deadline !=
+                                    historicalPollDeadlineBySymbol_.end() &&
+                                inProgress !=
+                                    historicalPollInProgressBySymbol_.end() &&
+                                inProgress->second &&
+                                currentTime >= deadline->second) {
+                                historicalPollDeadlineBySymbol_.erase(
+                                    deadline);
+                                historicalPollInProgressBySymbol_[
+                                    instrument.databaseSymbol] = false;
+                                historicalPollCandlesBySymbol_.erase(
+                                    instrument.databaseSymbol);
+                                pendingHistoricalPollRequestIdsBySymbol_.erase(
+                                    instrument.databaseSymbol);
+                                nextHistoricalPollAtBySymbol_[
+                                    instrument.databaseSymbol] =
+                                    currentTime + delayedHistoricalPollInterval;
+                                pollTimedOut = true;
+                            }
+                        }
+                        if (!pollTimedOut) {
+                            continue;
+                        }
+                        for (const int requestId :
+                             historicalPollRequestIds(instrument)) {
+                            if (requestId != 0) {
+                                client->cancelHistoricalData(requestId);
+                            }
+                        }
+                        ErrorLogger::warning(
+                            "Przekroczono limit 45 sekund na odpowiedź "
+                            "pollera IBKR dla " +
+                            std::string(instrument.databaseSymbol) +
+                            "; żądanie anulowano i zostanie ponowione.");
+                    }
+
+                    int timedOutHistorySyncRequestId = 0;
+                    {
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        if (historySyncInProgress_ &&
+                            historySyncRequestId_ > 0 &&
+                            historySyncDeadline_ !=
+                                std::chrono::steady_clock::time_point{} &&
+                            currentTime >= historySyncDeadline_) {
+                            timedOutHistorySyncRequestId =
+                                historySyncRequestId_;
+                            historySyncDeadline_ = {};
+                        }
+                    }
+                    if (timedOutHistorySyncRequestId != 0) {
+                        client->cancelHistoricalData(
+                            timedOutHistorySyncRequestId);
+                        skipCurrentHistoryInstrument(
+                            "IBKR nie odpowiedziało na żądanie historii "
+                            "w ciągu 60 sekund.");
+                    }
+
                     for (std::size_t index = 0;
                          index < ibkrInstrumentRegistry.size();
                          ++index) {
@@ -1287,6 +1838,8 @@ void IBGatewayClient::runConnection(
                                         requestInProgress->second;
                                     historicalPollInProgressBySymbol_[
                                         instrument.databaseSymbol] = false;
+                                    historicalPollDeadlineBySymbol_.erase(
+                                        instrument.databaseSymbol);
                                     historicalPollCandlesBySymbol_.erase(
                                         instrument.databaseSymbol);
                                     pendingHistoricalPollRequestIdsBySymbol_
@@ -1329,6 +1882,25 @@ void IBGatewayClient::runConnection(
                         Contract contract;
                         configureContract(
                             contract, instrument, activeContractMonths[index]);
+                        bool historySyncForInstrument = false;
+                        {
+                            const std::lock_guard<std::mutex> lock(
+                                statusMutex_);
+                            historySyncForInstrument =
+                                historySyncInProgress_ &&
+                                historySyncInstrumentIndex_ == index;
+                        }
+                        if (historySyncForInstrument) {
+                            continue;
+                        }
+                        if (instrument.pollHistoricalData &&
+                            permissionBlockedSymbols.count(
+                                instrument.databaseSymbol) != 0) {
+                            continue;
+                        }
+                        if (!historicalDataFarmAvailable) {
+                            continue;
+                        }
                         if (instrument.pollHistoricalData) {
                             bool shouldPoll = false;
                             {
@@ -1346,23 +1918,39 @@ void IBGatewayClient::runConnection(
                                      !requestInProgress->second) &&
                                     (nextPoll ==
                                          nextHistoricalPollAtBySymbol_.end() ||
-                                     std::chrono::steady_clock::now() >=
+                                     currentTime >=
                                          nextPoll->second)) {
-                                    historicalPollInProgressBySymbol_[
-                                        instrument.databaseSymbol] = true;
-                                    historicalPollCandlesBySymbol_.erase(
-                                        instrument.databaseSymbol);
-                                    std::unordered_set<int>& pendingRequests =
-                                        pendingHistoricalPollRequestIdsBySymbol_[
-                                            instrument.databaseSymbol];
-                                    pendingRequests.clear();
+                                    std::size_t requestCount = 0;
                                     for (const int requestId :
                                          historicalPollRequestIds(instrument)) {
                                         if (requestId != 0) {
-                                            pendingRequests.insert(requestId);
+                                            ++requestCount;
                                         }
                                     }
-                                    shouldPoll = true;
+                                    if (reserveHistoricalRequests(
+                                            requestCount)) {
+                                        historicalPollInProgressBySymbol_[
+                                            instrument.databaseSymbol] = true;
+                                        historicalPollDeadlineBySymbol_[
+                                            instrument.databaseSymbol] =
+                                            currentTime +
+                                            historicalPollResponseTimeout;
+                                        historicalPollCandlesBySymbol_.erase(
+                                            instrument.databaseSymbol);
+                                        std::unordered_set<int>& pendingRequests =
+                                            pendingHistoricalPollRequestIdsBySymbol_[
+                                                instrument.databaseSymbol];
+                                        pendingRequests.clear();
+                                        for (const int requestId :
+                                             historicalPollRequestIds(
+                                                 instrument)) {
+                                            if (requestId != 0) {
+                                                pendingRequests.insert(
+                                                    requestId);
+                                            }
+                                        }
+                                        shouldPoll = true;
+                                    }
                                 }
                             }
                             if (!shouldPoll) {
@@ -1404,6 +1992,9 @@ void IBGatewayClient::runConnection(
                         if (historicalRequestsStarted[index]) {
                             continue;
                         }
+                        if (!reserveHistoricalRequests(1)) {
+                            continue;
+                        }
                         if (instrument.historicalRequestId ==
                             eurUsdHistoricalRequestId) {
                             updateCandleMessage(
@@ -1427,7 +2018,9 @@ void IBGatewayClient::runConnection(
                     }
                 }
                 if (currentStatus.state ==
-                    IBGatewayConnectionState::Connected) {
+                        IBGatewayConnectionState::Connected &&
+                    marketConnectivityAvailable &&
+                    marketDataFarmAvailable) {
                     for (std::size_t index = 0;
                          index < ibkrInstrumentRegistry.size();
                          ++index) {
@@ -1460,43 +2053,160 @@ void IBGatewayClient::runConnection(
                 }
                 int historyRequestId = 0;
                 std::size_t historyInstrumentIndex = 0;
+                bool prepareHistoryInstrument = false;
+                std::string historySymbol;
+                std::int64_t historyChunkEndUtc = 0;
                 {
                     const std::lock_guard<std::mutex> lock(statusMutex_);
                     if (historySyncRequested_ &&
                         historySyncInProgress_ &&
+                        historicalDataFarmAvailable &&
                         historySyncInstrumentIndex_ <
                             ibkrInstrumentRegistry.size() &&
                         currentStatus.state ==
-                            IBGatewayConnectionState::Connected) {
+                            IBGatewayConnectionState::Connected &&
+                        reserveHistoricalRequests(1)) {
                         historySyncRequested_ = false;
                         historyInstrumentIndex =
                             historySyncInstrumentIndex_;
-                        historyRequestId = nextHistorySyncRequestId_++;
-                        historySyncRequestId_ = historyRequestId;
-                        historySyncSymbol_ =
-                            ibkrInstrumentRegistry[
-                                historyInstrumentIndex].databaseSymbol;
-                        historySyncCandles_.clear();
+                        historySyncDeadline_ =
+                            std::chrono::steady_clock::now() +
+                            historySyncResponseTimeout;
+                        if (!historySyncInstrumentPrepared_) {
+                            historySymbol =
+                                ibkrInstrumentRegistry[
+                                    historyInstrumentIndex].databaseSymbol;
+                            historySyncSymbol_ = historySymbol;
+                            historySyncRequestId_ = -1;
+                            prepareHistoryInstrument = true;
+                        } else {
+                            historyRequestId = nextHistorySyncRequestId_++;
+                            historySyncRequestId_ = historyRequestId;
+                            historyChunkEndUtc =
+                                historySyncCurrentChunkEndUtc_;
+                        }
+                    }
+                }
+                if (prepareHistoryInstrument) {
+                    const IBKRInstrumentDefinition& instrument =
+                        ibkrInstrumentRegistry[historyInstrumentIndex];
+                    if (instrument.pollHistoricalData) {
+                        for (const int requestId :
+                             historicalPollRequestIds(instrument)) {
+                            if (requestId != 0 && client->isConnected()) {
+                                client->cancelHistoricalData(requestId);
+                            }
+                        }
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        historicalPollInProgressBySymbol_[
+                            instrument.databaseSymbol] = false;
+                        historicalPollDeadlineBySymbol_.erase(
+                            instrument.databaseSymbol);
+                        historicalPollCandlesBySymbol_.erase(
+                            instrument.databaseSymbol);
+                        pendingHistoricalPollRequestIdsBySymbol_.erase(
+                            instrument.databaseSymbol);
+                        nextHistoricalPollAtBySymbol_[
+                            instrument.databaseSymbol] =
+                            std::chrono::steady_clock::now() +
+                            delayedHistoricalPollInterval;
+                    }
+                    std::int64_t latestSavedTimestampUtc = 0;
+                    std::string latestTimestampError;
+                    if (!CandleHistoryClient::fetchLatestIbkrCandleTime(
+                            historySymbol,
+                            latestSavedTimestampUtc,
+                            latestTimestampError)) {
+                        skipCurrentHistoryInstrument(
+                            "Nie udało się odczytać ostatniego zapisu: " +
+                            latestTimestampError);
+                    } else {
+                        const auto currentMinute =
+                            std::chrono::floor<std::chrono::minutes>(
+                                std::chrono::system_clock::now());
+                        const std::int64_t targetTimestampUtc =
+                            std::chrono::duration_cast<std::chrono::seconds>(
+                                currentMinute.time_since_epoch()).count() -
+                            60;
+                        {
+                            const std::lock_guard<std::mutex> lock(
+                                statusMutex_);
+                            if (stopRequested_.load() ||
+                                !historySyncInProgress_ ||
+                                historySyncInstrumentIndex_ !=
+                                    historyInstrumentIndex ||
+                                historySyncRequestId_ != -1) {
+                                if (historySyncRequestId_ == -1) {
+                                    historySyncRequestId_ = 0;
+                                    historySyncDeadline_ = {};
+                                }
+                                continue;
+                            }
+                            historySyncTargetTimestampUtc_ =
+                                targetTimestampUtc;
+                            historySyncInitialBackfill_ =
+                                latestSavedTimestampUtc == 0;
+                            if (historySyncInitialBackfill_) {
+                                historySyncCursorTimestampUtc_ =
+                                    targetTimestampUtc -
+                                    initialHistoryBackfillSeconds - 60;
+                                historySyncInitialBackfillStartUtc_ =
+                                    targetTimestampUtc -
+                                    initialHistoryBackfillSeconds;
+                                historySyncCurrentChunkEndUtc_ =
+                                    targetTimestampUtc;
+                                historySyncCandles_.clear();
+                            } else {
+                                historySyncCursorTimestampUtc_ =
+                                    latestSavedTimestampUtc;
+                                historySyncInitialBackfillStartUtc_ = 0;
+                                historySyncCurrentChunkEndUtc_ = std::min(
+                                    targetTimestampUtc,
+                                    latestSavedTimestampUtc +
+                                        secondsPerDay);
+                                historySyncCandles_.clear();
+                            }
+                            historySyncInstrumentPrepared_ = true;
+                            historySyncRequestId_ =
+                                nextHistorySyncRequestId_++;
+                            historyRequestId = historySyncRequestId_;
+                            historyChunkEndUtc =
+                                historySyncCurrentChunkEndUtc_;
+                            historySyncDeadline_ =
+                                std::chrono::steady_clock::now() +
+                                historySyncResponseTimeout;
+                        }
                     }
                 }
                 if (historyRequestId != 0) {
+                    if (stopRequested_.load() || !client->isConnected()) {
+                        continue;
+                    }
                     const IBKRInstrumentDefinition& instrument =
                         ibkrInstrumentRegistry[historyInstrumentIndex];
                     Contract contract;
+                    std::string endDateTime;
+                    if (!formatIbkrEndDateTime(
+                            historyChunkEndUtc, endDateTime)) {
+                        skipCurrentHistoryInstrument(
+                            "Nie można sformatować końca zakresu historii.");
+                        continue;
+                    }
                     configureContract(
                         contract,
                         instrument,
                         activeContractMonths[historyInstrumentIndex]);
                     updateCandleMessage(
-                        "Pobieranie 1000 ostatnich zamkniętych świec " +
-                        std::string(instrument.databaseSymbol) + " z IBKR...");
+                        "Pobieranie historii " +
+                        std::string(instrument.databaseSymbol) +
+                        " w bezpiecznym fragmencie 1-dniowym...");
                     client->reqMarketDataType(
                         instrument.marketDataType);
                     client->reqHistoricalData(
                         historyRequestId,
                         contract,
-                        "",
-                        "1 W",
+                        endDateTime,
+                        "1 D",
                         "1 min",
                         instrument.whatToShow,
                         instrument.useRegularTradingHours ? 1 : 0,
@@ -1657,6 +2367,13 @@ void IBGatewayClient::failHistorySync(std::string message) {
         historySyncRequested_ = false;
         historySyncInProgress_ = false;
         historySyncRequestId_ = 0;
+        historySyncDeadline_ = {};
+        historySyncCursorTimestampUtc_ = 0;
+        historySyncCurrentChunkEndUtc_ = 0;
+        historySyncTargetTimestampUtc_ = 0;
+        historySyncInitialBackfillStartUtc_ = 0;
+        historySyncInitialBackfill_ = false;
+        historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
         candle_.message = message;
@@ -1682,6 +2399,13 @@ void IBGatewayClient::skipCurrentHistoryInstrument(std::string message) {
         ++historySyncSkippedInstrumentCount_;
         ++historySyncInstrumentIndex_;
         historySyncRequestId_ = 0;
+        historySyncDeadline_ = {};
+        historySyncCursorTimestampUtc_ = 0;
+        historySyncCurrentChunkEndUtc_ = 0;
+        historySyncTargetTimestampUtc_ = 0;
+        historySyncInitialBackfillStartUtc_ = 0;
+        historySyncInitialBackfill_ = false;
+        historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
 
@@ -1708,79 +2432,164 @@ void IBGatewayClient::skipCurrentHistoryInstrument(std::string message) {
 }
 
 /**
- * Zapisuje najstarszą zamkniętą świecę, zostawiając ją w kolejce przy błędzie.
+ * Budzi niezależny wątek, który obsługuje kolejki zapisów świec.
+ * @return None.
  */
 void IBGatewayClient::persistNextCompletedCandle() {
-    IBKRCandleData candleToSave;
-    {
-        const std::lock_guard<std::mutex> lock(statusMutex_);
-        if (completedCandlesPendingSave_.empty() ||
-            completedCandleSaveInProgress_ ||
-            std::chrono::steady_clock::now() < nextCandleSaveRetry_) {
-            return;
-        }
-        candleToSave = completedCandlesPendingSave_.front();
-        completedCandleSaveInProgress_ = true;
-    }
+    candleSaveCondition_.notify_one();
+}
 
-    bool candleSaved = false;
-    std::size_t savedSignalCount = 0;
-    std::string saveError;
-    if (!CandleHistoryClient::saveIbkrCandle(
-            candleToSave, candleSaved, savedSignalCount, saveError)) {
-        {
-            const std::lock_guard<std::mutex> lock(statusMutex_);
-            completedCandleSaveInProgress_ = false;
-            nextCandleSaveRetry_ =
-                std::chrono::steady_clock::now() + candleSaveRetryDelay;
-        }
-        ErrorLogger::warning(
-            "Nie udało się zapisać zamkniętej świecy IBKR dla " +
-            candleToSave.symbol +
-            " w candles_IBKR: " + saveError);
-        if (candleToSave.symbol == "EUR/USD") {
-            updateCandleMessage(
-                "Nie udało się zapisać zamkniętej świecy IBKR "
-                "w candles_IBKR: " + saveError);
-        }
-        return;
+/**
+ * Dodaje świecę do kolejki symbolu i planuje jej sprawiedliwy zapis.
+ * @param candle Zamknięta świeca oczekująca na potwierdzenie API.
+ */
+void IBGatewayClient::enqueueCompletedCandle(IBKRCandleData candle) {
+    const std::string symbol = candle.symbol;
+    std::deque<IBKRCandleData>& pendingCandles =
+        completedCandlesPendingSaveBySymbol_[symbol];
+    const bool wasEmpty = pendingCandles.empty();
+    pendingCandles.push_back(std::move(candle));
+    if (wasEmpty) {
+        candleSaveReadySymbols_.push_back(symbol);
     }
+    candleSaveCondition_.notify_one();
+}
 
-    if (!saveError.empty()) {
-        ErrorLogger::warning(
-            "Lokalne API zapisało świecę IBKR z błędem strategii: " +
-            saveError);
-    }
-    if (!candleSaved) {
-        ErrorLogger::warning(
-            "Pominięto zamkniętą świecę IBKR dla " +
-            candleToSave.symbol + ", ponieważ rynek był zamknięty.");
-    }
-    if (candleSaved && savedSignalCount > 0) {
-        SignalSavedCallback signalSavedCallback;
+/**
+ * Zapisuje kolejki osobno, aby ponowienie jednego symbolu nie blokowało reszty.
+ * @return None; metoda działa aż do żądania zatrzymania klienta.
+ */
+void IBGatewayClient::runCandleSaveWorker() {
+    while (true) {
+        IBKRCandleData candleToSave;
+        std::string selectedSymbol;
         {
-            const std::lock_guard<std::mutex> lock(statusMutex_);
-            signalSavedCallback = signalSavedCallback_;
+            std::unique_lock<std::mutex> lock(statusMutex_);
+            while (true) {
+                if (candleSaveWorkerStopRequested_) {
+                    return;
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                const std::size_t queuedSymbolCount =
+                    candleSaveReadySymbols_.size();
+                bool retryDeadlineAvailable = false;
+                std::chrono::steady_clock::time_point earliestRetry{};
+                for (std::size_t index = 0;
+                     index < queuedSymbolCount;
+                     ++index) {
+                    std::string symbol =
+                        std::move(candleSaveReadySymbols_.front());
+                    candleSaveReadySymbols_.pop_front();
+                    const auto pending =
+                        completedCandlesPendingSaveBySymbol_.find(symbol);
+                    if (pending ==
+                            completedCandlesPendingSaveBySymbol_.end() ||
+                        pending->second.empty()) {
+                        continue;
+                    }
+
+                    const auto retryAt =
+                        candleSaveRetryAtBySymbol_.find(symbol);
+                    if (retryAt != candleSaveRetryAtBySymbol_.end() &&
+                        now < retryAt->second) {
+                        candleSaveReadySymbols_.push_back(symbol);
+                        if (!retryDeadlineAvailable ||
+                            retryAt->second < earliestRetry) {
+                            earliestRetry = retryAt->second;
+                            retryDeadlineAvailable = true;
+                        }
+                        continue;
+                    }
+
+                    selectedSymbol = std::move(symbol);
+                    candleToSave = pending->second.front();
+                    break;
+                }
+                if (!selectedSymbol.empty()) {
+                    break;
+                }
+                if (retryDeadlineAvailable) {
+                    candleSaveCondition_.wait_until(lock, earliestRetry);
+                } else {
+                    candleSaveCondition_.wait(lock);
+                }
+            }
         }
-        if (!signalSavedCallback) {
+
+        bool candleSaved = false;
+        std::size_t savedSignalCount = 0;
+        std::string saveError;
+        if (!CandleHistoryClient::saveIbkrCandle(
+                candleToSave, candleSaved, savedSignalCount, saveError)) {
+            std::size_t retryCount = 0;
+            {
+                const std::lock_guard<std::mutex> lock(statusMutex_);
+                candleSaveRetryAtBySymbol_[selectedSymbol] =
+                    std::chrono::steady_clock::now() + candleSaveRetryDelay;
+                retryCount =
+                    ++candleSaveRetryCountBySymbol_[selectedSymbol];
+                candleSaveReadySymbols_.push_back(selectedSymbol);
+            }
             ErrorLogger::warning(
-                "Nie ustawiono obsługi dźwięku dla nowych sygnałów IBKR.");
-        } else if (!signalSavedCallback(savedSignalCount)) {
-            ErrorLogger::error(
-                "Nie udało się odtworzyć dźwięku dla sygnałów IBKR.");
+                "Nie udało się zapisać zamkniętej świecy IBKR dla " +
+                selectedSymbol + " (attempt=" +
+                std::to_string(retryCount) + ", request=" +
+                std::to_string(candleToSave.timestampUtc) +
+                ") w candles_IBKR: " + saveError);
+            if (selectedSymbol == "EUR/USD") {
+                updateCandleMessage(
+                    "Nie udało się zapisać zamkniętej świecy IBKR "
+                    "w candles_IBKR: " + saveError);
+            }
+            continue;
         }
-    }
-    {
-        const std::lock_guard<std::mutex> lock(statusMutex_);
-        if (!completedCandlesPendingSave_.empty() &&
-            completedCandlesPendingSave_.front().symbol ==
-                candleToSave.symbol &&
-            completedCandlesPendingSave_.front().timestampUtc ==
-                candleToSave.timestampUtc) {
-            completedCandlesPendingSave_.pop_front();
+
+        if (!saveError.empty()) {
+            ErrorLogger::warning(
+                "Lokalne API zapisało świecę IBKR dla " + selectedSymbol +
+                ", ale przetwarzanie strategii nie zakończyło się poprawnie: " +
+                saveError);
         }
-        completedCandleSaveInProgress_ = false;
-        nextCandleSaveRetry_ = {};
+        if (!candleSaved) {
+            ErrorLogger::warning(
+                "Pominięto zamkniętą świecę IBKR dla " +
+                selectedSymbol + ", ponieważ rynek był zamknięty.");
+        }
+        if (candleSaved && savedSignalCount > 0) {
+            SignalSavedCallback signalSavedCallback;
+            {
+                const std::lock_guard<std::mutex> lock(statusMutex_);
+                signalSavedCallback = signalSavedCallback_;
+            }
+            if (!signalSavedCallback) {
+                ErrorLogger::warning(
+                    "Nie ustawiono obsługi dźwięku dla nowych sygnałów IBKR.");
+            } else if (!signalSavedCallback(savedSignalCount)) {
+                ErrorLogger::error(
+                    "Nie udało się odtworzyć dźwięku dla sygnałów IBKR.");
+            }
+        }
+
+        {
+            const std::lock_guard<std::mutex> lock(statusMutex_);
+            auto pending =
+                completedCandlesPendingSaveBySymbol_.find(selectedSymbol);
+            if (pending != completedCandlesPendingSaveBySymbol_.end()) {
+                if (!pending->second.empty() &&
+                    pending->second.front().timestampUtc ==
+                        candleToSave.timestampUtc) {
+                    pending->second.pop_front();
+                }
+                if (pending->second.empty()) {
+                    completedCandlesPendingSaveBySymbol_.erase(pending);
+                } else {
+                    candleSaveReadySymbols_.push_back(selectedSymbol);
+                }
+            }
+            candleSaveRetryAtBySymbol_.erase(selectedSymbol);
+            candleSaveRetryCountBySymbol_.erase(selectedSymbol);
+        }
     }
 }
 
@@ -1813,5 +2622,5 @@ void IBGatewayClient::notifyStatusChanged() {
  * Rozpoznaje komunikaty o stanie farm danych, które nie oznaczają błędu API.
  */
 bool IBGatewayClient::isInformationalError(int errorCode) {
-    return errorCode >= 2100 && errorCode <= 2199;
+    return errorCode == 2107 || errorCode == 2108;
 }

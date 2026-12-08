@@ -4,10 +4,12 @@
 #include "DefaultEWrapper.h"
 #include "EReaderOSSignal.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -213,6 +215,15 @@ private:
     void runConnection(std::string host, int port, int clientId);
 
     /**
+     * Wykonuje pojedynczą sesję socketu i porządkuje jej zasoby.
+     * @param host Adres serwera Gateway.
+     * @param port Port API Gateway.
+     * @param clientId Identyfikator sesji klienta API.
+     */
+    void runConnectionAttempt(
+        std::string host, int port, int clientId);
+
+    /**
      * Zmienia status i powiadamia obserwatora poza blokadą mutexu.
      * @param state Nowy stan połączenia.
      * @param message Komunikat wyświetlany użytkownikowi.
@@ -226,9 +237,20 @@ private:
     void updateCandleMessage(std::string message);
 
     /**
-     * Zapisuje najstarszą zamkniętą świecę i ponawia próbę po błędzie.
+     * Budzi wątek zapisów po dodaniu świecy do kolejki.
      */
     void persistNextCompletedCandle();
+
+    /**
+     * Zapisuje zamknięte świece, zachowując osobną kolejkę dla każdego symbolu.
+     */
+    void runCandleSaveWorker();
+
+    /**
+     * Dodaje świecę do kolejki symbolu; wywołujący musi trzymać statusMutex_.
+     * @param candle Zamknięta świeca oczekująca na potwierdzenie API.
+     */
+    void enqueueCompletedCandle(IBKRCandleData candle);
 
     /**
      * Przenosi zamknięte świece z bufora symboli do kolejki zapisu.
@@ -273,6 +295,7 @@ private:
 
     EReaderOSSignal readerSignal_{250};
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> connectionWasEstablished_{false};
     mutable std::mutex statusMutex_;
     IBGatewayConnectionStatus status_;
     IBGatewayOneMinuteCandle candle_;
@@ -285,8 +308,21 @@ private:
     // Backend: zapamiętuje czasy już zakolejkowanych świec dla każdego symbolu.
     std::unordered_map<std::string, std::int64_t>
         lastCompletedCandleTimestampBySymbol_;
-    // Backend: przechowuje zamknięte świece do czasu potwierdzenia zapisu.
-    std::deque<IBKRCandleData> completedCandlesPendingSave_;
+    // Backend: oddziela kolejność zapisów i ponowień dla każdego instrumentu.
+    std::unordered_map<std::string, std::deque<IBKRCandleData>>
+        completedCandlesPendingSaveBySymbol_;
+    std::deque<std::string> candleSaveReadySymbols_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point>
+        candleSaveRetryAtBySymbol_;
+    std::unordered_map<std::string, std::size_t>
+        candleSaveRetryCountBySymbol_;
+    std::condition_variable candleSaveCondition_;
+    bool candleSaveWorkerStopRequested_ = false;
+    bool marketConnectivityAvailable_ = true;
+    bool marketDataFarmAvailable_ = true;
+    bool historicalDataFarmAvailable_ = true;
+    bool subscriptionsNeedResubscription_ = false;
+    std::chrono::steady_clock::time_point connectionEstablishedAt_{};
     // Backend: łączy OHLC, BID i ASK według dokładnego czasu świecy.
     std::unordered_map<
         std::string,
@@ -297,8 +333,10 @@ private:
     std::unordered_map<std::string, bool> historicalPollInProgressBySymbol_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point>
         nextHistoricalPollAtBySymbol_;
-    std::chrono::steady_clock::time_point nextCandleSaveRetry_{};
-    bool completedCandleSaveInProgress_ = false;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point>
+        historicalPollDeadlineBySymbol_;
+    std::unordered_set<std::string>
+        instrumentsWithoutMarketDataPermissions_;
     bool historySyncRequested_ = false;
     bool historySyncInProgress_ = false;
     int historySyncRequestId_ = 0;
@@ -306,9 +344,17 @@ private:
     std::size_t historySyncInstrumentIndex_ = 0;
     std::size_t historySyncSavedCandleCount_ = 0;
     std::size_t historySyncSkippedInstrumentCount_ = 0;
+    std::int64_t historySyncCursorTimestampUtc_ = 0;
+    std::int64_t historySyncCurrentChunkEndUtc_ = 0;
+    std::int64_t historySyncTargetTimestampUtc_ = 0;
+    std::int64_t historySyncInitialBackfillStartUtc_ = 0;
+    bool historySyncInitialBackfill_ = false;
+    bool historySyncInstrumentPrepared_ = false;
     std::string historySyncSymbol_;
     std::vector<IBKRCandleData> historySyncCandles_;
+    std::chrono::steady_clock::time_point historySyncDeadline_{};
     StatusChangedCallback statusChangedCallback_;
     SignalSavedCallback signalSavedCallback_;
     std::thread connectionThread_;
+    std::array<std::thread, 2> candleSaveThreads_;
 };

@@ -200,6 +200,36 @@ Desktopowy monitor nie odpytuje Twelve Data o te dwa symbole; zapisuje je
 połączenie IBKR. Pozostałe produkty są nadal obsługiwane przez dotychczasowe
 źródło Twelve Data.
 
+Zapisy świec IBKR działają w dwóch wątkach roboczych i w kolejkach
+rozdzielonych według symbolu. Błąd jednego instrumentu jest ponawiany po
+5 sekundach, ale nie wstrzymuje kolejnych symboli ani odbioru komunikatów
+Gateway. Odpowiedź HTTP
+503 z markerem `IBKR_PARTIAL` lub `SP500_PARTIAL` oznacza, że świeca została
+zapisana, lecz późniejsza strategia zgłosiła błąd. Po niejednoznacznym błędzie
+transportu klient sprawdza dokładne wartości świecy przez
+`POST /api/candles/ibkr/verify`, zanim zdecyduje o ponowieniu.
+
+API prowadzi watchdog świeżości zapisanych świec: liczy wyłącznie zakończone
+minuty aktywnej sesji i pomija przerwy oraz święta kalendarzy NYSE, CME i
+XETR. Dla produktów OTC zachowuje tygodniowe sesje projektu bez wyłączania
+świąt. Alarm pojawia się po 3 brakujących minutach dla strumieni i po 5 dla
+pollerów opóźnionych; wpis zawiera symbol, ostatnią oczekiwaną minutę oraz czas
+ostatniego zapisu. Kalendarze giełdowe są dostarczane przez
+`pandas-market-calendars` i nie wymagają połączenia z zewnętrzną usługą.
+
+Po utracie socketu klient podejmuje do 10 automatycznych prób połączenia z
+rosnącą przerwą do 60 sekund. Kod IBKR 1101 ponawia subskrypcje, a 1102
+zachowuje istniejące; komunikaty 2103/2104 i 2105/2106 osobno wstrzymują i
+wznawiają żądania odpowiednio farmy rynku i historii. Odpowiedzi pollera mają
+deadline 45 sekund, a synchronizacji historii 60 sekund. Ręczna synchronizacja
+odczytuje ostatni zapisany znacznik czasu, pobiera historię w obsługiwanych
+fragmentach `1 D`, ogranicza całość do 1000 świec przy pustej tabeli i
+przestrzega globalnego limitu 60 żądań historycznych na minutę oraz co
+najmniej sekundowej przerwy między grupami żądań.
+Odpowiedź błędu uprawnień danych dla pollera, na przykład PAXOS, zatrzymuje
+automatyczne próby tego instrumentu; po nadaniu uprawnień należy rozłączyć i
+ponownie połączyć Gateway.
+
 Po każdej zapisanej, zamkniętej świecy `GER30` API uruchamia strategie Claude
 i Chat-gpt6 DAX40. Dla `ES` uruchamia strategię Claude; dodatkowo włączona jest
 lokalna pętla Grok S&P 500. Ręczna synchronizacja historii zapisuje świece,

@@ -25,6 +25,8 @@ constexpr wchar_t apiHost[] = L"127.0.0.1";
 constexpr INTERNET_PORT apiPort = 8000;
 constexpr wchar_t singleCandleApiPath[] = L"/api/candles";
 constexpr wchar_t ibkrCandleApiPath[] = L"/api/candles/ibkr";
+constexpr wchar_t ibkrCandleVerifyApiPath[] =
+    L"/api/candles/ibkr/verify";
 constexpr wchar_t ibkrCandleBatchApiPath[] = L"/api/candles/ibkr/batch";
 constexpr wchar_t batchApiPath[] = L"/api/candles/batch";
 constexpr wchar_t monitoredProductsApiPath[] = L"/api/products/monitored";
@@ -1790,18 +1792,58 @@ bool CandleHistoryClient::saveIbkrCandle(
             &responseStatus,
             true,
             true)) {
+        std::string verificationResponse;
+        std::string verificationError;
+        if (sendApiRequest(
+                ibkrCandleVerifyApiPath,
+                requestBody,
+                200,
+                verificationResponse,
+                verificationError)) {
+            while (!verificationResponse.empty() &&
+                   (verificationResponse.back() == '\n' ||
+                    verificationResponse.back() == '\r')) {
+                verificationResponse.pop_back();
+            }
+            if (verificationResponse == "1") {
+                candleSaved = true;
+                error =
+                    "Baza potwierdziła zapis świecy po niejednoznacznej "
+                    "odpowiedzi API; liczba zapisanych sygnałów jest "
+                    "nieznana.";
+                return true;
+            }
+            if (verificationResponse != "0") {
+                verificationError =
+                    "Lokalne API zwróciło nieprawidłowy status "
+                    "weryfikacji świecy.";
+            }
+        }
+        if (!verificationError.empty()) {
+            error += " Weryfikacja zapisu również się nie powiodła: " +
+                     verificationError;
+        } else {
+            error +=
+                " Baza nie potwierdziła zapisu świecy po niejednoznacznej "
+                "odpowiedzi.";
+        }
         return false;
     }
 
-    constexpr std::string_view partialResponseMarker = "SP500_PARTIAL\n";
+    constexpr std::string_view sp500PartialResponseMarker = "SP500_PARTIAL\n";
+    constexpr std::string_view ibkrPartialResponseMarker = "IBKR_PARTIAL\n";
     std::string_view response(responseBody);
     if (responseStatus == 503) {
-        if (response.substr(0, partialResponseMarker.size()) !=
-            partialResponseMarker) {
+        if (response.substr(0, sp500PartialResponseMarker.size()) ==
+            sp500PartialResponseMarker) {
+            response.remove_prefix(sp500PartialResponseMarker.size());
+        } else if (response.substr(0, ibkrPartialResponseMarker.size()) ==
+                   ibkrPartialResponseMarker) {
+            response.remove_prefix(ibkrPartialResponseMarker.size());
+        } else {
             error = "Lokalne API zwróciło nieprawidłową odpowiedź HTTP 503.";
             return false;
         }
-        response.remove_prefix(partialResponseMarker.size());
     }
 
     while (!response.empty() &&
@@ -1856,6 +1898,53 @@ bool CandleHistoryClient::saveIbkrCandle(
             return false;
         }
         error = "Lokalne API zapisało świecę, ale strategia zgłosiła błąd (HTTP 503).";
+    }
+    return true;
+}
+
+/**
+ * Odczytuje z API kursor historii IBKR bez pobierania danych świec.
+ */
+bool CandleHistoryClient::fetchLatestIbkrCandleTime(
+    const std::string& symbol,
+    std::int64_t& timestampUtc,
+    std::string& error) {
+    timestampUtc = 0;
+    error.clear();
+    std::wstring requestPath = L"/api/candles/ibkr/latest?symbol=";
+    for (const unsigned char character : symbol) {
+        if (character == '/') {
+            requestPath += L"%2F";
+        } else if ((character >= 'A' && character <= 'Z') ||
+                   (character >= 'a' && character <= 'z') ||
+                   (character >= '0' && character <= '9') ||
+                   character == '.' || character == '_' || character == '-') {
+            requestPath.push_back(static_cast<wchar_t>(character));
+        } else {
+            error = "Symbol IBKR zawiera znak niedozwolony w zapytaniu API.";
+            return false;
+        }
+    }
+
+    std::string responseBody;
+    if (!fetchApiResponse(requestPath, responseBody, error)) {
+        return false;
+    }
+    while (!responseBody.empty() &&
+           (responseBody.back() == '\n' || responseBody.back() == '\r')) {
+        responseBody.pop_back();
+    }
+    const auto parseResult = std::from_chars(
+        responseBody.data(),
+        responseBody.data() + responseBody.size(),
+        timestampUtc);
+    if (responseBody.empty() ||
+        parseResult.ec != std::errc{} ||
+        parseResult.ptr != responseBody.data() + responseBody.size() ||
+        timestampUtc < 0) {
+        timestampUtc = 0;
+        error = "Lokalne API zwróciło nieprawidłowy czas ostatniej świecy IBKR.";
+        return false;
     }
     return true;
 }
