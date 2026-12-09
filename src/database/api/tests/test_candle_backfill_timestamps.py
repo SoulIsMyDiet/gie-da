@@ -664,7 +664,10 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            sum("SET DEFAULT CURRENT_TIMESTAMP(6)" in query for query in executed_sql),
+            sum(
+                "SET DEFAULT (CURRENT_TIMESTAMP(6))" in query
+                for query in executed_sql
+            ),
             2,
         )
         self.assertFalse(any("UPDATE " in query for query in executed_sql))

@@ -2865,7 +2865,7 @@ class MarketDataRepository:
                 cursor.execute(
                     f"""
                     ALTER TABLE {table_name}
-                    ALTER COLUMN insert_date SET DEFAULT CURRENT_TIMESTAMP(6)
+                    ALTER COLUMN insert_date SET DEFAULT (CURRENT_TIMESTAMP(6))
                     """
                 )
 
