@@ -684,6 +684,27 @@ def _format_api_timestamp(timestamp: datetime) -> str:
     return timestamp.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _format_warsaw_timestamp_from_unix(
+    timestamp: Decimal | float | int | None,
+) -> str:
+    """Zamienia czas epoki na polski format API albo pusty tekst dla NULL.
+
+    Args:
+        timestamp: Czas Unix odczytany dla `insert_date`.
+
+    Returns:
+        Czas w strefie Europe/Warsaw albo pusty tekst, jeśli wartość jest NULL.
+
+    Raises:
+        OverflowError, OSError, ValueError: Gdy czas nie mieści się w zakresie dat.
+    """
+    if timestamp is None:
+        return ""
+    utc_timestamp = datetime.fromtimestamp(float(timestamp), timezone.utc)
+    warsaw_timestamp = utc_timestamp.astimezone(WARSAW_TIME_ZONE)
+    return _format_api_timestamp(warsaw_timestamp.replace(tzinfo=None))
+
+
 class SP500StrategyError(RuntimeError):
     """Sygnalizuje błąd procesu strategii po zapisaniu świecy w bazie."""
 
@@ -1327,6 +1348,8 @@ class MarketDataRepository:
                         close DECIMAL(20, 10) NOT NULL,
                         volume DECIMAL(30, 10) NULL,
                         utc_offset_minutes SMALLINT NOT NULL DEFAULT 32767,
+                        insert_date TIMESTAMP(6) NULL
+                            DEFAULT CURRENT_TIMESTAMP(6),
                         PRIMARY KEY (symbol, datetime, utc_offset_minutes),
                         CONSTRAINT fk_candles_product
                             FOREIGN KEY (symbol) REFERENCES products(symbol)
@@ -1346,6 +1369,8 @@ class MarketDataRepository:
                         bid DECIMAL(20, 10) NULL,
                         ask DECIMAL(20, 10) NULL,
                         utc_offset_minutes SMALLINT NOT NULL DEFAULT 32767,
+                        insert_date TIMESTAMP(6) NULL
+                            DEFAULT CURRENT_TIMESTAMP(6),
                         PRIMARY KEY (symbol, datetime, utc_offset_minutes),
                         CONSTRAINT fk_candles_ibkr_product
                             FOREIGN KEY (symbol) REFERENCES products(symbol)
@@ -1448,6 +1473,7 @@ class MarketDataRepository:
                 self._migrate_eurusd_symbol(cursor)
                 self._migrate_algorithm_names(cursor)
                 self._migrate_candle_timestamps(cursor)
+                self._migrate_candle_insert_date(cursor)
                 self._sync_signal_potention_spreads(cursor)
                 self.signal_potential_calculator.update_pending(cursor)
                 connection.commit()
@@ -2800,6 +2826,48 @@ class MarketDataRepository:
                 """,
                 (local_datetime, offset_minutes, symbol, previous_utc_datetime),
             )
+
+    def _migrate_candle_insert_date(
+        self, cursor: mysql.connector.cursor.MySQLCursor
+    ) -> None:
+        """Dodaje domyślny czas zapisu, zachowując NULL dla starych rekordów.
+
+        Args:
+            cursor: Kursor połączenia używany do sprawdzenia i zmiany schematu.
+
+        Returns:
+            None.
+
+        Raises:
+            mysql.connector.Error: Gdy baza nie może odczytać lub zmienić schematu.
+        """
+        for table_name in ("candles", "candles_IBKR"):
+            cursor.execute(
+                f"SHOW COLUMNS FROM {table_name} LIKE %s", ("insert_date",)
+            )
+            column_info = cursor.fetchone()
+            if column_info is None:
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {table_name}
+                    ADD COLUMN insert_date TIMESTAMP(6) NULL DEFAULT NULL
+                    """
+                )
+                needs_default = True
+            else:
+                default_value = column_info[4]
+                needs_default = (
+                    default_value is None
+                    or str(default_value).upper()
+                    not in {"CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP(6)"}
+                )
+            if needs_default:
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {table_name}
+                    ALTER COLUMN insert_date SET DEFAULT CURRENT_TIMESTAMP(6)
+                    """
+                )
 
     def save_candle(
         self,
@@ -4589,6 +4657,7 @@ class MarketDataRepository:
                     SELECT
                         symbol,
                         datetime,
+                        UNIX_TIMESTAMP(insert_date),
                         CAST(open AS CHAR),
                         CAST(high AS CHAR),
                         CAST(low AS CHAR),
@@ -4608,11 +4677,12 @@ class MarketDataRepository:
                 page_rows = rows[:page_size]
                 report_rows = []
                 for row in page_rows:
-                    symbol, candle_datetime, *values = row
+                    symbol, candle_datetime, insert_timestamp, *values = row
                     report_rows.append(
                         (
                             symbol,
                             _format_api_timestamp(candle_datetime),
+                            _format_warsaw_timestamp_from_unix(insert_timestamp),
                             *("" if value is None else value for value in values),
                         )
                     )

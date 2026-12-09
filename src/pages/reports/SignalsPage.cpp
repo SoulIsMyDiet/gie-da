@@ -63,7 +63,7 @@ constexpr int navigationLabelHeight = 16;
 constexpr int detailsButtonHeight = 22;
 constexpr int pageContentBottomMargin = navigationButtonHeight + 32;
 constexpr COLORREF signalSummaryColor = RGB(0, 191, 255);
-constexpr int signalColumnWidths[] = {13, 10, 14, 9, 21, 12, 13, 8};
+constexpr int signalColumnWidths[] = {13, 10, 14, 9, 29, 8, 9, 8};
 constexpr std::array<const char*, filterCount> signalFilterKeys{{
     "product", "algorithm", "ai_decision", "deal_20_sign",
     "signal_direction", "average_saldo_20_sign", "max_profit_20_sign"
@@ -241,13 +241,31 @@ std::wstring formatAIDecision(const SignalAIVerification& verification) {
         : L"DECLINE";
 }
 
+LONG drawWrappedParagraph(
+    HDC deviceContext,
+    RECT bounds,
+    LONG top,
+    const std::vector<StyledText>& fragments,
+    HFONT regularFont,
+    HFONT boldFont,
+    LONG lineSpacing,
+    bool shouldDraw);
+
 /**
- * Rysuje JSON decyzji z zielonym TAK i czerwonym NIE w jednym wierszu.
+ * Rysuje wszystkie decyzje AI, zawijając tekst w granicach komórki.
+ *
+ * @param deviceContext Kontekst rysowania tabeli.
+ * @param json Tekst decyzji AI zwrócony przez raport sygnałów.
+ * @param bounds Obszar komórki, w którym można narysować treść.
+ * @param tableFont Czcionka używana w pozostałych komórkach tabeli.
+ * @return None.
+ * @throws std::bad_alloc Gdy pamięć nie wystarcza na fragmenty tekstu.
  */
 void drawAiDecisions(
     HDC deviceContext,
     const std::string& json,
-    RECT bounds) {
+    RECT bounds,
+    HFONT tableFont) {
     std::wstring wideJson;
     if (!convertUtf8ToWide(json, wideJson)) {
         SetTextColor(deviceContext, RGB(0, 0, 0));
@@ -257,17 +275,7 @@ void drawAiDecisions(
         return;
     }
 
-    const int savedContext = SaveDC(deviceContext);
-    if (savedContext != 0) {
-        IntersectClipRect(
-            deviceContext, bounds.left, bounds.top,
-            bounds.right, bounds.bottom);
-    }
-    TEXTMETRICW textMetrics{};
-    GetTextMetricsW(deviceContext, &textMetrics);
-    const LONG textY = bounds.top + std::max<LONG>(
-        0, (bounds.bottom - bounds.top - textMetrics.tmHeight) / 2);
-    LONG textX = bounds.left;
+    std::vector<StyledText> fragments;
     std::size_t textStart = 0;
     while (textStart < wideJson.size()) {
         const std::size_t yesPosition = wideJson.find(L"TAK", textStart);
@@ -279,43 +287,42 @@ void drawAiDecisions(
             : !hasNo ? yesPosition
             : std::min(yesPosition, noPosition);
         if (decisionPosition == std::wstring::npos) {
-            const std::wstring remaining = wideJson.substr(textStart);
-            SetTextColor(deviceContext, RGB(0, 0, 0));
-            TextOutW(
-                deviceContext, textX, textY, remaining.c_str(),
-                static_cast<int>(remaining.size()));
+            fragments.push_back({wideJson.substr(textStart), false, RGB(0, 0, 0)});
             break;
         }
 
         const std::wstring prefix =
             wideJson.substr(textStart, decisionPosition - textStart);
-        SetTextColor(deviceContext, RGB(0, 0, 0));
         if (!prefix.empty()) {
-            TextOutW(
-                deviceContext, textX, textY, prefix.c_str(),
-                static_cast<int>(prefix.size()));
-            SIZE prefixSize{};
-            GetTextExtentPoint32W(
-                deviceContext, prefix.c_str(),
-                static_cast<int>(prefix.size()), &prefixSize);
-            textX += prefixSize.cx;
+            fragments.push_back({prefix, false, RGB(0, 0, 0)});
         }
 
         const bool isYes = decisionPosition == yesPosition;
-        const std::wstring_view decision = isYes ? L"TAK" : L"NIE";
-        SetTextColor(
-            deviceContext,
-            isYes ? RGB(0, 128, 0) : RGB(200, 0, 0));
-        TextOutW(
-            deviceContext, textX, textY, decision.data(),
-            static_cast<int>(decision.size()));
-        SIZE decisionSize{};
-        GetTextExtentPoint32W(
-            deviceContext, decision.data(),
-            static_cast<int>(decision.size()), &decisionSize);
-        textX += decisionSize.cx;
+        const std::wstring decision = isYes ? L"TAK" : L"NIE";
+        fragments.push_back({
+            decision, false,
+            isYes ? RGB(0, 128, 0) : RGB(200, 0, 0)});
         textStart = decisionPosition + decision.size();
     }
+
+    if (fragments.empty()) {
+        return;
+    }
+
+    const LONG measuredBottom = drawWrappedParagraph(
+        deviceContext, bounds, bounds.top, fragments,
+        tableFont, tableFont, 0, false);
+    const LONG textTop = bounds.top + std::max<LONG>(
+        0, (bounds.bottom - bounds.top - (measuredBottom - bounds.top)) / 2);
+    const int savedContext = SaveDC(deviceContext);
+    if (savedContext != 0) {
+        IntersectClipRect(
+            deviceContext, bounds.left, bounds.top,
+            bounds.right, bounds.bottom);
+    }
+    drawWrappedParagraph(
+        deviceContext, bounds, textTop, fragments,
+        tableFont, tableFont, 0, true);
     if (savedContext != 0) {
         RestoreDC(deviceContext, savedContext);
     }
@@ -1582,7 +1589,8 @@ void SignalsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnLeft + columnWidth - padding,
                 rowTop + rowHeight};
             if (column == 4) {
-                drawAiDecisions(deviceContext, signal.aiDecision, cell);
+                drawAiDecisions(
+                    deviceContext, signal.aiDecision, cell, tableFont);
             } else {
                 if (column == 5 || column == 6) {
                     const std::string& numericValue =

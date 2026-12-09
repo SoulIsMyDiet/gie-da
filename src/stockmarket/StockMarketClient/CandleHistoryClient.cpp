@@ -1147,8 +1147,8 @@ bool splitCandleRow(
     std::string_view row,
     CandleReportEntry& candle,
     bool includeQuotes) {
-    std::string_view fields[9];
-    const std::size_t fieldCount = includeQuotes ? 9 : 7;
+    std::string_view fields[10];
+    const std::size_t fieldCount = includeQuotes ? 10 : 8;
     std::size_t fieldStart = 0;
     for (std::size_t index = 0; index + 1 < fieldCount; ++index) {
         const std::size_t separator = row.find('\t', fieldStart);
@@ -1165,7 +1165,7 @@ bool splitCandleRow(
 
     for (std::size_t index = 0; index < fieldCount; ++index) {
         const bool optionalValue =
-            index == 6 || (includeQuotes && index >= 7);
+            index == 2 || index == 7 || (includeQuotes && index >= 8);
         if ((!optionalValue && fields[index].empty()) ||
             fields[index].size() > 512) {
             return false;
@@ -1174,13 +1174,14 @@ bool splitCandleRow(
 
     candle.symbol.assign(fields[0]);
     candle.datetime.assign(fields[1]);
-    candle.open.assign(fields[2]);
-    candle.high.assign(fields[3]);
-    candle.low.assign(fields[4]);
-    candle.close.assign(fields[5]);
-    candle.volume.assign(fields[6]);
-    candle.bid = includeQuotes ? fields[7] : std::string_view{};
-    candle.ask = includeQuotes ? fields[8] : std::string_view{};
+    candle.insertDate.assign(fields[2]);
+    candle.open.assign(fields[3]);
+    candle.high.assign(fields[4]);
+    candle.low.assign(fields[5]);
+    candle.close.assign(fields[6]);
+    candle.volume.assign(fields[7]);
+    candle.bid = includeQuotes ? fields[8] : std::string_view{};
+    candle.ask = includeQuotes ? fields[9] : std::string_view{};
     return true;
 }
 

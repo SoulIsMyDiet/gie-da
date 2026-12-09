@@ -26,11 +26,12 @@ struct IBKRCandleData {
 };
 
 /**
- * Przechowuje świecę wyświetlaną w raporcie; kwotowania są dostępne dla IBKR.
+ * Przechowuje świecę, czas jej zapisu i kwotowania dostępne dla IBKR.
  */
 struct CandleReportEntry {
     std::string symbol;
     std::string datetime;
+    std::string insertDate;
     std::string open;
     std::string high;
     std::string low;

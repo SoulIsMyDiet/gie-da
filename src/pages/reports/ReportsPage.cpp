@@ -50,6 +50,48 @@ void drawCell(
         &bounds, format);
 }
 
+/**
+ * Formatuje czas świecy lub zapisu w polskim układzie daty.
+ *
+ * @param value Czas API w formacie YYYY-MM-DD HH:MM:SS.
+ * @param includeSeconds Czy zachować sekundy w prezentowanym czasie.
+ * @return Sformatowana data albo tekst źródłowy, jeśli ma inny układ.
+ * @throws std::bad_alloc Gdy nie można utworzyć tekstu wynikowego.
+ */
+std::wstring formatCandleReportDatetime(
+    const std::string& value, bool includeSeconds) {
+    if (value.empty()) {
+        return L"-";
+    }
+
+    std::wstring wideValue;
+    if (!convertUtf8ToWide(value, wideValue)) {
+        return L"Nieprawidłowy czas";
+    }
+    if (wideValue.size() < 19 || wideValue[4] != L'-' ||
+        wideValue[7] != L'-' || wideValue[10] != L' ' ||
+        wideValue[13] != L':' || wideValue[16] != L':') {
+        return wideValue;
+    }
+
+    const std::size_t digitPositions[] = {
+        0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18
+    };
+    for (const std::size_t position : digitPositions) {
+        if (wideValue[position] < L'0' || wideValue[position] > L'9') {
+            return wideValue;
+        }
+    }
+
+    std::wstring formattedValue =
+        wideValue.substr(8, 2) + L"." + wideValue.substr(5, 2) +
+        L"." + wideValue.substr(2, 2) + L" " + wideValue.substr(11, 5);
+    if (includeSeconds) {
+        formattedValue += L":" + wideValue.substr(17, 2);
+    }
+    return formattedValue;
+}
+
 } // namespace
 
 /**
@@ -238,21 +280,21 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
         1, (tableArea.bottom - tableArea.top) /
                static_cast<LONG>(candles_.size() + 1));
     const bool showIbkrQuotes = source_ == CandleReportSource::Ibkr;
-    const int regularColumnWidths[] = {14, 24, 11, 11, 11, 11, 18};
-    const int ibkrColumnWidths[] = {14, 20, 10, 10, 10, 10, 10, 8, 8};
+    const int regularColumnWidths[] = {12, 17, 20, 10, 10, 10, 10, 11};
+    const int ibkrColumnWidths[] = {12, 14, 20, 9, 9, 9, 9, 8, 5, 5};
     const wchar_t* regularColumnNames[] = {
-        L"Symbol", L"Czas (Warszawa)", L"Open", L"High",
-        L"Low", L"Close", L"Volume"
+        L"Symbol", L"Czas (Warszawa)", L"Insert Date", L"Open",
+        L"High", L"Low", L"Close", L"Volume"
     };
     const wchar_t* ibkrColumnNames[] = {
-        L"Symbol", L"Czas (Warszawa)", L"Open", L"High", L"Low",
-        L"Close", L"Volume", L"Bid", L"Ask"
+        L"Symbol", L"Czas (Warszawa)", L"Insert Date", L"Open",
+        L"High", L"Low", L"Close", L"Volume", L"Bid", L"Ask"
     };
     const int* columnWidths =
         showIbkrQuotes ? ibkrColumnWidths : regularColumnWidths;
     const wchar_t** columnNames =
         showIbkrQuotes ? ibkrColumnNames : regularColumnNames;
-    const std::size_t columnCount = showIbkrQuotes ? 9 : 7;
+    const std::size_t columnCount = showIbkrQuotes ? 10 : 8;
     const UINT textFormat =
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 
@@ -275,6 +317,7 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
         const std::string values[] = {
             candle.symbol,
             candle.datetime,
+            candle.insertDate,
             candle.open,
             candle.high,
             candle.low,
@@ -286,7 +329,11 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
         columnLeft = tableArea.left;
         for (std::size_t column = 0; column < columnCount; ++column) {
             std::wstring wideValue;
-            if (!convertUtf8ToWide(values[column], wideValue)) {
+            if (column == 1) {
+                wideValue = formatCandleReportDatetime(values[column], false);
+            } else if (column == 2) {
+                wideValue = formatCandleReportDatetime(values[column], true);
+            } else if (!convertUtf8ToWide(values[column], wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
             const LONG columnWidth = totalWidth * columnWidths[column] / 100;

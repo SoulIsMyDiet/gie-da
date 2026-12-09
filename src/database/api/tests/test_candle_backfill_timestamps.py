@@ -200,6 +200,9 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
                 self.assertIn("INSERT INTO candles_IBKR", insert_sql)
                 self.assertIn("bid = VALUES(bid)", insert_sql)
                 self.assertIn("ask = VALUES(ask)", insert_sql)
+                self.assertNotIn(
+                    "insert_date = VALUES(insert_date)", insert_sql
+                )
                 self.assertEqual(insert_values[1], expected_local_datetime)
                 self.assertEqual(insert_values[7:9], (
                     Decimal("1.10040"),
@@ -482,6 +485,7 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
         insert_sql, insert_values = cursor.executemany.call_args_list[1].args
         self.assertIn("INSERT INTO candles_IBKR", insert_sql)
         self.assertIn("ON DUPLICATE KEY UPDATE", insert_sql)
+        self.assertNotIn("insert_date = VALUES(insert_date)", insert_sql)
         self.assertEqual(len(insert_values), 1)
         self.assertEqual(insert_values[0][5], Decimal("1.10060"))
         connection.commit.assert_called_once()
@@ -512,6 +516,36 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
         )
         process_reference.assert_not_called()
 
+    def test_legacy_candle_upsert_uses_database_insert_date_default(self) -> None:
+        """Zapis historyczny korzysta z domyślnego czasu bazy i go nie aktualizuje."""
+        repository = app.MarketDataRepository()
+        candle = app.CandleRecord(
+            symbol="ES",
+            datetime=datetime(2026, 1, 15, 12, 34, tzinfo=timezone.utc),
+            open=Decimal("250.00"),
+            high=Decimal("251.00"),
+            low=Decimal("249.00"),
+            close=Decimal("250.50"),
+        )
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+
+        with patch.object(
+            app.mysql.connector, "connect", return_value=connection
+        ), patch.object(repository, "_is_market_open", return_value=True):
+            saved = repository.save_candles([candle])
+
+        insert_sql = next(
+            call.args[0]
+            for call in cursor.executemany.call_args_list
+            if "INSERT INTO candles\n" in call.args[0]
+        )
+        self.assertEqual(saved[1], 1)
+        self.assertIn("ON DUPLICATE KEY UPDATE", insert_sql)
+        self.assertNotIn("insert_date", insert_sql)
+        connection.commit.assert_called_once()
+
 
 class IBKRCandleReportTests(unittest.TestCase):
     """Weryfikuje stronicowany odczyt świec IBKR."""
@@ -526,6 +560,15 @@ class IBKRCandleReportTests(unittest.TestCase):
             (
                 "EUR/USD",
                 datetime(2026, 1, 15, 13, 34),
+                Decimal(
+                    str(
+                        int(
+                            datetime(
+                                2026, 1, 15, 12, 34, 56, tzinfo=timezone.utc
+                            ).timestamp()
+                        )
+                    )
+                ),
                 "1.10000",
                 "1.10100",
                 "1.09900",
@@ -543,6 +586,7 @@ class IBKRCandleReportTests(unittest.TestCase):
 
         query = cursor.execute.call_args.args[0]
         self.assertIn("FROM candles_IBKR", query)
+        self.assertIn("UNIX_TIMESTAMP(insert_date)", query)
         self.assertIn("CAST(bid AS CHAR)", query)
         self.assertIn("CAST(ask AS CHAR)", query)
         self.assertEqual(
@@ -551,6 +595,7 @@ class IBKRCandleReportTests(unittest.TestCase):
                 (
                     "EUR/USD",
                     "2026-01-15 13:34:00",
+                    "2026-01-15 13:34:56",
                     "1.10000",
                     "1.10100",
                     "1.09900",
@@ -572,6 +617,7 @@ class IBKRCandleReportTests(unittest.TestCase):
                 (
                     "EUR/USD",
                     "2026-01-15 13:34:00",
+                    "2026-01-15 13:34:56",
                     "1.10000",
                     "1.10100",
                     "1.09900",
@@ -588,11 +634,57 @@ class IBKRCandleReportTests(unittest.TestCase):
 
         self.assertEqual(
             response.body,
-            b"1\nEUR/USD\t2026-01-15 13:34:00\t1.10000\t1.10100"
+            b"1\nEUR/USD\t2026-01-15 13:34:00\t2026-01-15 13:34:56"
+            b"\t1.10000\t1.10100"
             b"\t1.09900\t1.10050\t\t1.10040\t1.10060",
         )
         request.app.state.repository.fetch_ibkr_candle_page.assert_called_once_with(
             0
+        )
+
+
+class CandleInsertDateMigrationTests(unittest.TestCase):
+    """Sprawdza migrację, która nie przypisuje fikcyjnych czasów starym świecom."""
+
+    def test_migration_adds_nullable_column_and_database_default(self) -> None:
+        """Stare rekordy pozostają NULL, a nowe otrzymują czas z bazy."""
+        cursor = Mock()
+        cursor.fetchone.side_effect = [None, None]
+
+        app.MarketDataRepository()._migrate_candle_insert_date(cursor)
+
+        executed_sql = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertEqual(len(executed_sql), 6)
+        self.assertTrue(
+            all(
+                "ADD COLUMN insert_date TIMESTAMP(6) NULL DEFAULT NULL"
+                in query
+                for query in executed_sql
+                if "ADD COLUMN" in query
+            )
+        )
+        self.assertEqual(
+            sum("SET DEFAULT CURRENT_TIMESTAMP(6)" in query for query in executed_sql),
+            2,
+        )
+        self.assertFalse(any("UPDATE " in query for query in executed_sql))
+
+    def test_existing_insert_date_column_is_not_duplicated_or_rewritten(self) -> None:
+        """Pominięta zostaje kolumna, która już ma domyślny czas zapisu."""
+        cursor = Mock()
+        cursor.fetchone.side_effect = [
+            ("insert_date", "timestamp(6)", "YES", "", "CURRENT_TIMESTAMP(6)", ""),
+            ("insert_date", "timestamp(6)", "YES", "", "CURRENT_TIMESTAMP(6)", ""),
+        ]
+
+        app.MarketDataRepository()._migrate_candle_insert_date(cursor)
+
+        self.assertEqual(cursor.execute.call_count, 2)
+        self.assertTrue(
+            all(
+                "SHOW COLUMNS" in call.args[0]
+                for call in cursor.execute.call_args_list
+            )
         )
 
     def test_comparison_report_joins_same_symbol_and_local_time_offset(self) -> None:
