@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_DOWN
 from typing import Any, Protocol, Sequence
 
 from signal_potential_calculator import SignalPotentialCalculator
+from transaction_start_time import market_candle_exists
 
 BALANCE_QUANTUM = Decimal("0.0000000001")
 
@@ -66,13 +67,18 @@ class TransactionTracker:
         cursor: Any,
         symbol: str,
         signal_close_utc: datetime,
+        *,
+        require_start_candle: bool = False,
     ) -> None:
         """Odtwarza świece zapisane po sygnale, zanim powstały rekordy transakcji.
 
         Args:
             cursor: Kursor MySQL należący do bieżącej transakcji bazy.
             symbol: Symbol instrumentu z sygnału.
-            signal_close_utc: Czas zamknięcia świecy sygnałowej ze strefą UTC.
+            signal_close_utc: Dla starych transakcji czas zamknięcia sygnału,
+                a dla nowych GER30/ES czas początku obliczeń, zawsze UTC.
+            require_start_candle: Czy wymagać świecy z dokładnym timestampem
+                początku obliczeń.
 
         Raises:
             ValueError: Gdy czas sygnału nie zawiera strefy czasowej.
@@ -84,6 +90,10 @@ class TransactionTracker:
         ):
             raise ValueError("Czas sygnału musi zawierać strefę czasową.")
         cutoff = signal_close_utc.astimezone(timezone.utc).replace(tzinfo=None)
+        if require_start_candle and not market_candle_exists(
+            cursor, symbol, cutoff
+        ):
+            return
         candles = self._fetch_historical_candles(cursor, symbol, cutoff)
         self._process_candles_by_symbol(cursor, {symbol: candles})
 
@@ -145,7 +155,10 @@ class TransactionTracker:
             last_repaired_time = max(repaired_times)
             cursor.execute(
                 """
-                SELECT t.id, s.product, t.signal_close_utc,
+                SELECT t.id, s.product,
+                       COALESCE(
+                           t.calculation_start_utc, t.signal_close_utc
+                       ),
                        t.ai_decision_status, t.open_price,
                        t.stop_loss_price, t.take_profit_price, t.true_spread,
                        t.transaction_status, t.closed_at_utc, s.price
@@ -155,10 +168,25 @@ class TransactionTracker:
                     AND t.transaction_status IN (
                         'awaiting', 'in progress', 'closed'
                     )
-                    AND t.signal_close_utc <= %s
+                    AND COALESCE(
+                        t.calculation_start_utc, t.signal_close_utc
+                    ) <= %s
                     AND (
                         t.transaction_status != 'closed'
                         OR t.closed_at_utc > %s
+                    )
+                    AND (
+                        t.calculation_start_utc IS NULL
+                        OR EXISTS (
+                            SELECT 1
+                            FROM candles_IBKR AS start_candle
+                            WHERE start_candle.symbol = s.product
+                                AND DATE_SUB(
+                                    start_candle.datetime,
+                                    INTERVAL
+                                        start_candle.utc_offset_minutes MINUTE
+                                ) = t.calculation_start_utc
+                        )
                     )
                 ORDER BY t.id
                 FOR UPDATE
@@ -268,7 +296,11 @@ class TransactionTracker:
         placeholders = ", ".join(["%s"] * len(symbols))
         cursor.execute(
             f"""
-            SELECT t.id, s.product, t.signal_close_utc, t.ai_decision_status,
+            SELECT t.id, s.product,
+                   COALESCE(
+                       t.calculation_start_utc, t.signal_close_utc
+                   ),
+                   t.ai_decision_status,
                    t.open_price, t.stop_loss_price, t.take_profit_price,
                    t.true_spread, t.transaction_status, t.opened_at_utc,
                    s.price
@@ -276,6 +308,18 @@ class TransactionTracker:
             JOIN signals AS s ON s.id = t.signal_id
             WHERE s.product IN ({placeholders})
                 AND t.transaction_status IN ('awaiting', 'in progress')
+                AND (
+                    t.calculation_start_utc IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM candles_IBKR AS start_candle
+                        WHERE start_candle.symbol = s.product
+                            AND DATE_SUB(
+                                start_candle.datetime,
+                                INTERVAL start_candle.utc_offset_minutes MINUTE
+                            ) = t.calculation_start_utc
+                    )
+                )
             ORDER BY t.id
             """,
             tuple(symbols),
@@ -297,7 +341,7 @@ class TransactionTracker:
         transaction: tuple[Any, ...],
         candles: Sequence[TransactionCandle],
     ) -> None:
-        """Przetwarza transakcję od pierwszej świecy po sygnale."""
+        """Przetwarza transakcję od pierwszej świecy po zapisanym punkcie startu."""
         (
             transaction_id,
             symbol,

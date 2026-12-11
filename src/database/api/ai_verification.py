@@ -28,6 +28,10 @@ from strategy_context_registry import (
     load_strategy_context_registry,
 )
 from signal_potential_calculator import SignalPotentialCalculator
+from transaction_start_time import (
+    find_insert_minute_utc,
+    uses_insert_time_anchor,
+)
 from transaction_tracker import TransactionTracker
 
 LOGGER = logging.getLogger(__name__)
@@ -954,6 +958,7 @@ class AIVerificationWorker:
                 prompt_id,
                 full_prompt,
                 true_spread,
+                source_timestamp=source_timestamp,
             )
         except (
             AIVerificationError,
@@ -1065,6 +1070,7 @@ class AIVerificationWorker:
         prompt_id: int,
         full_prompt: str,
         true_spread: Decimal,
+        source_timestamp: int | None = None,
     ) -> None:
         """Zapisuje wyniki wszystkich modeli i oba profile atomowo.
 
@@ -1079,6 +1085,7 @@ class AIVerificationWorker:
             prompt_id: Identyfikator rekordu promptu użytego przy generowaniu.
             full_prompt: Pełny prompt wysłany do dostawcy.
             true_spread: Spread obliczony z kwotowań świecy IBKR sygnału.
+            source_timestamp: Epoka UTC otwarcia świecy źródłowej.
 
         Raises:
             mysql.connector.Error: Gdy transakcja zapisu w MySQL nie powiedzie się.
@@ -1092,6 +1099,19 @@ class AIVerificationWorker:
             try:
                 connection.start_transaction()
                 signal_close_db = signal_close_utc.replace(tzinfo=None)
+                has_insert_time_anchor = uses_insert_time_anchor(
+                    signal_id, product
+                )
+                calculation_start_utc = None
+                if has_insert_time_anchor:
+                    calculation_start_utc = find_insert_minute_utc(
+                        cursor, product, source_timestamp
+                    )
+                    if calculation_start_utc is None:
+                        raise AIVerificationError(
+                            "Brak insert_date świecy źródłowej; "
+                            "nie można wyznaczyć początku transakcji."
+                        )
                 signal_price = Decimal(str(signal_price_value))
                 for verifier_result in verifier_results:
                     if (
@@ -1116,10 +1136,10 @@ class AIVerificationWorker:
                                  true_spread, time_to_open,
                                  transaction_status, transaction_saldo,
                                  transaction_100zl_deal, signal_close_utc,
-                                 opened_at_utc)
+                                 calculation_start_utc, opened_at_utc)
                             VALUES
                                 (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                                 %s, NULL, NULL, %s, %s)
+                                 %s, NULL, NULL, %s, %s, %s)
                             """,
                             (
                                 signal_id,
@@ -1131,16 +1151,31 @@ class AIVerificationWorker:
                                 mode_response["stop_loss"],
                                 mode_response["take_profit"],
                                 true_spread,
-                                0 if opened_immediately else None,
                                 (
-                                    "in progress"
-                                    if opened_immediately
-                                    else "awaiting"
+                                    None
+                                    if has_insert_time_anchor
+                                    else 0 if opened_immediately else None
+                                ),
+                                (
+                                    "awaiting"
+                                    if has_insert_time_anchor
+                                    else (
+                                        "in progress"
+                                        if opened_immediately
+                                        else "awaiting"
+                                    )
                                 ),
                                 signal_close_db,
-                                signal_close_db
-                                if opened_immediately
-                                else None,
+                                calculation_start_utc,
+                                (
+                                    None
+                                    if has_insert_time_anchor
+                                    else (
+                                        signal_close_db
+                                        if opened_immediately
+                                        else None
+                                    )
+                                ),
                             ),
                         )
                         transaction_id = cursor.lastrowid
@@ -1178,9 +1213,17 @@ class AIVerificationWorker:
                                 verifier_result.response_text,
                             ),
                         )
-                self._transaction_tracker.process_historical_candles(
-                    cursor, product, signal_close_utc
-                )
+                if has_insert_time_anchor:
+                    self._transaction_tracker.process_historical_candles(
+                        cursor,
+                        product,
+                        calculation_start_utc.replace(tzinfo=timezone.utc),
+                        require_start_candle=True,
+                    )
+                else:
+                    self._transaction_tracker.process_historical_candles(
+                        cursor, product, signal_close_utc
+                    )
                 cursor.execute(
                     """
                     UPDATE ai_verification_jobs

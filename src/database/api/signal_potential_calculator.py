@@ -9,6 +9,12 @@ from decimal import Decimal, ROUND_DOWN
 from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
+from transaction_start_time import (
+    find_insert_minute_utc,
+    market_candle_exists,
+    uses_insert_time_anchor,
+)
+
 WARSAW_TIME_ZONE = ZoneInfo("Europe/Warsaw")
 SINGLE_CANDLE_BALANCE_COLUMNS = tuple(
     f"saldo{candle_number}can" for candle_number in range(1, 61)
@@ -215,6 +221,8 @@ class SignalPotentialCalculator:
         późniejszym niż oczekiwany początek 60. świecy. Brakujące minuty
         pozostają puste i nie biorą udziału w obliczeniach. Sygnały do ID 5230
         korzystają z tabeli ``candles``, a nowsze z ``candles_IBKR``.
+        Dla nowych sygnałów GER30 i ES okno zaczyna się w minucie
+        ``insert_date`` świecy źródłowej i czeka na dokładnie pasującą świecę M1.
         Niepoprawny czas w parametrach sygnału zastępuje czasem zapisanym
         w kolumnie ``signals.datetime``, aby pojedynczy stary rekord nie
         blokował startu API.
@@ -232,7 +240,7 @@ class SignalPotentialCalculator:
             f"""
             SELECT p.signal_id, s.product, s.price, s.`signal`,
                    p.average_spread,
-                   s.signal_parameters, s.datetime
+                   s.signal_parameters, s.datetime, s.source_timestamp
             FROM signal_potention AS p
             JOIN signals AS s ON s.id = p.signal_id
             WHERE p.potential_calculated = FALSE
@@ -252,6 +260,7 @@ class SignalPotentialCalculator:
             spread_price,
             signal_parameters,
             stored_signal_datetime,
+            source_timestamp,
         ) in pending_signals:
             try:
                 signal_timestamp = self._signal_timestamp(signal_parameters)
@@ -274,6 +283,15 @@ class SignalPotentialCalculator:
                     stored_signal_datetime.astimezone(timezone.utc)
                     .replace(tzinfo=None)
                 )
+            if uses_insert_time_anchor(signal_id, product):
+                insert_minute = find_insert_minute_utc(
+                    cursor, product, source_timestamp
+                )
+                if insert_minute is None or not market_candle_exists(
+                    cursor, product, insert_minute
+                ):
+                    continue
+                signal_timestamp = insert_minute
             local_timestamp = signal_timestamp.replace(
                 tzinfo=timezone.utc
             ).astimezone(WARSAW_TIME_ZONE)

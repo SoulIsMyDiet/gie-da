@@ -417,6 +417,67 @@ def test_repository_filters_signal_era_independently_of_report_columns(
     )
 
 
+def test_repository_filters_old_dax40_by_product_and_signal_id() -> None:
+    """Ogranicza stare sygnały DAX 40 do instrumentu i historycznego ID."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime"],
+            {"signal_era": ["old_dax40"]},
+        )
+
+    query, values = cursor.execute.call_args.args
+    assert "(s.product IN (%s) AND s.id <= %s)" in query
+    assert values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        *app.DAX40_SIGNAL_PRODUCT_NAMES,
+        app.LEGACY_DAX40_SIGNAL_MAX_ID,
+        11,
+        0,
+    )
+
+
+def test_repository_combines_old_dax40_with_other_signal_eras() -> None:
+    """Łączy zaznaczone ery jako alternatywy, pozostawiając inne filtry aktywne."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime"],
+            {"signal_era": ["new", "old_dax40"]},
+        )
+
+    query, values = cursor.execute.call_args.args
+    assert "(s.id > %s OR (s.product IN (%s) AND s.id <= %s))" in query
+    assert values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        app.LEGACY_SIGNAL_MAX_ID,
+        *app.DAX40_SIGNAL_PRODUCT_NAMES,
+        app.LEGACY_DAX40_SIGNAL_MAX_ID,
+        11,
+        0,
+    )
+
+
 def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
     """Pobiera tylko opcje używane przez listy wielokrotnego wyboru."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
@@ -677,4 +738,5 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     assert "ai_decision_reason_msg" not in response_text
     assert "signal_era\tnew\tNowe" in response_text
     assert "signal_era\tlegacy\tLegacy" in response_text
+    assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text
     repository.fetch_transaction_report_options.assert_called_once_with()

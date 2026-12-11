@@ -82,9 +82,10 @@ def _history(count: int = 200) -> list[dict[str, object]]:
 class _MemoryCursor:
     """Imituje identyfikatory INSERT bez połączenia z bazą MySQL."""
 
-    def __init__(self) -> None:
+    def __init__(self, fetchone_results: tuple[object, ...] = ()) -> None:
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self.lastrowid = 0
+        self.fetchone_results = list(fetchone_results)
 
     def execute(
         self, query: str, parameters: tuple[object, ...] = ()
@@ -95,6 +96,11 @@ class _MemoryCursor:
 
     def fetchall(self) -> list[tuple[object, ...]]:
         return []
+
+    def fetchone(self) -> object:
+        if not self.fetchone_results:
+            return None
+        return self.fetchone_results.pop(0)
 
     def close(self) -> None:
         return None
@@ -662,3 +668,68 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
     assert [revision[1] for revision in revisions] == [2, 5, 8, 11]
     assert connection.commit.called
     transaction_tracker.process_historical_candles.assert_called_once()
+
+
+def test_new_ger30_transactions_wait_for_the_real_insert_minute_candle() -> None:
+    """Zapisuje punkt startu i pozostawia nowe transakcje oczekujące na świecę."""
+    insert_epoch = datetime(
+        2026, 12, 10, 20, 12, 58, tzinfo=timezone.utc
+    ).timestamp()
+    cursor = _MemoryCursor(((insert_epoch,),))
+    connection = Mock()
+    connection.cursor.return_value = cursor
+    transaction_tracker = Mock()
+    worker = AIVerificationWorker(
+        SimpleNamespace(database_settings={}),
+        client=Mock(),
+        transaction_tracker=transaction_tracker,
+    )
+    response_text = json.dumps(_valid_response(), ensure_ascii=False)
+    verifier_result = VerifierResult(
+        provider_id="test",
+        ai_name="Test AI",
+        response=validate_verifier_response(response_text),
+        response_text=response_text,
+    )
+    signal_close_utc = datetime(
+        2026, 12, 10, 19, 58, tzinfo=timezone.utc
+    )
+    source_timestamp = int(
+        datetime(2026, 12, 10, 19, 57, tzinfo=timezone.utc).timestamp()
+    )
+
+    with patch.object(
+        market_data_api.mysql.connector,
+        "connect",
+        return_value=connection,
+    ):
+        worker._save_success(
+            10,
+            7745,
+            "GER30",
+            signal_close_utc,
+            Decimal("25400"),
+            "long",
+            (verifier_result,),
+            7,
+            "pełny prompt",
+            Decimal("1.5"),
+            source_timestamp=source_timestamp,
+        )
+
+    transaction_rows = [
+        parameters
+        for query, parameters in cursor.calls
+        if "INSERT INTO `transactions`" in query
+    ]
+    assert len(transaction_rows) == 2
+    assert all(row[9:11] == (None, "awaiting") for row in transaction_rows)
+    assert all(row[11] == datetime(2026, 12, 10, 19, 58) for row in transaction_rows)
+    assert all(row[12] == datetime(2026, 12, 10, 20, 12) for row in transaction_rows)
+    assert all(row[13] is None for row in transaction_rows)
+    transaction_tracker.process_historical_candles.assert_called_once_with(
+        cursor,
+        "GER30",
+        datetime(2026, 12, 10, 20, 12, tzinfo=timezone.utc),
+        require_start_candle=True,
+    )

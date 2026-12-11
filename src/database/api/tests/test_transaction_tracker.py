@@ -201,6 +201,25 @@ def test_transaction_duration_counts_candles_across_weekend_gap() -> None:
     assert query_values == ("EUR/USD", opened_at, exit_candle_open)
 
 
+def test_historical_replay_waits_for_exact_insert_minute_candle() -> None:
+    """Nie odtwarza transakcji, dopóki świeca początkowa nie istnieje."""
+    cursor = Mock()
+    start_minute = datetime(2026, 11, 17, 12, 15, tzinfo=timezone.utc)
+    cursor.fetchone.return_value = None
+
+    TransactionTracker().process_historical_candles(
+        cursor,
+        "GER30",
+        start_minute,
+        require_start_candle=True,
+    )
+
+    assert cursor.execute.call_count == 1
+    query, values = cursor.execute.call_args.args
+    assert "DATE_SUB" in query
+    assert values == ("GER30", datetime(2026, 11, 17, 12, 15))
+
+
 def test_repaired_gap_recalculates_an_affected_closed_transaction() -> None:
     """Odtwarza zamkniętą transakcję po uzupełnieniu świecy z jej okresu."""
     cursor = Mock()

@@ -26,6 +26,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from error_file_logging import configure_error_file_logging  # noqa: E402
 from todo_repository import TodoRepository  # noqa: E402
 from algorithm_registry import ALGORITHM_REGISTRY_SEEDS  # noqa: E402
+from transaction_start_time import (  # noqa: E402
+    DAX40_SIGNAL_PRODUCT_NAMES,
+    LEGACY_DAX40_SIGNAL_MAX_ID,
+)
 
 # Backend
 TRANSACTION_REPORT_COLUMNS = {
@@ -200,7 +204,11 @@ TRANSACTION_REPORT_COLUMNS = {
 }
 
 TRANSACTION_REPORT_STATIC_OPTIONS = {
-    "signal_era": [("new", "Nowe"), ("legacy", "Legacy")],
+    "signal_era": [
+        ("new", "Nowe"),
+        ("legacy", "Legacy"),
+        ("old_dax40", "Stare DAX 40"),
+    ],
     "signal_status": [("long", "Long"), ("short", "Short")],
     "saldo_20_aggr_candles": [
         ("positive", "Dodatnie (w tym 0)"),
@@ -2145,6 +2153,7 @@ class MarketDataRepository:
                 transaction_saldo DECIMAL(20, 10) NULL,
                 transaction_100zl_deal DECIMAL(20, 5) NULL,
                 signal_close_utc DATETIME(6) NOT NULL,
+                calculation_start_utc DATETIME(6) NULL,
                 opened_at_utc DATETIME(6) NULL,
                 closed_at_utc DATETIME(6) NULL,
                 UNIQUE KEY uq_transactions_signal_verifier_mode
@@ -2204,6 +2213,17 @@ class MarketDataRepository:
             """
         )
         MarketDataRepository._migrate_transactions_verifier_schema(cursor)
+        cursor.execute(
+            "SHOW COLUMNS FROM `transactions` LIKE 'calculation_start_utc'"
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE `transactions`
+                ADD COLUMN calculation_start_utc DATETIME(6) NULL
+                    AFTER signal_close_utc
+                """
+            )
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS ai_verification_jobs (
@@ -4912,16 +4932,39 @@ class MarketDataRepository:
                 continue
             if column_name == "signal_era":
                 selected_eras = set(selected_values)
-                if selected_eras == {"new"}:
-                    conditions.append("s.id > %s")
-                    query_values.append(LEGACY_SIGNAL_MAX_ID)
-                elif selected_eras == {"legacy"}:
-                    conditions.append("s.id <= %s")
-                    query_values.append(LEGACY_SIGNAL_MAX_ID)
-                elif selected_eras != {"new", "legacy"}:
+                allowed_eras = {
+                    value
+                    for value, _label in TRANSACTION_REPORT_STATIC_OPTIONS[
+                        "signal_era"
+                    ]
+                }
+                if not selected_eras.issubset(allowed_eras):
                     raise ValueError(
                         "Nieprawidłowa wartość filtra: signal_era."
                     )
+                if not {"new", "legacy"}.issubset(selected_eras):
+                    era_conditions = []
+                    if "new" in selected_eras:
+                        era_conditions.append("s.id > %s")
+                        query_values.append(LEGACY_SIGNAL_MAX_ID)
+                    if "legacy" in selected_eras:
+                        era_conditions.append("s.id <= %s")
+                        query_values.append(LEGACY_SIGNAL_MAX_ID)
+                    if "old_dax40" in selected_eras:
+                        product_placeholders = ", ".join(
+                            ["%s"] * len(DAX40_SIGNAL_PRODUCT_NAMES)
+                        )
+                        era_conditions.append(
+                            "(s.product IN ("
+                            + product_placeholders
+                            + ") AND s.id <= %s)"
+                        )
+                        query_values.extend(DAX40_SIGNAL_PRODUCT_NAMES)
+                        query_values.append(LEGACY_DAX40_SIGNAL_MAX_ID)
+                    if era_conditions:
+                        conditions.append(
+                            "(" + " OR ".join(era_conditions) + ")"
+                        )
                 continue
             definition = TRANSACTION_REPORT_COLUMNS[column_name]
             expression = definition["expression"]

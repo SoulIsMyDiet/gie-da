@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
@@ -257,6 +257,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                     Decimal("0.00030"),
                     {"timestamp": "2025-01-01T00:00:00Z"},
                     datetime(2025, 1, 1, 1),
+                    None,
                 ),
                 (
                     5231,
@@ -266,6 +267,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                     Decimal("0.00030"),
                     {"timestamp": "2025-01-01T00:00:00Z"},
                     datetime(2025, 1, 1, 1),
+                    None,
                 ),
             ],
             candle_rows,
@@ -314,6 +316,114 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(legacy_update_values[-1], 5230)
         self.assertEqual(ibkr_update_values[-1], 5231)
 
+    def test_new_ger30_potential_waits_for_insert_minute_candle(self) -> None:
+        """Nie używa świecy starszej, gdy brak dokładnej świecy z minuty INSERT."""
+        cursor = Mock()
+        source_timestamp = int(
+            datetime(2025, 1, 1, 0, 0).replace(tzinfo=timezone.utc).timestamp()
+        )
+        insert_minute_epoch = int(
+            datetime(2025, 1, 1, 0, 10, tzinfo=timezone.utc).timestamp()
+        )
+        cursor.fetchall.return_value = [
+            (
+                7745,
+                "GER30",
+                Decimal("100.0"),
+                "long",
+                Decimal("1.5"),
+                {"timestamp": "2025-01-01T00:01:00Z"},
+                datetime(2025, 1, 1, 1, 1),
+                source_timestamp,
+            )
+        ]
+        cursor.fetchone.side_effect = [(insert_minute_epoch,), None]
+
+        self.calculator.update_pending(cursor)
+
+        self.assertEqual(cursor.execute.call_count, 3)
+        self.assertNotIn(
+            "UPDATE signal_potention",
+            cursor.execute.call_args_list[-1].args[0],
+        )
+        self.assertEqual(
+            cursor.execute.call_args_list[1].args[1],
+            (
+                "GER30",
+                datetime(2025, 1, 1, 0, 0),
+            ),
+        )
+        self.assertEqual(
+            cursor.execute.call_args_list[2].args[1],
+            (
+                "GER30",
+                datetime(2025, 1, 1, 0, 10),
+            ),
+        )
+
+    def test_new_ger30_potential_uses_exact_insert_minute_as_window_start(
+        self,
+    ) -> None:
+        """Liczy okno od rzeczywistej świecy otwartej w minucie insert_date."""
+        cursor = Mock()
+        start = datetime(2025, 1, 1, 0, 10)
+        source_timestamp = int(
+            datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        )
+        insert_minute_epoch = int(start.replace(tzinfo=timezone.utc).timestamp())
+        candle_rows = [
+            (
+                start + timedelta(minutes=index),
+                Decimal("1.1001"),
+                Decimal("1.0999"),
+            )
+            for index in range(60)
+        ]
+        cursor.fetchall.side_effect = [
+            [
+                (
+                    7745,
+                    "GER30",
+                    Decimal("1.1000"),
+                    "long",
+                    Decimal("0.00030"),
+                    {"timestamp": "2025-01-01T00:01:00Z"},
+                    datetime(2025, 1, 1, 1, 1),
+                    source_timestamp,
+                )
+            ],
+            candle_rows,
+        ]
+        cursor.fetchone.side_effect = [
+            (insert_minute_epoch,),
+            (1,),
+            (1,),
+        ]
+
+        self.calculator.update_pending(cursor)
+
+        source_query, source_values = cursor.execute.call_args_list[1].args
+        assert "UNIX_TIMESTAMP(insert_date)" in source_query
+        assert source_values == (
+            "GER30",
+            datetime(2025, 1, 1, 0, 0),
+        )
+        anchor_query, anchor_values = cursor.execute.call_args_list[2].args
+        assert "DATE_SUB" in anchor_query
+        assert anchor_values == ("GER30", start)
+        maturity_values = cursor.execute.call_args_list[3].args[1]
+        assert maturity_values[-1] == start + timedelta(minutes=59)
+        candle_query, candle_values = cursor.execute.call_args_list[4].args
+        assert "FROM candles_IBKR" in candle_query
+        assert candle_values[-2:] == (
+            start,
+            start + timedelta(minutes=60),
+        )
+        update_query, update_values = cursor.execute.call_args_list[5].args
+        assert "potential_calculated = TRUE" in update_query
+        assert update_values[0] == Decimal("-0.00020")
+        assert update_values[-1] == 7745
+
     def test_update_pending_does_not_write_before_expected_60th_candle(self) -> None:
         """Nie zapisuje nawet wyników 10 i 20 minut przed dojrzeniem okna."""
         cursor = Mock()
@@ -326,6 +436,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                 Decimal("0.00030"),
                 {"timestamp": "2025-01-01T00:00:00Z"},
                 datetime(2025, 1, 1, 1),
+                None,
             )
         ]
         cursor.fetchone.return_value = None
@@ -352,6 +463,7 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
                 Decimal("0.00030"),
                 {"reason": "legacy_signal_without_timestamp"},
                 datetime(2025, 1, 1, 1),
+                None,
             )
         ]
         cursor.fetchone.return_value = None
