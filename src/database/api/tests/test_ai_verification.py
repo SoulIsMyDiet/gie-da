@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
+from urllib.error import HTTPError, URLError
 
 import pytest
 from fastapi import HTTPException
@@ -27,6 +30,7 @@ from ai_verification import (  # noqa: E402
     AIVerificationError,
     AIVerificationRouter,
     AnthropicMessagesClient,
+    GeminiGenerateContentClient,
     GroqChatClient,
     MODEL_DISPLAY_NAME,
     OpenAICompatibleChatClient,
@@ -103,6 +107,114 @@ class _MemoryCursor:
         return self.fetchone_results.pop(0)
 
     def close(self) -> None:
+        return None
+
+
+class _RotationMemoryDatabase:
+    """Imituje blokadę rotacji i trwały status zadań w testach współbieżności."""
+
+    def __init__(self, jobs: list[dict[str, object]], next_index: int = 0):
+        self.jobs = jobs
+        self.next_index = next_index
+        self.lock = Lock()
+
+    def connect(self, **_settings):
+        """Tworzy połączenie testowe współdzielące kolejkę i licznik."""
+        return _RotationMemoryConnection(self)
+
+
+class _RotationMemoryConnection:
+    """Udostępnia transakcję pamięciową do testów przydziału."""
+
+    def __init__(self, database: _RotationMemoryDatabase):
+        self.database = database
+        self.locked = False
+
+    def cursor(self):
+        """Zwraca kursor obsługujący zapytania kolejki weryfikacji."""
+        return _RotationMemoryCursor(self)
+
+    def start_transaction(self):
+        """Rozpoczyna transakcję testową."""
+        return None
+
+    def commit(self):
+        """Zwalnia blokadę po zatwierdzeniu przydziału."""
+        self._release_lock()
+
+    def rollback(self):
+        """Zwalnia blokadę po wycofaniu przydziału."""
+        self._release_lock()
+
+    def close(self):
+        """Zwalnia ewentualną blokadę przy zamykaniu połączenia."""
+        self._release_lock()
+
+    def _release_lock(self):
+        """Kończy sekcję krytyczną tylko dla transakcji, która ją uzyskała."""
+        if self.locked:
+            self.database.lock.release()
+            self.locked = False
+
+
+class _RotationMemoryCursor:
+    """Obsługuje minimalny zestaw zapytań używany przez przydział rotacji."""
+
+    def __init__(self, connection: _RotationMemoryConnection):
+        self.connection = connection
+        self.result = None
+
+    def execute(self, query: str, parameters=()):
+        """Wykonuje zapytanie kolejki na współdzielonym stanie testowym."""
+        database = self.connection.database
+        if "SELECT next_provider_index" in query:
+            assert "FOR UPDATE" in query.upper()
+            database.lock.acquire()
+            self.connection.locked = True
+            self.result = (database.next_index,)
+        elif "FROM ai_verification_jobs AS j" in query:
+            assert "FOR UPDATE" in query.upper()
+            pending_jobs = [
+                job for job in database.jobs if job["status"] == "pending"
+            ]
+            pending_jobs.sort(key=lambda job: job["signal_id"])
+            if not pending_jobs:
+                self.result = None
+            else:
+                job = pending_jobs[0]
+                self.result = (
+                    job["job_id"],
+                    job["signal_id"],
+                    job["product"],
+                    job["signal_datetime"],
+                    job["price"],
+                    job["direction"],
+                    job["algorithm"],
+                    job["parameters"],
+                    job["source_timestamp"],
+                    job["assigned_provider_id"],
+                )
+        elif "UPDATE ai_verification_rotation" in query:
+            database.next_index = parameters[0]
+        elif "UPDATE ai_verification_jobs" in query:
+            if "assigned_provider_id = %s" in query:
+                provider_id, job_id = parameters
+                job = next(item for item in database.jobs if item["job_id"] == job_id)
+                job["assigned_provider_id"] = provider_id
+                job["status"] = "processing"
+            else:
+                job_id = parameters[0]
+                job = next(item for item in database.jobs if item["job_id"] == job_id)
+                job["status"] = "processing"
+        else:
+            raise AssertionError(f"Nieobsługiwane zapytanie: {query}")
+
+    def fetchone(self):
+        """Zwraca pojedynczy wiersz ostatniego zapytania."""
+        return self.result
+
+    def close(self):
+        """Kończy korzystanie z kursora."""
         return None
 
 
@@ -201,6 +313,144 @@ def test_groq_client_uses_the_desktop_user_agent() -> None:
     assert request.get_header("User-agent") == "gie-da/1.0"
 
 
+def test_gemini_client_uses_native_generate_content_request() -> None:
+    """Wysyła prompt w formacie Gemini i odczytuje parts z odpowiedzi."""
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.read.return_value = (
+        b'{"candidates":[{"content":{"parts":[{"text":"Odpowiedz"}]}}]}'
+    )
+    opener = Mock(return_value=response)
+    client = GeminiGenerateContentClient(
+        model="gemini-test",
+        display_name="Gemini testowy",
+        api_key_env="GEMINI_API_KEY",
+        api_key="test-key",
+        opener=opener,
+    )
+
+    assert client.complete("prompt") == "Odpowiedz"
+    request = opener.call_args.args[0]
+    request_body = json.loads(request.data.decode("utf-8"))
+    assert request.full_url.endswith("/gemini-test:generateContent")
+    assert request.get_header("X-goog-api-key") == "test-key"
+    assert request_body["contents"] == [
+        {"role": "user", "parts": [{"text": "prompt"}]}
+    ]
+    assert request_body["generationConfig"] == {
+        "temperature": 0.1,
+        "maxOutputTokens": 900,
+        "responseMimeType": "application/json",
+    }
+
+
+@pytest.mark.parametrize(
+    ("exception", "error_type"),
+    [
+        (HTTPError("https://provider.test", 429, "limit", {}, None), "rate_limit"),
+        (HTTPError("https://provider.test", 401, "auth", {}, None), "authentication_error"),
+        (URLError(socket.timeout("late")), "timeout"),
+        (URLError(OSError("offline")), "connection_error"),
+    ],
+)
+def test_groq_client_classifies_api_and_network_failures(
+    exception: Exception, error_type: str
+) -> None:
+    """Rozpoznaje limity, autoryzację, timeout i błąd połączenia."""
+    client = GroqChatClient(
+        api_key="test-key",
+        opener=Mock(side_effect=exception),
+    )
+
+    with pytest.raises(AIVerificationError) as raised:
+        client.complete("prompt")
+
+    assert raised.value.error_type == error_type
+
+
+def test_groq_client_classifies_malformed_provider_response() -> None:
+    """Odróżnia wadliwą odpowiedź HTTP od błędu parsowania decyzji."""
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.read.return_value = b'{"unexpected":true}'
+    client = GroqChatClient(
+        api_key="test-key", opener=Mock(return_value=response)
+    )
+
+    with pytest.raises(AIVerificationError) as raised:
+        client.complete("prompt")
+
+    assert raised.value.error_type == "invalid_response"
+
+
+def test_invalid_model_json_is_recorded_as_a_parse_failure() -> None:
+    """Odróżnia poprawny transport API od niepoprawnego JSON-u modelu."""
+    client = Mock()
+    client.display_name = "Model testowy"
+    client.model_id = "test-model"
+    client.complete.return_value = "to nie jest JSON"
+    worker = AIVerificationWorker(SimpleNamespace(database_settings={}))
+    worker._start_attempt = Mock(return_value=13)
+    worker._update_attempt_status = Mock()
+
+    with pytest.raises(AIVerificationError) as raised:
+        worker._request_verifier_results(
+            4, 8, (("test-provider", client),), "prompt"
+        )
+
+    assert raised.value.error_type == "parse_error"
+    worker._update_attempt_status.assert_called_once_with(
+        13, "failed", "parse_error", str(raised.value)
+    )
+
+
+def test_http_429_keeps_the_signal_on_its_assigned_provider() -> None:
+    """Błąd limitu zapisuje failed i nie uruchamia innego dostawcy."""
+    rate_limit = HTTPError(
+        "https://provider.test", 429, "limit", {}, None
+    )
+    groq_client = GroqChatClient(
+        api_key="test-key", opener=Mock(side_effect=rate_limit)
+    )
+    router = Mock()
+    router.client_for_provider.return_value = groq_client
+    router.supplemental_clients_for.return_value = ()
+    repository = SimpleNamespace(
+        database_settings={},
+        fetch_ibkr_spread=Mock(return_value=Decimal("0.0002")),
+    )
+    worker = AIVerificationWorker(
+        repository, router=router, transaction_tracker=Mock()
+    )
+    worker._get_active_prompt = Mock(return_value=(7, "Sprawdź sygnał."))
+    worker._start_attempt = Mock(return_value=22)
+    worker._update_attempt_status = Mock()
+    worker._mark_failed = Mock()
+
+    worker._process_job(
+        (
+            1,
+            2,
+            "BTC/USD",
+            datetime(2026, 11, 17, 13, 0),
+            Decimal("17.102"),
+            "long",
+            "test-strategy",
+            json.dumps({"timestamp": "2026-11-17T12:00:00Z"}),
+            1_800_000_000,
+            "groq",
+        )
+    )
+
+    assert router.client_for_provider.call_args.args == ("groq",)
+    router.supplemental_clients_for.assert_called_once_with("BTC/USD")
+    router.clients_for.assert_not_called()
+    worker._update_attempt_status.assert_called_once_with(
+        22, "failed", "rate_limit", "Groq przekroczył limit żądań (HTTP 429)."
+    )
+    assert worker._mark_failed.call_args.args[-1] == "rate_limit"
+
+
 def test_router_supports_multiple_models_for_one_instrument(
     tmp_path: Path,
 ) -> None:
@@ -210,6 +460,7 @@ def test_router_supports_multiple_models_for_one_instrument(
         json.dumps(
             {
                 "default_provider": "groq",
+                "round_robin_providers": ["groq", "secondary"],
                 "instrument_routes": {
                     "USD/MXN": ["secondary", "groq"]
                 },
@@ -234,27 +485,168 @@ def test_router_supports_multiple_models_for_one_instrument(
 
     assert router.provider_ids_for("USD/MXN") == ("secondary", "groq")
     assert router.provider_ids_for("USD/JPY") == ("groq",)
+    assert router.round_robin_provider_ids == ("groq", "secondary")
     clients = router.clients_for("USD/MXN")
     assert isinstance(clients[0][1], OpenAICompatibleChatClient)
     assert isinstance(clients[1][1], GroqChatClient)
     assert router.clients_for("USD/MXN") == clients
 
 
-def test_router_assigns_both_models_only_to_usdmxn() -> None:
-    """Uruchamia Claude i Groq dla USD/MXN, a pozostałym zostawia Groq."""
+def test_router_keeps_claude_as_a_usdmxn_supplement_to_global_rotation() -> None:
+    """Pozostawia Claude jako dodatkową weryfikację niezależną od cyklu."""
     router = AIVerificationRouter(
         Path(__file__).resolve().parents[1]
         / "ai_verification_config.json"
     )
 
-    assert router.provider_ids_for("USD/MXN") == (
-        "claude_sonnet55",
-        "groq",
-    )
+    assert router.provider_ids_for("USD/MXN") == ("claude_sonnet55",)
     assert router.provider_ids_for("USD/JPY") == ("groq",)
-    claude_client = router.clients_for("USD/MXN")[0][1]
+    assert router.round_robin_provider_ids == (
+        "groq",
+        "gemini",
+        "openrouter",
+        "cloudflare",
+    )
+    claude_client = router.supplemental_clients_for("USD/MXN")[0][1]
     assert isinstance(claude_client, AnthropicMessagesClient)
     assert claude_client.display_name == "Claude Sonnet 5.5 (Anthropic)"
+
+
+def test_provider_config_uses_requested_models_and_service_endpoints() -> None:
+    """Tworzy natywny adapter Gemini i właściwe adaptery chat completions."""
+    router = AIVerificationRouter(
+        Path(__file__).resolve().parents[1]
+        / "ai_verification_config.json"
+    )
+    gemini = router.client_for_provider("gemini")
+    openrouter = router.client_for_provider("openrouter")
+    cloudflare = router.client_for_provider("cloudflare")
+
+    assert isinstance(gemini, GeminiGenerateContentClient)
+    assert gemini.model_id == "gemini-3.8-flash"
+    assert gemini._api_key_env == "GEMINI_API_KEY"
+    assert isinstance(openrouter, OpenAICompatibleChatClient)
+    assert openrouter.model_id == "nvidia/nemotron-3.5-lightning:free"
+    assert openrouter._chat_completions_url == (
+        "https://openrouter.ai/api/v1/chat/completions"
+    )
+    assert openrouter._api_key_env == "OPENROUTER_API_KEY"
+    assert isinstance(cloudflare, OpenAICompatibleChatClient)
+    assert cloudflare.model_id == "@cf/openai/gpt-oss-120b"
+    assert cloudflare._chat_completions_url == (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        "2438afeb6157514dc909a7618322a8fc/ai/v1/chat/completions"
+    )
+    assert cloudflare._api_key_env == "CLAUDEFLARE_API_KEY"
+
+
+def _rotation_job(
+    job_id: int,
+    signal_id: int,
+    product: str,
+    algorithm: str,
+    assigned_provider_id: str | None = None,
+) -> dict[str, object]:
+    """Tworzy wiersz sygnału dla testowej kolejki globalnej."""
+    return {
+        "job_id": job_id,
+        "signal_id": signal_id,
+        "product": product,
+        "signal_datetime": datetime(2026, 11, 17, 13, 0),
+        "price": Decimal("17.102"),
+        "direction": "long",
+        "algorithm": algorithm,
+        "parameters": "{}",
+        "source_timestamp": 1_800_000_000,
+        "assigned_provider_id": assigned_provider_id,
+        "status": "pending",
+    }
+
+
+def _rotation_worker(providers: tuple[str, ...]) -> AIVerificationWorker:
+    """Tworzy worker z kolejnością dostawców kontrolowaną przez test."""
+    router = Mock()
+    router.round_robin_provider_ids = providers
+    return AIVerificationWorker(
+        SimpleNamespace(database_settings={}),
+        router=router,
+        transaction_tracker=Mock(),
+    )
+
+
+def test_round_robin_is_global_ordered_and_survives_worker_restart() -> None:
+    """Rotuje globalnie między instrumentami i workerami aplikacji."""
+    providers = ("groq", "gemini", "openrouter", "cloudflare")
+    database = _RotationMemoryDatabase(
+        [
+            _rotation_job(1, 1, "BTC/USD", "strategy-a"),
+            _rotation_job(2, 2, "EUR/USD", "strategy-b"),
+            _rotation_job(3, 3, "XAU/USD", "strategy-a"),
+            _rotation_job(4, 4, "GER30", "strategy-c"),
+            _rotation_job(5, 5, "BTC/USD", "strategy-c"),
+        ]
+    )
+    with patch(
+        "ai_verification.mysql.connector.connect", side_effect=database.connect
+    ):
+        assigned = []
+        for signal_number in range(1, 6):
+            worker = _rotation_worker(providers)
+            job = worker._claim_next_job()
+            assert job is not None
+            assigned.append((signal_number, job[9]))
+
+    assert assigned == [
+        (1, "groq"),
+        (2, "gemini"),
+        (3, "openrouter"),
+        (4, "cloudflare"),
+        (5, "groq"),
+    ]
+
+
+def test_concurrent_claims_assign_distinct_slots_in_signal_order() -> None:
+    """Serializuje przydziały równoległych sygnałów przez blokadę rotacji."""
+    providers = ("groq", "gemini", "openrouter", "cloudflare")
+    database = _RotationMemoryDatabase(
+        [
+            _rotation_job(index, index, f"instrument-{index}", f"algo-{index}")
+            for index in range(1, 9)
+        ]
+    )
+    workers = [_rotation_worker(providers) for _ in range(8)]
+    with patch(
+        "ai_verification.mysql.connector.connect", side_effect=database.connect
+    ), ThreadPoolExecutor(max_workers=8) as executor:
+        claimed_jobs = list(executor.map(lambda worker: worker._claim_next_job(), workers))
+
+    assignments = sorted(
+        (job[1], job[9]) for job in claimed_jobs if job is not None
+    )
+    assert assignments == [
+        (signal_id, providers[(signal_id - 1) % len(providers)])
+        for signal_id in range(1, 9)
+    ]
+    assert len({signal_id for signal_id, _provider in assignments}) == 8
+
+
+def test_retry_reuses_provider_without_advancing_rotation() -> None:
+    """Ponowienie failed pozostawia przypisanego dostawcę i nie rusza indeksu."""
+    providers = ("groq", "gemini", "openrouter", "cloudflare")
+    database = _RotationMemoryDatabase(
+        [_rotation_job(1, 77, "EUR/USD", "strategy", "gemini")],
+        next_index=2,
+    )
+
+    with patch(
+        "ai_verification.mysql.connector.connect", side_effect=database.connect
+    ):
+        job = _rotation_worker(providers)._claim_next_job()
+        second_job = _rotation_worker(providers)._claim_next_job()
+
+    assert job is not None and job[9] == "gemini"
+    assert second_job is None
+    assert database.next_index == 2
 
 
 def test_openai_compatible_client_sends_model_without_requesting_its_name() -> None:
@@ -336,8 +728,10 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
     """Odpytuje Claude i Groq dla sygnału USD/MXN i zapisuje oba wyniki."""
     claude_client = Mock()
     claude_client.display_name = "Claude Sonnet 5.5 (Anthropic)"
+    claude_client.model_id = "claude-sonnet-5-5"
     groq_client = Mock()
     groq_client.display_name = MODEL_DISPLAY_NAME
+    groq_client.model_id = "qwen/qwen3.8-27b"
     response = _valid_response()
     simultaneous_requests = Barrier(2, timeout=2)
     response_text = json.dumps(response, ensure_ascii=False)
@@ -367,6 +761,8 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         return_value=(7, "Sprawdź sygnał.")
     )
     worker._save_success = Mock()
+    worker._start_attempt = Mock(side_effect=(11, 12))
+    worker._update_attempt_status = Mock()
     signal_parameters = json.dumps(
         {"timestamp": "2026-11-17T12:00:00Z"}
     )
@@ -546,6 +942,50 @@ def test_retry_endpoint_requeues_a_failed_job() -> None:
     assert result == {"signal_id": 123, "status": "pending"}
     assert connection.commit.called
     assert cursor.execute.call_args_list[-1].args[1] == (123,)
+    assert "assigned_provider_id" not in (
+        cursor.execute.call_args_list[-1].args[0]
+    )
+
+
+def test_attempt_history_endpoint_returns_provider_model_and_error_type() -> None:
+    """Udostępnia metadane API bez kluczy i treści żądań."""
+    cursor = Mock()
+    cursor.fetchall.return_value = [
+        (
+            1,
+            "groq",
+            "qwen/qwen3.8-27b",
+            "failed",
+            "rate_limit",
+            "Groq przekroczył limit żądań (HTTP 429).",
+            datetime(2026, 12, 12, 10, 0),
+            datetime(2026, 12, 12, 10, 0, 30),
+        )
+    ]
+    connection = Mock()
+    connection.cursor.return_value = cursor
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                repository=SimpleNamespace(database_settings={})
+            )
+        )
+    )
+
+    with patch.object(
+        market_data_api.mysql.connector,
+        "connect",
+        return_value=connection,
+    ):
+        result = market_data_api.ai_verification_attempts(123, request)
+
+    assert result["signal_id"] == 123
+    assert result["attempts"][0]["provider_id"] == "groq"
+    assert result["attempts"][0]["model_id"] == "qwen/qwen3.8-27b"
+    assert result["attempts"][0]["error_type"] == "rate_limit"
+    assert "SELECT attempt_number, provider_id, model_id" in (
+        cursor.execute.call_args.args[0]
+    )
 
 
 def test_retry_endpoint_rejects_a_job_already_in_progress() -> None:
@@ -604,12 +1044,16 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
                 ai_name="Claude Sonnet 5.5 (Anthropic)",
                 response=response,
                 response_text=response_text,
+                model_id="claude-sonnet-5-5",
+                attempt_id=51,
             ),
             VerifierResult(
                 provider_id="groq",
                 ai_name=MODEL_DISPLAY_NAME,
                 response=response,
                 response_text=response_text,
+                model_id="qwen/qwen3.8-27b",
+                attempt_id=52,
             ),
         )
         worker._save_success(
@@ -658,13 +1102,34 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
     assert transactions[2][1:3] == ("groq", "aggressive")
     assert transactions[3][1:3] == ("groq", "moderate")
     assert [decision[2] for decision in decisions] == [
+        "claude_sonnet55",
+        "claude_sonnet55",
+        "groq",
+        "groq",
+    ]
+    assert [decision[3] for decision in decisions] == [
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-5",
+        "qwen/qwen3.8-27b",
+        "qwen/qwen3.8-27b",
+    ]
+    assert [decision[4] for decision in decisions] == [
         "Claude Sonnet 5.5 (Anthropic)",
         "Claude Sonnet 5.5 (Anthropic)",
         MODEL_DISPLAY_NAME,
         MODEL_DISPLAY_NAME,
     ]
+    assert all(
+        "UTC_TIMESTAMP(6)" in query and "verified_at_utc" in query
+        for query in decision_queries
+    )
+    assert [
+        parameters
+        for query, parameters in cursor.calls
+        if "UPDATE ai_verification_attempts" in query
+    ] == [(51,), (52,)]
     assert [decision[1] for decision in decisions] == [7, 7, 7, 7]
-    assert decisions[1][4] == "decline"
+    assert decisions[1][6] == "decline"
     assert [revision[1] for revision in revisions] == [2, 5, 8, 11]
     assert connection.commit.called
     transaction_tracker.process_historical_candles.assert_called_once()

@@ -361,6 +361,32 @@ def test_ai_decisions_prompt_migration_backfills_and_restricts_deletion():
     )
 
 
+def test_ai_verification_metadata_migration_leaves_unknown_history_null():
+    """Dodaje kolumny audytowe bez przypisywania fikcyjnych danych historycznych."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [None, None, None, None, None]
+
+    app.MarketDataRepository._migrate_ai_verification_metadata(cursor)
+
+    executed_queries = [
+        call.args[0] for call in cursor.execute.call_args_list
+    ]
+    assert sum(
+        "ALTER TABLE ai_decisions ADD COLUMN" in query
+        for query in executed_queries
+    ) == 3
+    assert sum(
+        "ALTER TABLE ai_verification_jobs ADD COLUMN" in query
+        for query in executed_queries
+    ) == 2
+    assert not any(
+        "UPDATE ai_decisions SET provider_id" in query
+        or "UPDATE ai_decisions SET model_id" in query
+        or "UPDATE ai_decisions SET verified_at_utc" in query
+        for query in executed_queries
+    )
+
+
 def test_existing_decisions_without_prompt_one_block_seed_recreation():
     """Nie odtwarza promptu startowego przed migracją starych decyzji."""
     cursor = Mock()

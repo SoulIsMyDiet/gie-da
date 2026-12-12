@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -15,7 +16,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import mysql.connector
@@ -38,6 +39,12 @@ LOGGER = logging.getLogger(__name__)
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 MODEL_DISPLAY_NAME = "Qwen 3.8 27B (Groq)"
+GEMINI_GENERATE_CONTENT_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models"
+)
+OPENROUTER_CHAT_COMPLETIONS_URL = (
+    "https://openrouter.ai/api/v1/chat/completions"
+)
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_API_VERSION = "2023-06-01"
 ANTHROPIC_EFFORT = "medium"
@@ -60,13 +67,58 @@ RESPONSE_FIELDS = {
 
 
 class AIVerificationError(ValueError):
-    """Opisuje błąd komunikacji z modelem lub niepoprawną odpowiedź."""
+    """Opisuje błąd weryfikacji wraz z bezpieczną kategorią diagnostyczną."""
+
+    def __init__(self, message: str, error_type: str = "processing_error") -> None:
+        """Zachowuje opis błędu i jego kategorię bez danych uwierzytelniających.
+
+        Args:
+            message: Czytelny opis problemu, który można zapisać w logu.
+            error_type: Krótka kategoria błędu zapisywana w bazie.
+        """
+        super().__init__(message)
+        self.error_type = error_type
+
+
+def _http_api_error(
+    provider_name: str, error: urllib.error.HTTPError
+) -> AIVerificationError:
+    """Mapuje status HTTP na kategorię bez zapisywania treści odpowiedzi."""
+    if error.fp is not None:
+        error.close()
+    if error.code == 429:
+        error_type = "rate_limit"
+        description = "przekroczył limit żądań"
+    elif error.code in {401, 403}:
+        error_type = "authentication_error"
+        description = "odrzucił autoryzację"
+    else:
+        error_type = "provider_error"
+        description = "zwrócił błąd"
+    return AIVerificationError(
+        f"{provider_name} {description} (HTTP {error.code}).", error_type
+    )
+
+
+def _url_api_error(
+    provider_name: str, error: urllib.error.URLError
+) -> AIVerificationError:
+    """Rozpoznaje timeout wśród błędów połączenia urllib."""
+    if isinstance(error.reason, (TimeoutError, socket.timeout)):
+        return AIVerificationError(
+            f"Przekroczono czas oczekiwania na {provider_name}.", "timeout"
+        )
+    return AIVerificationError(
+        f"Nie udało się połączyć z {provider_name}: {error.reason}.",
+        "connection_error",
+    )
 
 
 class GroqChatClient:
     """Wysyła pojedyncze żądanie czatu do zgodnego z OpenAI API Groq."""
 
     display_name = MODEL_DISPLAY_NAME
+    model_id = GROQ_MODEL
 
     def __init__(
         self,
@@ -101,7 +153,8 @@ class GroqChatClient:
         """
         if not self._api_key:
             raise AIVerificationError(
-                "Brak klucza API Groq w zmiennej GROK_API_KEY."
+                "Brak klucza API Groq w zmiennej GROK_API_KEY.",
+                "configuration_error",
             )
         request_body = json.dumps(
             {
@@ -139,17 +192,16 @@ class GroqChatClient:
             ) as response:
                 response_body = response.read().decode("utf-8")
         except urllib.error.HTTPError as error:
-            details = error.read().decode("utf-8", errors="replace")[:1000]
-            raise AIVerificationError(
-                f"Groq zwrócił HTTP {error.code}: {details}"
-            ) from error
+            raise _http_api_error("Groq", error) from error
         except urllib.error.URLError as error:
+            raise _url_api_error("Groq", error) from error
+        except (TimeoutError, socket.timeout) as error:
             raise AIVerificationError(
-                f"Nie udało się połączyć z API Groq: {error.reason}"
+                "Przekroczono czas oczekiwania na odpowiedź Groq.", "timeout"
             ) from error
-        except (TimeoutError, OSError) as error:
+        except OSError as error:
             raise AIVerificationError(
-                f"Połączenie z API Groq nie powiodło się: {error}"
+                f"Błąd połączenia z API Groq: {error}", "connection_error"
             ) from error
 
         try:
@@ -157,13 +209,141 @@ class GroqChatClient:
             content = provider_response["choices"][0]["message"]["content"]
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
             raise AIVerificationError(
-                "API Groq zwróciło nieprawidłową strukturę odpowiedzi."
+                "API Groq zwróciło nieprawidłową strukturę odpowiedzi.",
+                "invalid_response",
             ) from error
         if not isinstance(content, str) or not content.strip():
             raise AIVerificationError(
-                "API Groq zwróciło pustą treść odpowiedzi."
+                "API Groq zwróciło pustą treść odpowiedzi.",
+                "invalid_response",
             )
         return content.strip()
+
+
+class GeminiGenerateContentClient:
+    """Wysyła prompt do Gemini przez natywne GenerateContent API."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        display_name: str,
+        api_key_env: str,
+        api_key: str | None = None,
+        opener: Callable[..., Any] = urllib.request.urlopen,
+    ) -> None:
+        """Przygotowuje klienta Gemini bez wysyłania żądania.
+
+        Args:
+            model: Identyfikator modelu Gemini.
+            display_name: Czytelna nazwa dostawcy i modelu.
+            api_key_env: Nazwa zmiennej środowiskowej z kluczem API.
+            api_key: Opcjonalny klucz podawany w testach.
+            opener: Funkcja otwierająca żądanie HTTP.
+        """
+        self.model_id = model
+        self.display_name = display_name
+        self._api_key_env = api_key_env
+        self._api_key = (
+            os.environ.get(api_key_env, "").strip()
+            if api_key is None
+            else api_key.strip()
+        )
+        self._opener = opener
+
+    def complete(self, prompt: str) -> str:
+        """Wysyła systemowy i użytkownika prompt do Gemini.
+
+        Args:
+            prompt: Pełny prompt z kontekstem sygnału i historią świec.
+
+        Returns:
+            Tekst wygenerowany przez model.
+
+        Raises:
+            AIVerificationError: Gdy klucz, połączenie lub odpowiedź są błędne.
+        """
+        if not self._api_key:
+            raise AIVerificationError(
+                f"Brak klucza API w zmiennej {self._api_key_env}.",
+                "configuration_error",
+            )
+        url = (
+            f"{GEMINI_GENERATE_CONTENT_URL}/"
+            f"{quote(self.model_id, safe='')}:generateContent"
+        )
+        body = json.dumps(
+            {
+                "systemInstruction": {
+                    "parts": [
+                        {
+                            "text": (
+                                "Zwróć wyłącznie poprawny obiekt JSON z polami "
+                                "aggressive i moderate. Każdy wariant musi "
+                                "zawierać dokładnie pola wymagane przez prompt."
+                            )
+                        }
+                    ]
+                },
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "maxOutputTokens": MAX_COMPLETION_TOKENS,
+                    "responseMimeType": "application/json",
+                },
+            },
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "x-goog-api-key": self._api_key,
+                "Content-Type": "application/json",
+                "User-Agent": "gie-da/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with self._opener(
+                request, timeout=REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                response_body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            raise _http_api_error("Gemini", error) from error
+        except urllib.error.URLError as error:
+            raise _url_api_error("Gemini", error) from error
+        except (TimeoutError, socket.timeout) as error:
+            raise AIVerificationError(
+                "Przekroczono czas oczekiwania na odpowiedź Gemini.", "timeout"
+            ) from error
+        except OSError as error:
+            raise AIVerificationError(
+                f"Błąd połączenia z Gemini: {error}", "connection_error"
+            ) from error
+
+        try:
+            provider_response = json.loads(response_body)
+            content = provider_response["candidates"][0]["content"]["parts"]
+            if not isinstance(content, list):
+                raise TypeError("Pole parts nie jest listą.")
+            text = "".join(
+                part["text"]
+                for part in content
+                if isinstance(part, dict)
+                and isinstance(part.get("text"), str)
+            )
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
+            raise AIVerificationError(
+                "Gemini zwróciło nieprawidłową strukturę odpowiedzi.",
+                "invalid_response",
+            ) from error
+        if not text.strip():
+            raise AIVerificationError(
+                "Gemini zwróciło pustą treść odpowiedzi.", "invalid_response"
+            )
+        return text.strip()
 
 
 class OpenAICompatibleChatClient:
@@ -201,6 +381,7 @@ class OpenAICompatibleChatClient:
             )
         self._chat_completions_url = chat_completions_url
         self._model = model
+        self.model_id = model
         self.display_name = display_name
         self._api_key_env = api_key_env
         self._api_key = (
@@ -225,7 +406,8 @@ class OpenAICompatibleChatClient:
         """
         if not self._api_key:
             raise AIVerificationError(
-                f"Brak klucza API w zmiennej {self._api_key_env}."
+                f"Brak klucza API w zmiennej {self._api_key_env}.",
+                "configuration_error",
             )
         request_body = json.dumps(
             {
@@ -263,20 +445,18 @@ class OpenAICompatibleChatClient:
             ) as response:
                 response_body = response.read().decode("utf-8")
         except urllib.error.HTTPError as error:
-            details = error.read().decode("utf-8", errors="replace")[:1000]
-            raise AIVerificationError(
-                f"Dostawca {self.display_name} zwrócił HTTP "
-                f"{error.code}: {details}"
-            ) from error
+            raise _http_api_error(self.display_name, error) from error
         except urllib.error.URLError as error:
+            raise _url_api_error(self.display_name, error) from error
+        except (TimeoutError, socket.timeout) as error:
             raise AIVerificationError(
-                f"Nie udało się połączyć z dostawcą "
-                f"{self.display_name}: {error.reason}"
+                f"Przekroczono czas oczekiwania na {self.display_name}.",
+                "timeout",
             ) from error
-        except (TimeoutError, OSError) as error:
+        except OSError as error:
             raise AIVerificationError(
-                f"Połączenie z dostawcą {self.display_name} nie powiodło się: "
-                f"{error}"
+                f"Błąd połączenia z {self.display_name}: {error}",
+                "connection_error",
             ) from error
 
         try:
@@ -285,11 +465,13 @@ class OpenAICompatibleChatClient:
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
             raise AIVerificationError(
                 f"Dostawca {self.display_name} zwrócił "
-                "nieprawidłową strukturę odpowiedzi."
+                "nieprawidłową strukturę odpowiedzi.",
+                "invalid_response",
             ) from error
         if not isinstance(content, str) or not content.strip():
             raise AIVerificationError(
-                f"Dostawca {self.display_name} zwrócił pustą treść odpowiedzi."
+                f"Dostawca {self.display_name} zwrócił pustą treść odpowiedzi.",
+                "invalid_response",
             )
         return content.strip()
 
@@ -316,6 +498,7 @@ class AnthropicMessagesClient:
             opener: Funkcja otwierająca żądanie HTTP.
         """
         self._model = model
+        self.model_id = model
         self.display_name = display_name
         self._api_key_env = api_key_env
         self._api_key = (
@@ -340,7 +523,8 @@ class AnthropicMessagesClient:
         """
         if not self._api_key:
             raise AIVerificationError(
-                f"Brak klucza API w zmiennej {self._api_key_env}."
+                f"Brak klucza API w zmiennej {self._api_key_env}.",
+                "configuration_error",
             )
         request_body = json.dumps(
             {
@@ -374,17 +558,16 @@ class AnthropicMessagesClient:
             ) as response:
                 response_body = response.read().decode("utf-8")
         except urllib.error.HTTPError as error:
-            details = error.read().decode("utf-8", errors="replace")[:1000]
-            raise AIVerificationError(
-                f"Anthropic zwrócił HTTP {error.code}: {details}"
-            ) from error
+            raise _http_api_error("Anthropic", error) from error
         except urllib.error.URLError as error:
+            raise _url_api_error("Anthropic", error) from error
+        except (TimeoutError, socket.timeout) as error:
             raise AIVerificationError(
-                f"Nie udało się połączyć z Anthropic: {error.reason}"
+                "Przekroczono czas oczekiwania na Anthropic.", "timeout"
             ) from error
-        except (TimeoutError, OSError) as error:
+        except OSError as error:
             raise AIVerificationError(
-                f"Połączenie z Anthropic nie powiodło się: {error}"
+                f"Błąd połączenia z Anthropic: {error}", "connection_error"
             ) from error
 
         try:
@@ -401,11 +584,13 @@ class AnthropicMessagesClient:
             )
         except (json.JSONDecodeError, KeyError, TypeError) as error:
             raise AIVerificationError(
-                "Anthropic zwrócił nieprawidłową strukturę odpowiedzi."
+                "Anthropic zwrócił nieprawidłową strukturę odpowiedzi.",
+                "invalid_response",
             ) from error
         if not content.strip():
             raise AIVerificationError(
-                "Anthropic zwrócił pustą treść odpowiedzi."
+                "Anthropic zwrócił pustą treść odpowiedzi.",
+                "invalid_response",
             )
         return content.strip()
 
@@ -419,6 +604,7 @@ class VerifierProviderSettings:
     model: str | None = None
     chat_completions_url: str | None = None
     api_key_env: str | None = None
+    account_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -429,6 +615,8 @@ class VerifierResult:
     ai_name: str
     response: dict[str, Any]
     response_text: str
+    model_id: str | None = None
+    attempt_id: int | None = None
 
 
 def load_verifier_routing_config(
@@ -437,6 +625,7 @@ def load_verifier_routing_config(
     str,
     dict[str, VerifierProviderSettings],
     dict[str, tuple[str, ...]],
+    tuple[str, ...],
 ]:
     """Wczytuje dostawców i przypisania instrumentów do modeli.
 
@@ -462,10 +651,13 @@ def load_verifier_routing_config(
         "default_provider",
         "instrument_routes",
         "providers",
+        "round_robin_providers",
     }:
         raise AIVerificationError(
             "Konfiguracja weryfikatora musi zawierać dokładnie "
-            "default_provider, instrument_routes i providers."
+            "default_provider, instrument_routes, providers "
+            "i round_robin_providers.",
+            "configuration_error",
         )
 
     raw_providers = configuration["providers"]
@@ -499,9 +691,15 @@ def load_verifier_routing_config(
                 display_name=MODEL_DISPLAY_NAME,
             )
             continue
-        if provider_type not in {"anthropic", "openai_compatible"}:
+        if provider_type not in {
+            "anthropic",
+            "cloudflare",
+            "gemini",
+            "openai_compatible",
+        }:
             raise AIVerificationError(
-                f"Dostawca {provider_id!r} ma nieobsługiwany typ."
+                f"Dostawca {provider_id!r} ma nieobsługiwany typ.",
+                "configuration_error",
             )
 
         required_fields = {
@@ -512,41 +710,59 @@ def load_verifier_routing_config(
         }
         if provider_type == "openai_compatible":
             required_fields.add("chat_completions_url")
+        if provider_type == "cloudflare":
+            required_fields.add("account_id")
         if set(provider_value) != required_fields:
             raise AIVerificationError(
                 f"Dostawca {provider_id!r} musi zawierać dokładnie "
-                "pola wymagane przez wybrany typ."
+                "pola wymagane przez wybrany typ.",
+                "configuration_error",
             )
         model = provider_value["model"]
         display_name = provider_value["display_name"]
         api_key_env = provider_value["api_key_env"]
         endpoint = provider_value.get("chat_completions_url")
+        account_id = provider_value.get("account_id")
         if not all(
             isinstance(value, str) and value.strip()
             for value in (model, display_name, api_key_env)
-        ) or len(display_name.strip()) > 255:
+        ) or len(display_name.strip()) > 255 or len(model.strip()) > 255:
             raise AIVerificationError(
                 f"Dostawca {provider_id!r} zawiera puste ustawienie "
-                "lub nazwę dłuższą niż 255 znaków."
+                "albo nazwę modelu lub dostawcy dłuższą niż 255 znaków.",
+                "configuration_error",
             )
         if provider_type == "openai_compatible":
             if not isinstance(endpoint, str) or not endpoint.strip():
                 raise AIVerificationError(
-                    f"Dostawca {provider_id!r} nie ma adresu API."
+                    f"Dostawca {provider_id!r} nie ma adresu API.",
+                    "configuration_error",
                 )
             try:
                 parsed_url = urlsplit(endpoint)
             except ValueError as error:
                 raise AIVerificationError(
-                    f"Dostawca {provider_id!r} ma nieprawidłowy adres API."
+                    f"Dostawca {provider_id!r} ma nieprawidłowy adres API.",
+                    "configuration_error",
                 ) from error
             if (
                 parsed_url.scheme not in {"http", "https"}
                 or not parsed_url.netloc
             ):
                 raise AIVerificationError(
-                    f"Dostawca {provider_id!r} ma nieprawidłowy adres API."
+                    f"Dostawca {provider_id!r} ma nieprawidłowy adres API.",
+                    "configuration_error",
                 )
+        if provider_type == "cloudflare" and (
+            not isinstance(account_id, str)
+            or len(account_id) != 32
+            or not account_id.isascii()
+            or not account_id.isalnum()
+        ):
+            raise AIVerificationError(
+                f"Dostawca {provider_id!r} wymaga 32-znakowego Account ID.",
+                "configuration_error",
+            )
         if (
             not api_key_env.isascii()
             or not api_key_env.replace("_", "").isalnum()
@@ -554,7 +770,8 @@ def load_verifier_routing_config(
         ):
             raise AIVerificationError(
                 f"Dostawca {provider_id!r} ma nieprawidłową nazwę "
-                "zmiennej środowiskowej klucza."
+                "zmiennej środowiskowej klucza.",
+                "configuration_error",
             )
         providers[provider_id] = VerifierProviderSettings(
             provider_type=provider_type,
@@ -564,17 +781,36 @@ def load_verifier_routing_config(
                 endpoint.strip() if isinstance(endpoint, str) else None
             ),
             api_key_env=api_key_env,
+            account_id=account_id.strip() if isinstance(account_id, str) else None,
         )
 
     default_provider = configuration["default_provider"]
     if not isinstance(default_provider, str) or default_provider not in providers:
         raise AIVerificationError(
-            "default_provider musi wskazywać skonfigurowanego dostawcę."
+            "default_provider musi wskazywać skonfigurowanego dostawcę.",
+            "configuration_error",
+        )
+    raw_round_robin = configuration["round_robin_providers"]
+    if (
+        not isinstance(raw_round_robin, list)
+        or not raw_round_robin
+        or any(
+            not isinstance(provider_id, str)
+            or provider_id not in providers
+            for provider_id in raw_round_robin
+        )
+        or len(set(raw_round_robin)) != len(raw_round_robin)
+    ):
+        raise AIVerificationError(
+            "round_robin_providers musi zawierać różnych, "
+            "skonfigurowanych dostawców.",
+            "configuration_error",
         )
     raw_routes = configuration["instrument_routes"]
     if not isinstance(raw_routes, dict):
         raise AIVerificationError(
-            "instrument_routes musi być obiektem przypisań instrumentów."
+            "instrument_routes musi być obiektem przypisań instrumentów.",
+            "configuration_error",
         )
     routes: dict[str, tuple[str, ...]] = {}
     for instrument, raw_provider_ids in raw_routes.items():
@@ -597,14 +833,15 @@ def load_verifier_routing_config(
         ):
             raise AIVerificationError(
                 "Każde przypisanie instrumentu musi wskazywać jednego lub "
-                "więcej różnych, skonfigurowanych dostawców."
+                "więcej różnych, skonfigurowanych dostawców.",
+                "configuration_error",
             )
         routes[instrument] = tuple(provider_ids)
-    return default_provider, providers, routes
+    return default_provider, providers, routes, tuple(raw_round_robin)
 
 
 class AIVerificationRouter:
-    """Wybiera jednego lub więcej dostawców na podstawie instrumentu."""
+    """Tworzy klientów rotacji globalnej i dodatkowych tras instrumentów."""
 
     def __init__(self, config_path: Path | None = None) -> None:
         """Wczytuje routing raz przy starcie workera.
@@ -616,18 +853,39 @@ class AIVerificationRouter:
             self._default_provider,
             self._providers,
             self._instrument_routes,
+            self.round_robin_provider_ids,
         ) = load_verifier_routing_config(config_path)
         self._clients: dict[
             str,
             GroqChatClient
             | OpenAICompatibleChatClient
-            | AnthropicMessagesClient,
+            | AnthropicMessagesClient
+            | GeminiGenerateContentClient,
         ] = {}
 
     def provider_ids_for(self, instrument: str) -> tuple[str, ...]:
-        """Zwraca wszystkich dostawców przypisanych do instrumentu."""
+        """Zwraca dostawców przypisanych do instrumentu lub domyślnych."""
         return self._instrument_routes.get(
             instrument, (self._default_provider,)
+        )
+
+    def supplemental_clients_for(
+        self, instrument: str
+    ) -> tuple[
+        tuple[
+            str,
+            GroqChatClient
+            | OpenAICompatibleChatClient
+            | AnthropicMessagesClient
+            | GeminiGenerateContentClient,
+        ],
+        ...,
+    ]:
+        """Zwraca modele dodatkowe, z pominięciem dostawców globalnej rotacji."""
+        return tuple(
+            (provider_id, self._client_for_provider(provider_id))
+            for provider_id in self._instrument_routes.get(instrument, ())
+            if provider_id not in self.round_robin_provider_ids
         )
 
     def provider_id_for(self, instrument: str) -> str:
@@ -641,7 +899,8 @@ class AIVerificationRouter:
             str,
             GroqChatClient
             | OpenAICompatibleChatClient
-            | AnthropicMessagesClient,
+            | AnthropicMessagesClient
+            | GeminiGenerateContentClient,
         ],
         ...,
     ]:
@@ -657,6 +916,7 @@ class AIVerificationRouter:
         GroqChatClient
         | OpenAICompatibleChatClient
         | AnthropicMessagesClient
+        | GeminiGenerateContentClient
     ):
         """Zwraca pierwszego klienta dla zgodności ze starszym użyciem."""
         provider_id = self.provider_id_for(instrument)
@@ -668,14 +928,40 @@ class AIVerificationRouter:
         GroqChatClient
         | OpenAICompatibleChatClient
         | AnthropicMessagesClient
+        | GeminiGenerateContentClient
     ):
         """Tworzy raz i ponownie wykorzystuje klienta danego dostawcy."""
         if provider_id not in self._clients:
-            settings = self._providers[provider_id]
+            try:
+                settings = self._providers[provider_id]
+            except KeyError as error:
+                raise AIVerificationError(
+                    f"Przydzielony dostawca {provider_id!r} nie jest "
+                    "skonfigurowany.",
+                    "configuration_error",
+                ) from error
             if settings.provider_type == "groq":
                 client = GroqChatClient()
+            elif settings.provider_type == "gemini":
+                client = GeminiGenerateContentClient(
+                    model=settings.model or "",
+                    display_name=settings.display_name,
+                    api_key_env=settings.api_key_env or "",
+                )
             elif settings.provider_type == "anthropic":
                 client = AnthropicMessagesClient(
+                    model=settings.model or "",
+                    display_name=settings.display_name,
+                    api_key_env=settings.api_key_env or "",
+                )
+            elif settings.provider_type == "cloudflare":
+                account_id = settings.account_id or ""
+                endpoint = (
+                    "https://api.cloudflare.com/client/v4/accounts/"
+                    f"{account_id}/ai/v1/chat/completions"
+                )
+                client = OpenAICompatibleChatClient(
+                    chat_completions_url=endpoint,
                     model=settings.model or "",
                     display_name=settings.display_name,
                     api_key_env=settings.api_key_env or "",
@@ -689,6 +975,17 @@ class AIVerificationRouter:
                 )
             self._clients[provider_id] = client
         return self._clients[provider_id]
+
+    def client_for_provider(
+        self, provider_id: str
+    ) -> (
+        GroqChatClient
+        | OpenAICompatibleChatClient
+        | AnthropicMessagesClient
+        | GeminiGenerateContentClient
+    ):
+        """Zwraca lub tworzy klienta wskazanego przez trwały przydział."""
+        return self._client_for_provider(provider_id)
 
 
 def validate_verifier_response(
@@ -826,12 +1123,19 @@ class AIVerificationWorker:
             except mysql.connector.Error:
                 LOGGER.exception("Błąd bazy danych w kolejce weryfikacji AI.")
                 processed_job = False
+            except AIVerificationError as error:
+                LOGGER.error(
+                    "Błąd konfiguracji kolejki weryfikacji AI [%s]: %s",
+                    error.error_type,
+                    error,
+                )
+                processed_job = False
             self._stop_event.wait(
                 0 if processed_job else POLL_INTERVAL_SECONDS
             )
 
     def _claim_next_job(self) -> tuple[Any, ...] | None:
-        """Atomowo oznacza najstarsze oczekujące zadanie jako przetwarzane."""
+        """Przydziela dostawcę globalnie i atomowo dla najstarszego sygnału."""
         connection = mysql.connector.connect(**self._database_settings)
         try:
             cursor = connection.cursor()
@@ -839,31 +1143,85 @@ class AIVerificationWorker:
                 connection.start_transaction()
                 cursor.execute(
                     """
+                    SELECT next_provider_index
+                    FROM ai_verification_rotation
+                    WHERE rotation_id = %s
+                    FOR UPDATE
+                    """,
+                    ("signal_verification",),
+                )
+                rotation_state = cursor.fetchone()
+                if rotation_state is None:
+                    raise AIVerificationError(
+                        "Brak wiersza stanu globalnej rotacji weryfikacji AI.",
+                        "database_error",
+                    )
+                provider_ids = self._router.round_robin_provider_ids
+                if not provider_ids:
+                    raise AIVerificationError(
+                        "Nie skonfigurowano dostawców rotacji.",
+                        "configuration_error",
+                    )
+                cursor.execute(
+                    """
                     SELECT j.id, j.signal_id, s.product, s.datetime, s.price,
                            s.`signal`, s.algorithm_name, s.signal_parameters,
-                           s.source_timestamp
+                           s.source_timestamp, j.assigned_provider_id
                     FROM ai_verification_jobs AS j
                     JOIN signals AS s ON s.id = j.signal_id
                     WHERE j.status = 'pending'
                     ORDER BY j.created_at_utc, j.signal_id
                     LIMIT 1
-                    FOR UPDATE SKIP LOCKED
+                    FOR UPDATE
                     """
                 )
                 job = cursor.fetchone()
                 if job is None:
                     connection.rollback()
                     return None
-                cursor.execute(
-                    """
-                    UPDATE ai_verification_jobs
-                    SET status = 'processing', updated_at_utc = UTC_TIMESTAMP(6)
-                    WHERE id = %s AND status = 'pending'
-                    """,
-                    (job[0],),
-                )
+                assigned_provider_id = job[9]
+                if assigned_provider_id is None:
+                    next_index = int(rotation_state[0]) % len(provider_ids)
+                    assigned_provider_id = provider_ids[next_index]
+                    cursor.execute(
+                        """
+                        UPDATE ai_verification_rotation
+                        SET next_provider_index = %s,
+                            updated_at_utc = UTC_TIMESTAMP(6)
+                        WHERE rotation_id = %s
+                        """,
+                        (
+                            (next_index + 1) % len(provider_ids),
+                            "signal_verification",
+                        ),
+                    )
+                    cursor.execute(
+                        """
+                        UPDATE ai_verification_jobs
+                        SET assigned_provider_id = %s, status = 'processing',
+                            updated_at_utc = UTC_TIMESTAMP(6)
+                        WHERE id = %s AND status = 'pending'
+                            AND assigned_provider_id IS NULL
+                        """,
+                        (assigned_provider_id, job[0]),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        UPDATE ai_verification_jobs
+                        SET status = 'processing',
+                            updated_at_utc = UTC_TIMESTAMP(6)
+                        WHERE id = %s AND status = 'pending'
+                        """,
+                        (job[0],),
+                    )
                 connection.commit()
-                return job
+                LOGGER.info(
+                    "Sygnał %s przydzielono dostawcy %s.",
+                    job[1],
+                    assigned_provider_id,
+                )
+                return job[:9] + (assigned_provider_id,)
             finally:
                 cursor.close()
         finally:
@@ -881,9 +1239,11 @@ class AIVerificationWorker:
             algorithm_name,
             signal_parameters_value,
             source_timestamp,
-        ) = job
+        ) = job[:9]
+        assigned_provider_id = job[9] if len(job) > 9 else None
         full_prompt: str | None = None
         response_text: str | None = None
+        verifier_results: tuple[VerifierResult, ...] = ()
         try:
             true_spread = self._repository.fetch_ibkr_spread(
                 product, source_timestamp
@@ -935,10 +1295,28 @@ class AIVerificationWorker:
             )
             if self._client is not None:
                 configured_clients = (("injected", self._client),)
-            else:
+            elif assigned_provider_id is None:
                 configured_clients = self._router.clients_for(product)
+            else:
+                primary_client = self._router.client_for_provider(
+                    assigned_provider_id
+                )
+                configured_clients = (
+                    (assigned_provider_id, primary_client),
+                ) + self._router.supplemental_clients_for(product)
+            for provider_id, client in configured_clients:
+                LOGGER.info(
+                    "Przygotowuję weryfikację sygnału %s: dostawca=%s, model=%s.",
+                    signal_id,
+                    provider_id,
+                    getattr(
+                        client,
+                        "model_id",
+                        getattr(client, "display_name", "unknown"),
+                    ),
+                )
             verifier_results = self._request_verifier_results(
-                configured_clients, full_prompt
+                job_id, signal_id, configured_clients, full_prompt
             )
             response_text = json.dumps(
                 {
@@ -960,67 +1338,279 @@ class AIVerificationWorker:
                 true_spread,
                 source_timestamp=source_timestamp,
             )
+            LOGGER.info(
+                "Zapisano wynik weryfikacji sygnału %s dla dostawców: %s.",
+                signal_id,
+                ", ".join(result.provider_id for result in verifier_results),
+            )
         except (
             AIVerificationError,
             StrategyContextError,
             ValueError,
             mysql.connector.Error,
         ) as error:
+            error_type = getattr(
+                error,
+                "error_type",
+                "database_error"
+                if isinstance(error, mysql.connector.Error)
+                else "processing_error",
+            )
             LOGGER.error(
-                "Weryfikacja sygnału %s nie powiodła się: %s",
+                "Weryfikacja sygnału %s nie powiodła się [%s]: %s",
                 signal_id,
+                error_type,
                 error,
             )
+            if verifier_results:
+                self._mark_attempts_failed(
+                    tuple(
+                        result.attempt_id
+                        for result in verifier_results
+                        if result.attempt_id is not None
+                    ),
+                    error_type,
+                    str(error),
+                )
             self._mark_failed(
-                job_id, str(error), full_prompt, response_text
+                job_id, str(error), full_prompt, response_text, error_type
             )
 
-    @staticmethod
     def _request_verifier_results(
+        self,
+        job_id: int,
+        signal_id: int,
         configured_clients: tuple[tuple[str, Any], ...],
         full_prompt: str,
     ) -> tuple[VerifierResult, ...]:
-        """Odpytuje przypisane modele równolegle i sprawdza ich odpowiedzi."""
+        """Odpytuje przypisane modele i rejestruje każdą próbę API."""
         if not configured_clients:
             raise AIVerificationError(
-                "Dla instrumentu nie skonfigurowano żadnego weryfikatora."
+                "Dla sygnału nie skonfigurowano żadnego weryfikatora.",
+                "configuration_error",
             )
 
+        attempt_ids = {
+            provider_id: self._start_attempt(
+                job_id,
+                signal_id,
+                provider_id,
+                str(
+                    getattr(
+                        client,
+                        "model_id",
+                        getattr(client, "display_name", "unknown"),
+                    )
+                ),
+            )
+            for provider_id, client in configured_clients
+        }
         results_by_provider: dict[str, VerifierResult] = {}
+        failures: list[AIVerificationError] = []
         with ThreadPoolExecutor(
             max_workers=len(configured_clients),
             thread_name_prefix="ai-verifier",
         ) as executor:
-            futures = {
-                executor.submit(client.complete, full_prompt): (
+            futures = {}
+            for provider_id, client in configured_clients:
+                LOGGER.info(
+                    "Wysyłam żądanie sygnału %s do dostawcy %s (model=%s).",
+                    signal_id,
+                    provider_id,
+                    getattr(
+                        client,
+                        "model_id",
+                        getattr(client, "display_name", "unknown"),
+                    ),
+                )
+                futures[executor.submit(client.complete, full_prompt)] = (
                     provider_id,
                     client,
                 )
-                for provider_id, client in configured_clients
-            }
             for future in as_completed(futures):
                 provider_id, client = futures[future]
-                response_text = future.result()
-                ai_name = getattr(client, "display_name", None)
-                if (
-                    not isinstance(ai_name, str)
-                    or not ai_name.strip()
-                    or len(ai_name) > 255
-                ):
-                    raise AIVerificationError(
-                        f"Dostawca {provider_id!r} nie ma prawidłowej "
-                        "nazwy modelu."
+                try:
+                    response_text = future.result()
+                    LOGGER.info(
+                        "Otrzymano odpowiedź sygnału %s od dostawcy %s.",
+                        signal_id,
+                        provider_id,
                     )
-                results_by_provider[provider_id] = VerifierResult(
-                    provider_id=provider_id,
-                    ai_name=ai_name.strip(),
-                    response=validate_verifier_response(response_text),
-                    response_text=response_text,
-                )
+                    try:
+                        normalized_response = validate_verifier_response(
+                            response_text
+                        )
+                    except AIVerificationError as error:
+                        raise AIVerificationError(
+                            str(error), "parse_error"
+                        ) from error
+                    ai_name = getattr(client, "display_name", None)
+                    model_id = getattr(client, "model_id", ai_name)
+                    if (
+                        not isinstance(ai_name, str)
+                        or not ai_name.strip()
+                        or len(ai_name) > 255
+                        or not isinstance(model_id, str)
+                        or not model_id.strip()
+                        or len(model_id) > 255
+                    ):
+                        raise AIVerificationError(
+                            f"Dostawca {provider_id!r} nie ma prawidłowej "
+                            "identyfikacji modelu.",
+                            "configuration_error",
+                        )
+                    attempt_id = attempt_ids[provider_id]
+                    results_by_provider[provider_id] = VerifierResult(
+                        provider_id=provider_id,
+                        ai_name=ai_name.strip(),
+                        response=normalized_response,
+                        response_text=response_text,
+                        model_id=model_id.strip(),
+                        attempt_id=attempt_id,
+                    )
+                    self._update_attempt_status(
+                        attempt_id, "response_received"
+                    )
+                    LOGGER.info(
+                        "Sparsowano odpowiedź sygnału %s od %s.",
+                        signal_id,
+                        provider_id,
+                    )
+                except AIVerificationError as error:
+                    self._update_attempt_status(
+                        attempt_ids[provider_id],
+                        "failed",
+                        error.error_type,
+                        str(error),
+                    )
+                    failures.append(error)
+                    LOGGER.error(
+                        "Błąd weryfikacji sygnału %s u %s [%s]: %s",
+                        signal_id,
+                        provider_id,
+                        error.error_type,
+                        error,
+                    )
+                except Exception as error:
+                    wrapped_error = AIVerificationError(
+                        f"Nieoczekiwany błąd dostawcy {provider_id}: {error}",
+                        "provider_error",
+                    )
+                    self._update_attempt_status(
+                        attempt_ids[provider_id],
+                        "failed",
+                        wrapped_error.error_type,
+                        str(wrapped_error),
+                    )
+                    failures.append(wrapped_error)
+                    LOGGER.exception(
+                        "Nieoczekiwany błąd dostawcy dla sygnału %s (%s).",
+                        signal_id,
+                        provider_id,
+                    )
+        if failures:
+            raise failures[0]
         return tuple(
             results_by_provider[provider_id]
             for provider_id, _client in configured_clients
         )
+
+    def _start_attempt(
+        self,
+        job_id: int,
+        signal_id: int,
+        provider_id: str,
+        model_id: str,
+    ) -> int:
+        """Zapisuje rozpoczęcie żądania dostawcy bez klucza ani promptu."""
+        connection = mysql.connector.connect(**self._database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT COALESCE(MAX(attempt_number), 0) + 1
+                    FROM ai_verification_attempts
+                    WHERE job_id = %s
+                    """,
+                    (job_id,),
+                )
+                attempt_number = int(cursor.fetchone()[0])
+                cursor.execute(
+                    """
+                    INSERT INTO ai_verification_attempts
+                        (job_id, signal_id, attempt_number, provider_id,
+                         model_id, status)
+                    VALUES (%s, %s, %s, %s, %s, 'started')
+                    """,
+                    (job_id, signal_id, attempt_number, provider_id, model_id),
+                )
+                attempt_id = cursor.lastrowid
+                connection.commit()
+                if not isinstance(attempt_id, int) or attempt_id <= 0:
+                    raise AIVerificationError(
+                        "Baza nie zwróciła ID próby weryfikacji.",
+                        "database_error",
+                    )
+                return attempt_id
+            except mysql.connector.Error:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def _update_attempt_status(
+        self,
+        attempt_id: int,
+        status: str,
+        error_type: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Aktualizuje status próby i zapisuje ograniczony opis błędu."""
+        connection = mysql.connector.connect(**self._database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    UPDATE ai_verification_attempts
+                    SET status = %s, error_type = %s, error_message = %s,
+                        completed_at_utc = IF(
+                            %s IN ('failed', 'succeeded'),
+                            UTC_TIMESTAMP(6), completed_at_utc
+                        )
+                    WHERE id = %s
+                    """,
+                    (
+                        status,
+                        error_type,
+                        error_message[:4000] if error_message else None,
+                        status,
+                        attempt_id,
+                    ),
+                )
+                connection.commit()
+            except mysql.connector.Error:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def _mark_attempts_failed(
+        self,
+        attempt_ids: tuple[int, ...],
+        error_type: str,
+        error_message: str,
+    ) -> None:
+        """Oznacza odpowiedzi, których decyzji nie udało się trwale zapisać."""
+        for attempt_id in attempt_ids:
+            self._update_attempt_status(
+                attempt_id, "failed", error_type, error_message
+            )
 
     def _get_active_prompt(self) -> tuple[int, str] | None:
         """Pobiera ID i treść aktywnego promptu albo zgłasza niejednoznaczność.
@@ -1118,6 +1708,12 @@ class AIVerificationWorker:
                         not verifier_result.provider_id
                         or not verifier_result.ai_name.strip()
                         or len(verifier_result.ai_name) > 255
+                        or not (
+                            verifier_result.model_id or verifier_result.ai_name
+                        ).strip()
+                        or len(
+                            verifier_result.model_id or verifier_result.ai_name
+                        ) > 255
                     ):
                         raise ValueError(
                             "Wynik weryfikatora ma nieprawidłową "
@@ -1182,14 +1778,19 @@ class AIVerificationWorker:
                         cursor.execute(
                             """
                             INSERT INTO ai_decisions
-                                (transaction_id, prompt_id, ai_name, ai_pts,
+                                (transaction_id, prompt_id, provider_id,
+                                 model_id, verified_at_utc, ai_name, ai_pts,
                                  ai_decision, ai_decision_reason_msg,
                                  ai_after_tramsaction_msg, `mode`)
-                            VALUES (%s, %s, %s, %s, %s, %s, NULL, %s)
+                            VALUES
+                                (%s, %s, %s, %s, UTC_TIMESTAMP(6), %s, %s,
+                                 %s, %s, NULL, %s)
                             """,
                             (
                                 transaction_id,
                                 prompt_id,
+                                verifier_result.provider_id,
+                                verifier_result.model_id or verifier_result.ai_name,
                                 verifier_result.ai_name,
                                 mode_response["pts"],
                                 (
@@ -1213,6 +1814,17 @@ class AIVerificationWorker:
                                 verifier_result.response_text,
                             ),
                         )
+                    if verifier_result.attempt_id is not None:
+                        cursor.execute(
+                            """
+                            UPDATE ai_verification_attempts
+                            SET status = 'succeeded',
+                                completed_at_utc = UTC_TIMESTAMP(6),
+                                error_type = NULL, error_message = NULL
+                            WHERE id = %s
+                            """,
+                            (verifier_result.attempt_id,),
+                        )
                 if has_insert_time_anchor:
                     self._transaction_tracker.process_historical_candles(
                         cursor,
@@ -1228,6 +1840,7 @@ class AIVerificationWorker:
                     """
                     UPDATE ai_verification_jobs
                     SET status = 'completed', last_error = NULL,
+                        last_error_type = NULL,
                         updated_at_utc = UTC_TIMESTAMP(6)
                     WHERE id = %s AND status = 'processing'
                     """,
@@ -1244,7 +1857,7 @@ class AIVerificationWorker:
 
     def _mark_skipped(self, job_id: int, reason: str) -> None:
         """Kończy zadanie bez zapytania do modelu, gdy prompt nie jest aktywny."""
-        self._update_job_status(job_id, "skipped", reason)
+        self._update_job_status(job_id, "skipped", reason, None)
 
     def _mark_failed(
         self,
@@ -1252,6 +1865,7 @@ class AIVerificationWorker:
         reason: str,
         full_prompt: str | None,
         response_text: str | None,
+        error_type: str,
     ) -> None:
         """Zapisuje błąd, a otrzymaną błędną odpowiedź zachowuje do diagnozy."""
         connection = mysql.connector.connect(**self._database_settings)
@@ -1272,10 +1886,11 @@ class AIVerificationWorker:
                     """
                     UPDATE ai_verification_jobs
                     SET status = 'failed', last_error = %s,
+                        last_error_type = %s,
                         updated_at_utc = UTC_TIMESTAMP(6)
                     WHERE id = %s
                     """,
-                    (reason[:4000], job_id),
+                    (reason[:4000], error_type, job_id),
                 )
                 connection.commit()
             except mysql.connector.Error:
@@ -1287,7 +1902,11 @@ class AIVerificationWorker:
             connection.close()
 
     def _update_job_status(
-        self, job_id: int, status: str, reason: str
+        self,
+        job_id: int,
+        status: str,
+        reason: str,
+        error_type: str | None,
     ) -> None:
         """Zapisuje końcowy status zadania i wyjaśnienie jego pominięcia."""
         connection = mysql.connector.connect(**self._database_settings)
@@ -1297,11 +1916,11 @@ class AIVerificationWorker:
                 cursor.execute(
                     """
                     UPDATE ai_verification_jobs
-                    SET status = %s, last_error = %s,
+                    SET status = %s, last_error = %s, last_error_type = %s,
                         updated_at_utc = UTC_TIMESTAMP(6)
                     WHERE id = %s
                     """,
-                    (status, reason, job_id),
+                    (status, reason, error_type, job_id),
                 )
                 connection.commit()
             finally:

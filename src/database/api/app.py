@@ -2127,6 +2127,45 @@ class MarketDataRepository:
         return updated_count
 
     @staticmethod
+    def _migrate_ai_verification_metadata(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Dodaje metadane dostawcy bez uzupełniania nieznanych danych historycznych."""
+        optional_columns = {
+            "provider_id": (
+                "VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL"
+            ),
+            "model_id": "VARCHAR(255) NULL",
+            "verified_at_utc": "DATETIME(6) NULL",
+        }
+        for column_name, column_definition in optional_columns.items():
+            cursor.execute(
+                "SHOW COLUMNS FROM ai_decisions LIKE %s", (column_name,)
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    f"ALTER TABLE ai_decisions ADD COLUMN {column_name} "
+                    f"{column_definition}"
+                )
+
+        job_columns = {
+            "assigned_provider_id": (
+                "VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL"
+            ),
+            "last_error_type": "VARCHAR(64) NULL",
+        }
+        for column_name, column_definition in job_columns.items():
+            cursor.execute(
+                "SHOW COLUMNS FROM ai_verification_jobs LIKE %s",
+                (column_name,),
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    f"ALTER TABLE ai_verification_jobs ADD COLUMN "
+                    f"{column_name} {column_definition}"
+                )
+
+    @staticmethod
     def _initialize_ai_verification_schema(
         cursor: mysql.connector.cursor.MySQLCursor,
     ) -> None:
@@ -2171,6 +2210,10 @@ class MarketDataRepository:
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 transaction_id BIGINT UNSIGNED NOT NULL,
                 prompt_id BIGINT UNSIGNED NOT NULL,
+                provider_id VARCHAR(64)
+                    CHARACTER SET ascii COLLATE ascii_bin NULL,
+                model_id VARCHAR(255) NULL,
+                verified_at_utc DATETIME(6) NULL,
                 `version` SMALLINT UNSIGNED NOT NULL DEFAULT 1,
                 ai_name VARCHAR(255) NOT NULL,
                 ai_pts TINYINT UNSIGNED NOT NULL,
@@ -2238,6 +2281,9 @@ class MarketDataRepository:
                 updated_at_utc DATETIME(6) NOT NULL
                     DEFAULT CURRENT_TIMESTAMP(6)
                     ON UPDATE CURRENT_TIMESTAMP(6),
+                assigned_provider_id VARCHAR(64)
+                    CHARACTER SET ascii COLLATE ascii_bin NULL,
+                last_error_type VARCHAR(64) NULL,
                 UNIQUE KEY uq_ai_verification_jobs_signal (signal_id),
                 INDEX idx_ai_verification_jobs_status (status, created_at_utc),
                 CONSTRAINT fk_ai_verification_jobs_signal
@@ -2248,11 +2294,62 @@ class MarketDataRepository:
                 COLLATE utf8mb4_unicode_ci
                 """
         )
+        MarketDataRepository._migrate_ai_verification_metadata(cursor)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_verification_rotation (
+                rotation_id VARCHAR(64)
+                    CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+                next_provider_index INT UNSIGNED NOT NULL DEFAULT 0,
+                updated_at_utc DATETIME(6) NOT NULL
+                    DEFAULT CURRENT_TIMESTAMP(6)
+                    ON UPDATE CURRENT_TIMESTAMP(6)
+            ) ENGINE=InnoDB
+            """
+        )
+        cursor.execute(
+            """
+            INSERT IGNORE INTO ai_verification_rotation
+                (rotation_id, next_provider_index)
+            VALUES ('signal_verification', 0)
+            """
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_verification_attempts (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                job_id BIGINT UNSIGNED NOT NULL,
+                signal_id BIGINT UNSIGNED NOT NULL,
+                attempt_number SMALLINT UNSIGNED NOT NULL,
+                provider_id VARCHAR(64)
+                    CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                model_id VARCHAR(255) NOT NULL,
+                status ENUM(
+                    'started', 'response_received', 'succeeded', 'failed'
+                ) NOT NULL DEFAULT 'started',
+                error_type VARCHAR(64) NULL,
+                error_message VARCHAR(4000) NULL,
+                started_at_utc DATETIME(6) NOT NULL
+                    DEFAULT CURRENT_TIMESTAMP(6),
+                completed_at_utc DATETIME(6) NULL,
+                UNIQUE KEY uq_ai_verification_attempts_job_number
+                    (job_id, attempt_number),
+                INDEX idx_ai_verification_attempts_signal
+                    (signal_id, started_at_utc),
+                CONSTRAINT fk_ai_verification_attempts_job
+                    FOREIGN KEY (job_id) REFERENCES ai_verification_jobs(id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB
+                DEFAULT CHARACTER SET utf8mb4
+                COLLATE utf8mb4_unicode_ci
+            """
+        )
         cursor.execute(
             """
             UPDATE ai_verification_jobs
             SET status = 'pending',
-                last_error = 'Odzyskano zadanie po nieoczekiwanym zatrzymaniu API.'
+                last_error = 'Odzyskano zadanie po nieoczekiwanym zatrzymaniu API.',
+                last_error_type = 'worker_recovery'
             WHERE status = 'processing'
                 AND updated_at_utc <
                     UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE
@@ -6633,7 +6730,8 @@ def ai_verification_jobs(
             if status is None:
                 cursor.execute(
                     """
-                    SELECT signal_id, status, last_error,
+                    SELECT signal_id, status, last_error, last_error_type,
+                           assigned_provider_id,
                            created_at_utc, updated_at_utc
                     FROM ai_verification_jobs
                     ORDER BY id DESC
@@ -6644,7 +6742,8 @@ def ai_verification_jobs(
             else:
                 cursor.execute(
                     """
-                    SELECT signal_id, status, last_error,
+                    SELECT signal_id, status, last_error, last_error_type,
+                           assigned_provider_id,
                            created_at_utc, updated_at_utc
                     FROM ai_verification_jobs
                     WHERE status = %s
@@ -6669,11 +6768,68 @@ def ai_verification_jobs(
                 "signal_id": row[0],
                 "status": row[1],
                 "last_error": row[2],
-                "created_at_utc": row[3],
-                "updated_at_utc": row[4],
+                "last_error_type": row[3],
+                "assigned_provider_id": row[4],
+                "created_at_utc": row[5],
+                "updated_at_utc": row[6],
             }
             for row in rows
         ]
+    }
+
+
+@app.get("/api/ai-verification/jobs/{signal_id}/attempts")
+def ai_verification_attempts(
+    signal_id: int, request: Request
+) -> dict[str, Any]:
+    """Udostępnia historię prób dostawców przypisaną do sygnału."""
+    database_settings = request.app.state.repository.database_settings
+    try:
+        connection = mysql.connector.connect(**database_settings)
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się połączyć z historią prób weryfikacji AI.",
+        ) from error
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT attempt_number, provider_id, model_id, status,
+                       error_type, error_message, started_at_utc,
+                       completed_at_utc
+                FROM ai_verification_attempts
+                WHERE signal_id = %s
+                ORDER BY attempt_number, id
+                """,
+                (signal_id,),
+            )
+            rows = cursor.fetchall()
+        except mysql.connector.Error as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Nie udało się pobrać historii prób weryfikacji AI.",
+            ) from error
+        finally:
+            cursor.close()
+    finally:
+        connection.close()
+    return {
+        "signal_id": signal_id,
+        "attempts": [
+            {
+                "attempt_number": row[0],
+                "provider_id": row[1],
+                "model_id": row[2],
+                "status": row[3],
+                "error_type": row[4],
+                "error_message": row[5],
+                "started_at_utc": row[6],
+                "completed_at_utc": row[7],
+            }
+            for row in rows
+        ],
     }
 
 
@@ -6721,6 +6877,7 @@ def retry_ai_verification_job(
                 """
                 UPDATE ai_verification_jobs
                 SET status = 'pending', last_error = NULL,
+                    last_error_type = NULL,
                     updated_at_utc = UTC_TIMESTAMP(6)
                 WHERE signal_id = %s
                 """,
