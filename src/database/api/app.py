@@ -6071,17 +6071,44 @@ class MarketDataRepository:
                         SELECT t.signal_id,
                                CASE
                                    WHEN LOWER(COALESCE(
-                                       ad.ai_name, t.verifier_id
-                                   )) LIKE '%claude%' THEN 'Claude'
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'claude_sonnet55'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%claude%' THEN 'Claude'
                                    WHEN LOWER(COALESCE(
-                                       ad.ai_name, t.verifier_id
-                                   )) LIKE '%qwen%'
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'groq'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%qwen%'
                                        OR LOWER(COALESCE(
                                            ad.ai_name, t.verifier_id
                                        )) LIKE '%groq%' THEN 'Qwen'
                                    WHEN LOWER(COALESCE(
-                                       ad.ai_name, t.verifier_id
-                                   )) LIKE '%grok%' THEN 'Grok'
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'gemini'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%gemini%' THEN 'Gemini'
+                                   WHEN LOWER(COALESCE(
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'openrouter'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%openrouter%' THEN 'OpenRouter'
+                                   WHEN LOWER(COALESCE(
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'cloudflare'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%cloudflare%' THEN 'Cloudflare'
+                                   WHEN LOWER(COALESCE(
+                                       ad.provider_id, t.verifier_id
+                                   )) = 'grok'
+                                       OR LOWER(COALESCE(
+                                           ad.ai_name, t.verifier_id
+                                       )) LIKE '%grok%' THEN 'Grok'
                                    ELSE SUBSTRING_INDEX(
                                        COALESCE(ad.ai_name, t.verifier_id),
                                        ' ', 1

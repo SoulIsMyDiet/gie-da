@@ -1509,11 +1509,12 @@ class AIVerificationWorker:
                         signal_id,
                         provider_id,
                     )
-        if failures:
+        if failures and not results_by_provider:
             raise failures[0]
         return tuple(
             results_by_provider[provider_id]
             for provider_id, _client in configured_clients
+            if provider_id in results_by_provider
         )
 
     def _start_attempt(

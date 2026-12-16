@@ -86,6 +86,10 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
     assert "CAST(s.price AS CHAR)" not in query
     assert "JSON_OBJECTAGG" in query
     assert "GROUP BY t.signal_id, t.verifier_id, verifier_name" in query
+    assert "ad.provider_id, t.verifier_id" in query
+    assert "THEN 'Gemini'" in query
+    assert "THEN 'OpenRouter'" in query
+    assert "THEN 'Cloudflare'" in query
     assert "ad.ai_decision = 'accept'" in query
     assert "WHEN SUM(verifier_totals.accept_count) > 0" in query
     assert "ELSE 'OCZEKUJE'" in query
@@ -400,23 +404,23 @@ def test_signal_potential_returns_unavailable_for_existing_signal_without_quotes
 
 
 def test_signal_ai_verifications_returns_latest_result_for_each_mode() -> None:
-    """Pobiera decyzje i powody z najnowszych wersji rekordów AI."""
+    """Zwraca wszystkie skonfigurowane modele bez filtrowania dostawców."""
     connection = Mock()
     cursor = Mock()
     connection.cursor.return_value = cursor
     expected_verifications = [
-        (
+        (provider_name, mode, decision, "Powód decyzji.")
+        for provider_name in (
             "Claude Sonnet 5.5 (Anthropic)",
-            "aggressive",
-            "accept",
-            "Układ świec potwierdza kierunek.",
-        ),
-        (
-            "Claude Sonnet 5.5 (Anthropic)",
-            "moderate",
-            "decline",
-            "Brakuje potwierdzenia w interwale M5.",
-        ),
+            "Gemini 3.8 Flash (Google)",
+            "GPT OSS 120B (Cloudflare)",
+            "NVIDIA Nemotron 3.5 Lightning (OpenRouter)",
+            "Qwen 3.8 27B (Groq)",
+        )
+        for mode, decision in (
+            ("aggressive", "accept"),
+            ("moderate", "decline"),
+        )
     ]
     cursor.fetchall.return_value = expected_verifications
     repository = MarketDataRepository.__new__(MarketDataRepository)

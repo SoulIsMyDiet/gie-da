@@ -803,6 +803,72 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
     assert worker._save_success.call_args.kwargs["prompt_version_id"] == 12
 
 
+def test_successful_claude_result_is_saved_when_assigned_provider_fails() -> None:
+    """Zachowuje poprawny wynik Claude mimo błędu dostawcy z rotacji."""
+    assigned_client = Mock()
+    assigned_client.display_name = "NVIDIA Nemotron (OpenRouter)"
+    assigned_client.model_id = "nvidia/nemotron-free"
+    assigned_client.complete.side_effect = AIVerificationError(
+        "Dostawca zwrócił pustą treść.", "invalid_response"
+    )
+    claude_client = Mock()
+    claude_client.display_name = "Claude Sonnet 5.5 (Anthropic)"
+    claude_client.model_id = "claude-sonnet-5-5"
+    claude_client.complete.return_value = json.dumps(
+        _valid_response(), ensure_ascii=False
+    )
+    router = Mock()
+    router.client_for_provider.return_value = assigned_client
+    router.supplemental_clients_for.return_value = (
+        ("claude_sonnet55", claude_client),
+    )
+    repository = SimpleNamespace(
+        database_settings={},
+        fetch_ibkr_spread=Mock(return_value=Decimal("0.0002")),
+    )
+    worker = AIVerificationWorker(
+        repository, router=router, transaction_tracker=Mock()
+    )
+    worker._get_prompt_for_algorithm = Mock(
+        return_value=(7, 12, "Sprawdź sygnał.")
+    )
+    worker._start_attempt = Mock(side_effect=(11, 12))
+    worker._update_attempt_status = Mock()
+    worker._save_success = Mock()
+    worker._mark_failed = Mock()
+
+    worker._process_job(
+        (
+            1,
+            2,
+            "USD/MXN",
+            datetime(2026, 11, 17, 13, 0),
+            Decimal("17.102"),
+            "long",
+            "test-strategy",
+            json.dumps({"timestamp": "2026-11-17T12:00:00Z"}),
+            1_800_000_000,
+            "openrouter",
+        )
+    )
+
+    saved_results = worker._save_success.call_args.args[6]
+    assert [result.provider_id for result in saved_results] == [
+        "claude_sonnet55"
+    ]
+    assert worker._update_attempt_status.call_args_list[0].args == (
+        11,
+        "failed",
+        "invalid_response",
+        "Dostawca zwrócił pustą treść.",
+    )
+    assert worker._update_attempt_status.call_args_list[1].args == (
+        12,
+        "response_received",
+    )
+    worker._mark_failed.assert_not_called()
+
+
 def test_active_prompt_returns_the_id_of_the_selected_database_record() -> None:
     """Zwraca rzeczywiste ID promptu wybranego z tabeli prompts."""
     cursor = Mock()
