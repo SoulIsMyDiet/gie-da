@@ -10,6 +10,7 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -159,9 +160,10 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         return false;
     }
 
-    constexpr std::array<const wchar_t*, 6> headers{{
-        L"ID algorytmu", L"Algorytm", L"Dostawca", L"Instrument",
-        L"Typ", L"ID promptu",
+    const std::array<const wchar_t*, 6> headers{{
+        L"Identyfikator algorytmu", L"Nazwa algorytmu",
+        L"Dostawca modelu AI", L"Instrument finansowy",
+        L"Typ algorytmu", L"Identyfikator przypisanego promptu",
     }};
     for (int index = 0; index < static_cast<int>(headers.size()); ++index) {
         LVCOLUMNW column{};
@@ -283,17 +285,25 @@ void PromptRegistryPage::positionControls() {
 
     const int availableWidth = static_cast<int>(std::max<LONG>(
         0, clientArea.right - 2 * margin));
-    constexpr std::array<int, 6> widthWeights{{1, 5, 2, 2, 1, 1}};
-    constexpr int totalWeight = 12;
-    int assignedWidth = 0;
-    for (int columnIndex = 0; columnIndex < 5; ++columnIndex) {
-        const int columnWidth =
-            availableWidth * widthWeights[columnIndex] / totalWeight;
-        ListView_SetColumnWidth(algorithmList_, columnIndex, columnWidth);
-        assignedWidth += columnWidth;
+    std::array<int, 6> columnWidths{{
+        WindowScale::size(parent_, 200),
+        WindowScale::size(parent_, 300),
+        WindowScale::size(parent_, 180),
+        WindowScale::size(parent_, 190),
+        WindowScale::size(parent_, 160),
+        WindowScale::size(parent_, 280),
+    }};
+    const int minimumTableWidth = std::accumulate(
+        columnWidths.begin(), columnWidths.end(), 0);
+    if (availableWidth > minimumTableWidth) {
+        columnWidths[1] += availableWidth - minimumTableWidth;
     }
-    ListView_SetColumnWidth(
-        algorithmList_, 5, std::max(40, availableWidth - assignedWidth));
+    for (int columnIndex = 0;
+         columnIndex < static_cast<int>(columnWidths.size());
+         ++columnIndex) {
+        ListView_SetColumnWidth(
+            algorithmList_, columnIndex, columnWidths[columnIndex]);
+    }
 }
 
 void PromptRegistryPage::refreshRegistry() {
