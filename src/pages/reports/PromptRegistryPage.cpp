@@ -171,7 +171,10 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         column.pszText = const_cast<wchar_t*>(headers[index]);
         column.cx = 100;
         column.iSubItem = index;
-        if (ListView_InsertColumn(algorithmList_, index, &column) == -1) {
+        // Makro ListView_InsertColumn wysyła wariant ANSI, więc używamy wersji Unicode.
+        if (SendMessageW(
+                algorithmList_, LVM_INSERTCOLUMNW, index,
+                reinterpret_cast<LPARAM>(&column)) == -1) {
             return false;
         }
     }
@@ -344,7 +347,9 @@ void PromptRegistryPage::refreshRegistry() {
         item.iItem = static_cast<int>(index);
         item.iSubItem = 0;
         item.pszText = wideFields[0].data();
-        const int insertedIndex = ListView_InsertItem(algorithmList_, &item);
+        const int insertedIndex = static_cast<int>(SendMessageW(
+            algorithmList_, LVM_INSERTITEMW, 0,
+            reinterpret_cast<LPARAM>(&item)));
         if (insertedIndex < 0) {
             showPromptError(
                 parent_, "Nie udało się wyświetlić algorytmów w tabeli.");
@@ -357,7 +362,9 @@ void PromptRegistryPage::refreshRegistry() {
             subItemData.iSubItem = subItem;
             subItemData.pszText =
                 wideFields[static_cast<std::size_t>(subItem)].data();
-            ListView_SetItem(algorithmList_, &subItemData);
+            SendMessageW(
+                algorithmList_, LVM_SETITEMW, 0,
+                reinterpret_cast<LPARAM>(&subItemData));
         }
     }
     positionControls();
