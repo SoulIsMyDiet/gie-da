@@ -50,6 +50,26 @@ struct TransactionReportFilterOption {
 };
 
 /**
+ * Przechowuje algorytm i przypisany do niego prompt z rejestru.
+ */
+struct PromptRegistryAlgorithm {
+    std::uint64_t id = 0;
+    std::string name;
+    std::string provider;
+    std::string instrument;
+    std::string type;
+    std::string promptId;
+};
+
+/**
+ * Przechowuje listę algorytmów oraz ID promptów dostępnych w rejestrze.
+ */
+struct PromptRegistryData {
+    std::vector<PromptRegistryAlgorithm> algorithms;
+    std::vector<std::string> promptIds;
+};
+
+/**
  * Przechowuje dane jednej strony dynamicznego raportu transakcji.
  */
 struct TransactionReportPage {
@@ -441,6 +461,60 @@ public:
      */
     static bool fetchTransactionReportOptions(
         std::map<std::string, std::vector<TransactionReportFilterOption>>& options,
+        std::string& error);
+
+    /**
+     * Pobiera tabelę algorytmów i dostępne ID jednego rodzaju promptów.
+     * @param promptType Rodzaj rejestru: algorithm albo verification.
+     * @param registry Otrzymuje listę algorytmów i promptów.
+     * @param error Otrzymuje opis błędu API lub nieprawidłowej odpowiedzi.
+     * @return true, jeśli odpowiedź rejestru była poprawna.
+     */
+    static bool fetchPromptRegistry(
+        const std::string& promptType,
+        PromptRegistryData& registry,
+        std::string& error);
+
+    /**
+     * Pobiera pełną, nieobciętą treść wskazanego promptu.
+     * @param promptType Rodzaj rejestru: algorithm albo verification.
+     * @param promptId ID promptu.
+     * @param content Otrzymuje treść promptu UTF-8.
+     * @param error Otrzymuje opis błędu API lub kodowania.
+     * @return true, jeśli pełna treść została odczytana.
+     */
+    static bool fetchPromptContent(
+        const std::string& promptType,
+        std::uint64_t promptId,
+        std::string& content,
+        std::string& error);
+
+    /**
+     * Tworzy prompt albo zapisuje nową wersję treści istniejącego promptu.
+     * @param promptType Rodzaj rejestru: algorithm albo verification.
+     * @param promptId ID do edycji albo zero dla nowego promptu.
+     * @param content Pełna treść UTF-8, bez skracania.
+     * @param savedPromptId Otrzymuje stabilne ID utworzonego lub zmienionego wpisu.
+     * @param error Otrzymuje opis błędu żądania lub odpowiedzi.
+     * @return true, jeśli zapis został zaakceptowany przez API.
+     */
+    static bool savePromptContent(
+        const std::string& promptType,
+        std::uint64_t promptId,
+        const std::string& content,
+        std::uint64_t& savedPromptId,
+        std::string& error);
+
+    /**
+     * Zmienia przypisanie promptu wyłącznie dla wskazanego algorytmu.
+     * @param algorithmId ID algorytmu.
+     * @param promptId ID promptu weryfikującego.
+     * @param error Otrzymuje opis błędu żądania lub odpowiedzi.
+     * @return true, jeśli przypisanie zostało zapisane.
+     */
+    static bool assignVerificationPrompt(
+        std::uint64_t algorithmId,
+        std::uint64_t promptId,
         std::string& error);
 
     /**

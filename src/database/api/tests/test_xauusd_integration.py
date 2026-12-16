@@ -328,12 +328,11 @@ def test_initialize_creates_and_seeds_active_prompt():
     )
 
 
-def test_ai_decisions_prompt_migration_backfills_and_restricts_deletion():
-    """Migruje stare decyzje, blokując usunięcie powiązanego promptu."""
+def test_ai_decisions_prompt_migration_keeps_unknown_history_nullable():
+    """Nie przypisuje starej decyzji promptu, którego nie da się ustalić."""
     cursor = Mock()
-    cursor.fetchone.side_effect = [(1,), None]
+    cursor.fetchone.side_effect = [None, None]
     cursor.fetchall.return_value = []
-    cursor.rowcount = 824
 
     updated_count = app.MarketDataRepository._migrate_ai_decisions_prompt_id(
         cursor
@@ -342,16 +341,14 @@ def test_ai_decisions_prompt_migration_backfills_and_restricts_deletion():
     executed_queries = [
         call.args[0] for call in cursor.execute.call_args_list
     ]
-    assert updated_count == 824
+    assert updated_count == 0
     assert any(
         "ADD COLUMN prompt_id BIGINT UNSIGNED NULL" in query
         for query in executed_queries
     )
-    assert any(
-        "UPDATE ai_decisions SET prompt_id = %s" in query
-        for query in executed_queries
-    )
-    assert any(
+    assert not any("UPDATE ai_decisions SET prompt_id" in query
+                   for query in executed_queries)
+    assert not any(
         "MODIFY COLUMN prompt_id BIGINT UNSIGNED NOT NULL" in query
         for query in executed_queries
     )
@@ -475,7 +472,11 @@ def test_migrate_algorithms_creates_foreign_key_and_seeds_registry():
     """Tworzy rejestr, wiąże prompty kluczem obcym i dodaje wpisy startowe."""
     repository = app.MarketDataRepository()
     cursor = Mock()
-    cursor.fetchall.side_effect = [[(1,), (2,), (3,)], []]
+    cursor.fetchall.side_effect = [
+        [(1,), (2,), (3,)],
+        [],
+        [(1,)],
+    ]
     cursor.fetchone.return_value = (1,)
 
     repository._migrate_algorithms(cursor)

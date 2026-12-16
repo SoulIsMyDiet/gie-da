@@ -1252,14 +1252,14 @@ class AIVerificationWorker:
                 raise AIVerificationError(
                     "Brak świecy IBKR lub kwotowań bid/ask dla sygnału."
                 )
-            active_prompt = self._get_active_prompt()
-            if active_prompt is None:
+            selected_prompt = self._get_prompt_for_algorithm(algorithm_name)
+            if selected_prompt is None:
                 self._mark_skipped(
                     job_id,
-                    "Brak promptu z prompts.prompt_in_use = TRUE.",
+                    "Algorytm nie ma przypisanego promptu weryfikującego.",
                 )
                 return
-            prompt_id, prompt_template = active_prompt
+            prompt_id, prompt_version_id, prompt_template = selected_prompt
 
             signal_parameters = _parse_signal_parameters(
                 signal_parameters_value
@@ -1337,6 +1337,7 @@ class AIVerificationWorker:
                 full_prompt,
                 true_spread,
                 source_timestamp=source_timestamp,
+                prompt_version_id=prompt_version_id,
             )
             LOGGER.info(
                 "Zapisano wynik weryfikacji sygnału %s dla dostawców: %s.",
@@ -1648,6 +1649,41 @@ class AIVerificationWorker:
             )
         return prompts[0][0], prompts[0][1]
 
+    def _get_prompt_for_algorithm(
+        self, algorithm_name: str
+    ) -> tuple[int, int, str] | None:
+        """Pobiera bieżącą wersję promptu przypisaną konkretnemu algorytmowi."""
+        connection = mysql.connector.connect(**self._database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT prompt.id, prompt_version.id, prompt_version.prompt
+                    FROM algorithms AS algorithm
+                    JOIN prompts AS prompt
+                        ON prompt.id = algorithm.verification_prompt_id
+                    JOIN verification_prompt_versions AS prompt_version
+                        ON prompt_version.prompt_id = prompt.id
+                    WHERE algorithm.name = %s
+                    ORDER BY prompt_version.version_number DESC
+                    LIMIT 1
+                    """,
+                    (algorithm_name,),
+                )
+                selected_prompt = cursor.fetchone()
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+        if selected_prompt is None:
+            return None
+        return (
+            int(selected_prompt[0]),
+            int(selected_prompt[1]),
+            str(selected_prompt[2]),
+        )
+
     def _save_success(
         self,
         job_id: int,
@@ -1661,6 +1697,7 @@ class AIVerificationWorker:
         full_prompt: str,
         true_spread: Decimal,
         source_timestamp: int | None = None,
+        prompt_version_id: int | None = None,
     ) -> None:
         """Zapisuje wyniki wszystkich modeli i oba profile atomowo.
 
@@ -1676,6 +1713,7 @@ class AIVerificationWorker:
             full_prompt: Pełny prompt wysłany do dostawcy.
             true_spread: Spread obliczony z kwotowań świecy IBKR sygnału.
             source_timestamp: Epoka UTC otwarcia świecy źródłowej.
+            prompt_version_id: Konkretna wersja promptu weryfikującego.
 
         Raises:
             mysql.connector.Error: Gdy transakcja zapisu w MySQL nie powiedzie się.
@@ -1778,17 +1816,19 @@ class AIVerificationWorker:
                         cursor.execute(
                             """
                             INSERT INTO ai_decisions
-                                (transaction_id, prompt_id, provider_id,
+                                (transaction_id, prompt_id, prompt_version_id,
+                                 provider_id,
                                  model_id, verified_at_utc, ai_name, ai_pts,
                                  ai_decision, ai_decision_reason_msg,
                                  ai_after_tramsaction_msg, `mode`)
                             VALUES
-                                (%s, %s, %s, %s, UTC_TIMESTAMP(6), %s, %s,
-                                 %s, %s, NULL, %s)
+                                (%s, %s, %s, %s, %s, UTC_TIMESTAMP(6),
+                                 %s, %s, %s, %s, NULL, %s)
                             """,
                             (
                                 transaction_id,
                                 prompt_id,
+                                prompt_version_id,
                                 verifier_result.provider_id,
                                 verifier_result.model_id or verifier_result.ai_name,
                                 verifier_result.ai_name,

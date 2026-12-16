@@ -422,7 +422,9 @@ def test_http_429_keeps_the_signal_on_its_assigned_provider() -> None:
     worker = AIVerificationWorker(
         repository, router=router, transaction_tracker=Mock()
     )
-    worker._get_active_prompt = Mock(return_value=(7, "Sprawdź sygnał."))
+    worker._get_prompt_for_algorithm = Mock(
+        return_value=(7, 12, "Sprawdź sygnał.")
+    )
     worker._start_attempt = Mock(return_value=22)
     worker._update_attempt_status = Mock()
     worker._mark_failed = Mock()
@@ -757,8 +759,8 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         router=router,
         transaction_tracker=Mock(),
     )
-    worker._get_active_prompt = Mock(
-        return_value=(7, "Sprawdź sygnał.")
+    worker._get_prompt_for_algorithm = Mock(
+        return_value=(7, 12, "Sprawdź sygnał.")
     )
     worker._save_success = Mock()
     worker._start_attempt = Mock(side_effect=(11, 12))
@@ -798,6 +800,7 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         MODEL_DISPLAY_NAME,
     ]
     assert worker._save_success.call_args.args[9] == Decimal("0.0002")
+    assert worker._save_success.call_args.kwargs["prompt_version_id"] == 12
 
 
 def test_active_prompt_returns_the_id_of_the_selected_database_record() -> None:
@@ -819,6 +822,28 @@ def test_active_prompt_returns_the_id_of_the_selected_database_record() -> None:
     connection.close.assert_called_once()
 
 
+def test_prompt_lookup_uses_the_assignments_for_one_algorithm() -> None:
+    """Odczytuje konkretny prompt i jego wersję po nazwie algorytmu."""
+    cursor = Mock()
+    cursor.fetchone.return_value = (17, 42, "Prompt przypisany algorytmowi.")
+    connection = Mock()
+    connection.cursor.return_value = cursor
+    worker = AIVerificationWorker(SimpleNamespace(database_settings={}))
+
+    with patch(
+        "ai_verification.mysql.connector.connect",
+        return_value=connection,
+    ):
+        prompt = worker._get_prompt_for_algorithm("ChatGPT/BTCUSD")
+
+    assert prompt == (17, 42, "Prompt przypisany algorytmowi.")
+    query, parameters = cursor.execute.call_args.args
+    assert "algorithm.verification_prompt_id" in query
+    assert "verification_prompt_versions" in query
+    assert parameters == ("ChatGPT/BTCUSD",)
+    connection.close.assert_called_once()
+
+
 def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
     """Kończy weryfikację przed kosztochłonnym wywołaniem AI bez kwotowań."""
     client = Mock()
@@ -827,8 +852,8 @@ def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
         fetch_ibkr_spread=Mock(return_value=None),
     )
     worker = AIVerificationWorker(repository, client=client)
-    worker._get_active_prompt = Mock(
-        return_value=(7, "Sprawdź sygnał.")
+    worker._get_prompt_for_algorithm = Mock(
+        return_value=(7, 12, "Sprawdź sygnał.")
     )
     worker._mark_failed = Mock()
 
@@ -847,7 +872,7 @@ def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
     )
 
     client.complete.assert_not_called()
-    worker._get_active_prompt.assert_not_called()
+    worker._get_prompt_for_algorithm.assert_not_called()
     worker._mark_failed.assert_called_once()
     assert "bid/ask" in worker._mark_failed.call_args.args[1]
 
@@ -1067,6 +1092,7 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
             7,
             "pełny prompt",
             Decimal("0.0002"),
+            prompt_version_id=42,
         )
 
     transactions = [
@@ -1101,19 +1127,20 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
     )
     assert transactions[2][1:3] == ("groq", "aggressive")
     assert transactions[3][1:3] == ("groq", "moderate")
-    assert [decision[2] for decision in decisions] == [
-        "claude_sonnet55",
-        "claude_sonnet55",
-        "groq",
-        "groq",
-    ]
+    assert [decision[2] for decision in decisions] == [42, 42, 42, 42]
     assert [decision[3] for decision in decisions] == [
-        "claude-sonnet-5-5",
-        "claude-sonnet-5-5",
-        "qwen/qwen3.8-27b",
-        "qwen/qwen3.8-27b",
+        "claude_sonnet55",
+        "claude_sonnet55",
+        "groq",
+        "groq",
     ]
     assert [decision[4] for decision in decisions] == [
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-5",
+        "qwen/qwen3.8-27b",
+        "qwen/qwen3.8-27b",
+    ]
+    assert [decision[5] for decision in decisions] == [
         "Claude Sonnet 5.5 (Anthropic)",
         "Claude Sonnet 5.5 (Anthropic)",
         MODEL_DISPLAY_NAME,
@@ -1129,7 +1156,7 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
         if "UPDATE ai_verification_attempts" in query
     ] == [(51,), (52,)]
     assert [decision[1] for decision in decisions] == [7, 7, 7, 7]
-    assert decisions[1][6] == "decline"
+    assert decisions[1][7] == "decline"
     assert [revision[1] for revision in revisions] == [2, 5, 8, 11]
     assert connection.commit.called
     transaction_tracker.process_historical_candles.assert_called_once()

@@ -389,7 +389,8 @@ bool sendApiRequest(
     std::string& error,
     DWORD* responseStatus = nullptr,
     bool allowServiceUnavailable = false,
-    bool includeErrorResponse = false) {
+    bool includeErrorResponse = false,
+    const wchar_t* method = L"POST") {
     InternetHandle session{WinHttpOpen(
         L"gie-da/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
@@ -418,7 +419,7 @@ bool sendApiRequest(
     }
 
     InternetHandle request{WinHttpOpenRequest(
-        connection.value, L"POST", path.c_str(), nullptr,
+        connection.value, method, path.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0)};
     if (request.value == nullptr) {
         error = "Nie udało się utworzyć żądania zapisu świec.";
@@ -2539,6 +2540,183 @@ bool CandleHistoryClient::fetchTransactionReportOptions(
     return true;
 }
 
+bool CandleHistoryClient::fetchPromptRegistry(
+    const std::string& promptType,
+    PromptRegistryData& registry,
+    std::string& error) {
+    if (promptType != "algorithm" && promptType != "verification") {
+        error = "Nieprawidłowy rodzaj rejestru promptów.";
+        return false;
+    }
+    const std::wstring requestPath =
+        L"/api/prompts/" + std::wstring(promptType.begin(), promptType.end()) +
+        L"/registry";
+    std::string response;
+    if (!fetchApiResponse(
+            requestPath, response, error, 4 * 1024 * 1024)) {
+        return false;
+    }
+
+    PromptRegistryData receivedRegistry;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(response.data() + lineStart,
+                              effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        std::vector<std::string_view> fields;
+        std::size_t fieldStart = 0;
+        for (;;) {
+            const std::size_t separator = line.find('\t', fieldStart);
+            fields.push_back(line.substr(
+                fieldStart,
+                separator == std::string_view::npos
+                    ? line.size() - fieldStart
+                    : separator - fieldStart));
+            if (separator == std::string_view::npos) {
+                break;
+            }
+            fieldStart = separator + 1;
+        }
+        if (fields[0] == "A" && fields.size() == 7) {
+            PromptRegistryAlgorithm algorithm;
+            std::string decodedId;
+            if (!decodePercentEncoded(fields[1], decodedId) ||
+                !decodePercentEncoded(fields[2], algorithm.name) ||
+                !decodePercentEncoded(fields[3], algorithm.provider) ||
+                !decodePercentEncoded(fields[4], algorithm.instrument) ||
+                !decodePercentEncoded(fields[5], algorithm.type) ||
+                !decodePercentEncoded(fields[6], algorithm.promptId)) {
+                error = "Lokalne API zwróciło nieprawidłowy tekst rejestru.";
+                return false;
+            }
+            const auto idResult = std::from_chars(
+                decodedId.data(), decodedId.data() + decodedId.size(),
+                algorithm.id);
+            if (idResult.ec != std::errc{} ||
+                idResult.ptr != decodedId.data() + decodedId.size() ||
+                algorithm.id == 0) {
+                error = "Lokalne API zwróciło nieprawidłowe ID algorytmu.";
+                return false;
+            }
+            receivedRegistry.algorithms.push_back(std::move(algorithm));
+        } else if (fields[0] == "P" && fields.size() == 2) {
+            std::string promptId;
+            if (!decodePercentEncoded(fields[1], promptId) ||
+                promptId.empty() ||
+                !std::all_of(
+                    promptId.begin(), promptId.end(), [](char character) {
+                        return character >= '0' && character <= '9';
+                    })) {
+                error = "Lokalne API zwróciło nieprawidłowe ID promptu.";
+                return false;
+            }
+            receivedRegistry.promptIds.push_back(std::move(promptId));
+        } else if (!line.empty()) {
+            error = "Lokalne API zwróciło nieprawidłowy wiersz rejestru.";
+            return false;
+        }
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+    registry = std::move(receivedRegistry);
+    return true;
+}
+
+bool CandleHistoryClient::fetchPromptContent(
+    const std::string& promptType,
+    std::uint64_t promptId,
+    std::string& content,
+    std::string& error) {
+    if ((promptType != "algorithm" && promptType != "verification") ||
+        promptId == 0) {
+        error = "Nieprawidłowy rodzaj rejestru lub ID promptu.";
+        return false;
+    }
+    const std::wstring requestPath =
+        L"/api/prompts/" + std::wstring(promptType.begin(), promptType.end()) +
+        L"/" + std::to_wstring(promptId);
+    std::string response;
+    if (!fetchApiResponse(
+            requestPath, response, error, 32 * 1024 * 1024)) {
+        return false;
+    }
+    std::string decodedContent;
+    if (!decodePercentEncoded(response, decodedContent)) {
+        error = "Lokalne API zwróciło nieprawidłowe kodowanie promptu.";
+        return false;
+    }
+    content = std::move(decodedContent);
+    return true;
+}
+
+bool CandleHistoryClient::savePromptContent(
+    const std::string& promptType,
+    std::uint64_t promptId,
+    const std::string& content,
+    std::uint64_t& savedPromptId,
+    std::string& error) {
+    if (promptType != "algorithm" && promptType != "verification") {
+        error = "Nieprawidłowy rodzaj rejestru promptów.";
+        return false;
+    }
+    std::string requestBody = "{\"content\":";
+    appendJsonString(requestBody, content);
+    requestBody.push_back('}');
+    const bool createNewPrompt = promptId == 0;
+    const std::wstring requestPath =
+        L"/api/prompts/" + std::wstring(promptType.begin(), promptType.end()) +
+        (createNewPrompt ? L"" : L"/" + std::to_wstring(promptId));
+    std::string response;
+    if (!sendApiRequest(
+            requestPath, requestBody, createNewPrompt ? 201 : 200,
+            response, error, nullptr, false, true,
+            createNewPrompt ? L"POST" : L"PUT")) {
+        return false;
+    }
+    const auto idResult = std::from_chars(
+        response.data(), response.data() + response.size(), savedPromptId);
+    if (idResult.ec != std::errc{} ||
+        idResult.ptr != response.data() + response.size() ||
+        savedPromptId == 0) {
+        error = "Lokalne API zwróciło nieprawidłowe ID zapisanego promptu.";
+        return false;
+    }
+    return true;
+}
+
+bool CandleHistoryClient::assignVerificationPrompt(
+    std::uint64_t algorithmId,
+    std::uint64_t promptId,
+    std::string& error) {
+    if (algorithmId == 0 || promptId == 0) {
+        error = "ID algorytmu i promptu muszą być dodatnie.";
+        return false;
+    }
+    const std::wstring requestPath =
+        L"/api/prompts/verification/algorithms/" +
+        std::to_wstring(algorithmId) + L"/assignment";
+    const std::string requestBody =
+        "{\"prompt_id\":" + std::to_string(promptId) + "}";
+    std::string response;
+    if (!sendApiRequest(
+            requestPath, requestBody, 200, response, error,
+            nullptr, false, true, L"PUT")) {
+        return false;
+    }
+    if (response != "ok") {
+        error = "Lokalne API nie potwierdziło zmiany przypisania promptu.";
+        return false;
+    }
+    return true;
+}
+
 /**
  * Pobiera i sprawdza dynamiczną stronę raportu transakcji.
  */
@@ -2555,8 +2733,8 @@ bool CandleHistoryClient::fetchTransactionReportPage(
         error = "Numer strony raportu transakcji jest poza dozwolonym zakresem.";
         return false;
     }
-    if (columns.empty() || columns.size() > 28) {
-        error = "Raport transakcji musi zawierać od 1 do 28 kolumn.";
+    if (columns.empty() || columns.size() > 29) {
+        error = "Raport transakcji musi zawierać od 1 do 29 kolumn.";
         return false;
     }
     const bool hasSelectedCandleColumn =

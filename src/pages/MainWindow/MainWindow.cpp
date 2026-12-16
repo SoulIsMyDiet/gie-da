@@ -27,6 +27,8 @@ constexpr int transactionsButtonId = 1004;
 constexpr int todoListButtonId = 1005;
 constexpr int ibkrCandlesButtonId = 1006;
 constexpr int candleComparisonButtonId = 1007;
+constexpr int algorithmPromptsButtonId = 1008;
+constexpr int verificationPromptsButtonId = 1009;
 constexpr int initialWindowWidth = 1600;
 constexpr int initialWindowHeight = 900;
 #ifdef ENABLE_IBKR_TWS_API
@@ -204,6 +206,8 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             candleGapsPage_.positionControls();
             signalsPage_.positionControls();
             transactionsPage_.positionControls();
+            algorithmPromptRegistryPage_.positionControls();
+            verificationPromptRegistryPage_.positionControls();
             todoView_.positionControls();
             return 0;
         case WM_COMMAND:
@@ -262,6 +266,14 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
             }
+            if (algorithmPromptRegistryPage_.handleCommand(
+                    LOWORD(wParam), HIWORD(wParam))) {
+                return 0;
+            }
+            if (verificationPromptRegistryPage_.handleCommand(
+                    LOWORD(wParam), HIWORD(wParam))) {
+                return 0;
+            }
             if (todoView_.handleCommand(
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
@@ -279,6 +291,15 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case WM_NOTIFY: {
+            const auto* notification =
+                reinterpret_cast<const NMHDR*>(lParam);
+            if (algorithmPromptRegistryPage_.handleNotify(notification) ||
+                verificationPromptRegistryPage_.handleNotify(notification)) {
+                return 0;
+            }
+            break;
+        }
         case WM_LBUTTONUP: {
             std::string signalId;
             const POINT clickPoint{
@@ -400,6 +421,12 @@ bool MainWindow::onCreate() {
             handle_, L"Nie udało się utworzyć widoku transakcji.");
         return false;
     }
+    if (!algorithmPromptRegistryPage_.create(instance_, handle_) ||
+        !verificationPromptRegistryPage_.create(instance_, handle_)) {
+        showErrorMessage(
+            handle_, L"Nie udało się utworzyć rejestrów promptów.");
+        return false;
+    }
     if (!todoView_.create(instance_, handle_)) {
         showErrorMessage(
             handle_, L"Nie udało się utworzyć widoku To-do List.");
@@ -412,6 +439,8 @@ bool MainWindow::onCreate() {
     candleGapsPage_.positionControls();
     signalsPage_.positionControls();
     transactionsPage_.positionControls();
+    algorithmPromptRegistryPage_.positionControls();
+    verificationPromptRegistryPage_.positionControls();
     todoView_.positionControls();
 
     if (!candleMonitor_.start(handle_)) {
@@ -477,12 +506,14 @@ void MainWindow::startDailySentenceRequest() {
  * Rejestruje dotychczasowe widoki i tworzy menu z ich pozycjami.
  */
 bool MainWindow::createMainMenu() {
-    const std::array<ViewDescriptor, 5> availableViews{{
+    const std::array<ViewDescriptor, 7> availableViews{{
         {reportsButtonId, "Raporty"},
         {candleGapsButtonId, "Luki świec"},
         {signalsButtonId, "Sygnały"},
         {transactionsButtonId, "Transakcje"},
         {todoListButtonId, "To-do List"},
+        {algorithmPromptsButtonId, "Prompty algorytmów"},
+        {verificationPromptsButtonId, "Prompty weryfikacji AI"},
     }};
     std::string error;
     for (const ViewDescriptor& view : availableViews) {
@@ -551,7 +582,7 @@ bool MainWindow::createMainMenu() {
         DestroyMenu(applicationMenu);
         return false;
     }
-    const std::array<std::pair<int, const wchar_t*>, 7> menuItems{{
+    const std::array<std::pair<int, const wchar_t*>, 9> menuItems{{
         {reportsButtonId, L"Raporty"},
         {candleGapsButtonId, L"Luki świec"},
         {signalsButtonId, L"Sygnały"},
@@ -559,6 +590,8 @@ bool MainWindow::createMainMenu() {
         {todoListButtonId, L"Todo lista"},
         {ibkrCandlesButtonId, L"Świece"},
         {candleComparisonButtonId, L"Zestawienie świec"},
+        {algorithmPromptsButtonId, L"Prompty algorytmów"},
+        {verificationPromptsButtonId, L"Prompty weryfikacji AI"},
     }};
     for (const auto& [commandId, label] : menuItems) {
         if (!AppendMenuW(viewsMenu, MF_STRING, commandId, label)) {
@@ -616,6 +649,8 @@ void MainWindow::closeAllViews() {
     candleGapsPage_.close();
     signalsPage_.close();
     transactionsPage_.close();
+    algorithmPromptRegistryPage_.close();
+    verificationPromptRegistryPage_.close();
     todoView_.close();
 }
 
@@ -637,6 +672,10 @@ bool MainWindow::openView(int commandId) {
         transactionsPage_.open();
     } else if (commandId == todoListButtonId) {
         todoView_.open();
+    } else if (commandId == algorithmPromptsButtonId) {
+        algorithmPromptRegistryPage_.open();
+    } else if (commandId == verificationPromptsButtonId) {
+        verificationPromptRegistryPage_.open();
     } else {
         return false;
     }
@@ -665,6 +704,12 @@ int MainWindow::currentViewId() const {
     if (transactionsPage_.isVisible()) {
         return transactionsButtonId;
     }
+    if (algorithmPromptRegistryPage_.isVisible()) {
+        return algorithmPromptsButtonId;
+    }
+    if (verificationPromptRegistryPage_.isVisible()) {
+        return verificationPromptsButtonId;
+    }
     if (todoView_.isVisible()) {
         return todoListButtonId;
     }
@@ -691,6 +736,9 @@ void MainWindow::onPaint() {
         signalsPage_.draw(deviceContext, clientArea);
     } else if (transactionsPage_.isVisible()) {
         transactionsPage_.draw(deviceContext, clientArea);
+    } else if (algorithmPromptRegistryPage_.isVisible() ||
+               verificationPromptRegistryPage_.isVisible()) {
+        // Kontrolki potomne rysują rejestr samodzielnie.
     } else if (todoView_.isVisible()) {
         todoView_.draw(deviceContext, clientArea);
     } else {

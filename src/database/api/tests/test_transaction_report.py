@@ -59,6 +59,54 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     connection.close.assert_called_once()
 
 
+def test_report_filters_multiple_verification_prompt_ids_and_missing_prompt() -> None:
+    """Filtruje historyczne decyzje po promptach i uwzględnia brak ID."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("1", 1)]
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, _, _, _ = repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["verification_prompt_id"],
+            {"verification_prompt_id": ["1", "3", "__none__"]},
+        )
+
+    query, values = cursor.execute.call_args.args
+    assert "COALESCE(CAST(ad.prompt_id AS CHAR), '-')" in query
+    assert "ad.prompt_id IS NULL" in query
+    assert "ad.prompt_id IN (%s, %s)" in query
+    assert values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        1,
+        3,
+        11,
+        0,
+    )
+    assert rows == [["1"]]
+
+
+def test_report_rejects_unknown_verification_prompt_filter_values() -> None:
+    """Nie interpoluje do SQL wartości innych niż dodatnie ID i brak promptu."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+
+    with pytest.raises(ValueError, match="verification_prompt_id"):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["verification_prompt_id"],
+            {"verification_prompt_id": ["not-an-id"]},
+        )
+
+
 def test_repository_summarizes_profitability_with_value_columns() -> None:
     """Udostępnia skuteczność przy kolumnach wartości, bez kolumn statusu."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
@@ -489,6 +537,7 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
         [("EUR/USD",)],
         [("Grok 45",)],
         [("Verifier",)],
+        [(1,), (3,)],
     ]
 
     with patch("app.mysql.connector.connect", return_value=connection):
@@ -498,11 +547,12 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
         "product": ["EUR/USD"],
         "algorithm_name": ["Grok 45"],
         "ai_name": ["Verifier"],
+        "verification_prompt_id": ["1", "3"],
     }
-    assert len(cursor.execute.call_args_list) == 3
+    assert len(cursor.execute.call_args_list) == 4
     assert all(
         "SELECT DISTINCT" in call.args[0]
-        for call in cursor.execute.call_args_list
+        for call in cursor.execute.call_args_list[:3]
     )
     assert all(
         "ai_decision_reason_msg" not in call.args[0]
@@ -739,4 +789,8 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     assert "signal_era\tnew\tNowe" in response_text
     assert "signal_era\tlegacy\tLegacy" in response_text
     assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text
+    assert (
+        "verification_prompt_id\t__none__\tBrak%20promptu"
+        in response_text
+    )
     repository.fetch_transaction_report_options.assert_called_once_with()

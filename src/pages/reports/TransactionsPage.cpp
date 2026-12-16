@@ -31,8 +31,8 @@ constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
 constexpr char selectedCandleBalanceColumnKey[] = "selected_candle_balance";
 constexpr wchar_t signalDatetimeColumnLabel[] =
     L"Data utworzenia sygnału";
-constexpr int filterButtonColumns = 14;
-constexpr int filterButtonFontHeight = 7;
+constexpr int filterButtonColumns = 16;
+constexpr int filterButtonFontHeight = 6;
 constexpr int datePickerSizeDivisor = 3;
 constexpr int filterListHeightDivisor = 2;
 constexpr int maximumSelectedFilterWidthUnits = 28;
@@ -42,7 +42,7 @@ constexpr int formGap = 6;
 constexpr int labelHeight = 16;
 constexpr int pickerHeight = 24;
 constexpr int filterButtonHeight = 32;
-constexpr int filterButtonGap = 2;
+constexpr int filterButtonGap = 1;
 constexpr int filterListHeight = 78;
 constexpr int tableGap = 8;
 constexpr int pageLabelHeight = 16;
@@ -71,7 +71,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 27> reportColumns{{
+const std::array<ReportColumnDefinition, 28> reportColumns{{
     {"product", L"Instrument", 2, true},
     {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status", L"Status sygnału", 2, true},
@@ -87,6 +87,7 @@ const std::array<ReportColumnDefinition, 27> reportColumns{{
     {"ai_decision_status", L"Status według AI", 2, false},
     {"ai_pts", L"Punkty AI", 1, false},
     {"ai_decision", L"Decyzja AI", 2, true},
+    {"verification_prompt_id", L"Prompt weryfikujący", 1, false},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
     {"transaction_100zl_deal", L"Wartość transakcji", 2, true},

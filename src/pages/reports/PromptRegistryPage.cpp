@@ -1,0 +1,700 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commctrl.h>
+
+#include "PromptRegistryPage.h"
+#include "../WindowScale.h"
+#include "ErrorLogger.h"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr wchar_t modalWindowClassName[] = L"GieDaPromptRegistryModal";
+constexpr int addPromptButtonId = 4101;
+constexpr int assignPromptButtonId = 4102;
+constexpr int modalSaveButtonId = 4103;
+constexpr int modalCancelButtonId = 4104;
+constexpr int modalPromptListId = 4105;
+constexpr int modalWindowWidth = 1000;
+constexpr int modalWindowHeight = 700;
+constexpr int modalMargin = 12;
+
+/**
+ * Konwertuje tekst UTF-8 do postaci Unicode używanej przez kontrolki Windows.
+ */
+bool convertUtf8ToWide(
+    const std::string& text, std::wstring& convertedText) {
+    if (text.empty()) {
+        convertedText.clear();
+        return true;
+    }
+    if (text.size() > static_cast<std::size_t>(
+                          std::numeric_limits<int>::max())) {
+        return false;
+    }
+    const int requiredCharacters = MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), nullptr, 0);
+    if (requiredCharacters == 0) {
+        return false;
+    }
+    convertedText.resize(static_cast<std::size_t>(requiredCharacters));
+    return MultiByteToWideChar(
+               CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+               static_cast<int>(text.size()), convertedText.data(),
+               requiredCharacters) == requiredCharacters;
+}
+
+/**
+ * Konwertuje całą treść edytora z Unicode Windows do UTF-8 dla lokalnego API.
+ */
+bool convertWideToUtf8(
+    const std::wstring& text, std::string& convertedText) {
+    if (text.empty()) {
+        convertedText.clear();
+        return true;
+    }
+    if (text.size() > static_cast<std::size_t>(
+                          std::numeric_limits<int>::max())) {
+        return false;
+    }
+    const int requiredBytes = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (requiredBytes == 0) {
+        return false;
+    }
+    convertedText.resize(static_cast<std::size_t>(requiredBytes));
+    return WideCharToMultiByte(
+               CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+               static_cast<int>(text.size()), convertedText.data(),
+               requiredBytes, nullptr, nullptr) == requiredBytes;
+}
+
+/**
+ * Pokazuje opis błędu i zapisuje go w standardowym dzienniku aplikacji.
+ */
+void showPromptError(HWND owner, const std::string& error) {
+    ErrorLogger::error(error);
+    std::wstring wideError;
+    if (!convertUtf8ToWide(error, wideError)) {
+        wideError = L"Nie udało się wykonać operacji na rejestrze promptów.";
+    }
+    MessageBoxW(owner, wideError.c_str(), L"Rejestr promptów", MB_ICONERROR);
+}
+
+/**
+ * Odczytuje dodatnie ID z tekstu UTF-8 bez akceptowania częściowej liczby.
+ */
+bool parsePositiveId(
+    const std::string& text, std::uint64_t& value) {
+    if (text.empty()) {
+        return false;
+    }
+    const auto result = std::from_chars(
+        text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc{} &&
+        result.ptr == text.data() + text.size() && value > 0;
+}
+
+} // namespace
+
+PromptRegistryPage::PromptRegistryPage(
+    std::string promptType, std::wstring title)
+    : promptType_(std::move(promptType)),
+      title_(std::move(title)) {}
+
+bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
+    instance_ = instance;
+    parent_ = parent;
+    INITCOMMONCONTROLSEX commonControls{};
+    commonControls.dwSize = sizeof(commonControls);
+    commonControls.dwICC = ICC_LISTVIEW_CLASSES;
+    if (!InitCommonControlsEx(&commonControls)) {
+        return false;
+    }
+
+    WNDCLASSW modalClass{};
+    modalClass.lpfnWndProc = modalWindowProcedure;
+    modalClass.hInstance = instance_;
+    modalClass.lpszClassName = modalWindowClassName;
+    modalClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    modalClass.hbrBackground =
+        reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    if (RegisterClassW(&modalClass) == 0 &&
+        GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return false;
+    }
+
+    titleLabel_ = CreateWindowExW(
+        0, L"STATIC", title_.c_str(), WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_, nullptr, instance_, nullptr);
+    addPromptButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Dodaj nowy prompt", WS_CHILD | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(addPromptButtonId), instance_, nullptr);
+    if (promptType_ == "verification") {
+        assignPromptButton_ = CreateWindowExW(
+            0, L"BUTTON", L"Zmień przypisanie",
+            WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(assignPromptButtonId), instance_,
+            nullptr);
+    }
+    algorithmList_ = CreateWindowExW(
+        WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+        WS_CHILD | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        0, 0, 0, 0, parent_, nullptr, instance_, nullptr);
+    if (titleLabel_ == nullptr || addPromptButton_ == nullptr ||
+        algorithmList_ == nullptr ||
+        (promptType_ == "verification" && assignPromptButton_ == nullptr)) {
+        return false;
+    }
+
+    constexpr std::array<const wchar_t*, 6> headers{{
+        L"ID algorytmu", L"Algorytm", L"Dostawca", L"Instrument",
+        L"Typ", L"ID promptu",
+    }};
+    for (int index = 0; index < static_cast<int>(headers.size()); ++index) {
+        LVCOLUMNW column{};
+        column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        column.pszText = const_cast<wchar_t*>(headers[index]);
+        column.cx = 100;
+        column.iSubItem = index;
+        if (ListView_InsertColumn(algorithmList_, index, &column) == -1) {
+            return false;
+        }
+    }
+    ListView_SetExtendedListViewStyle(
+        algorithmList_, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    positionControls();
+    return true;
+}
+
+void PromptRegistryPage::open() {
+    visible_ = true;
+    ShowWindow(titleLabel_, SW_SHOW);
+    ShowWindow(addPromptButton_, SW_SHOW);
+    if (assignPromptButton_ != nullptr) {
+        ShowWindow(assignPromptButton_, SW_SHOW);
+    }
+    ShowWindow(algorithmList_, SW_SHOW);
+    refreshRegistry();
+    positionControls();
+}
+
+void PromptRegistryPage::close() {
+    visible_ = false;
+    if (modalWindow_ != nullptr) {
+        closeModalWindow();
+    }
+    if (titleLabel_ != nullptr) {
+        ShowWindow(titleLabel_, SW_HIDE);
+        ShowWindow(addPromptButton_, SW_HIDE);
+        if (assignPromptButton_ != nullptr) {
+            ShowWindow(assignPromptButton_, SW_HIDE);
+        }
+        ShowWindow(algorithmList_, SW_HIDE);
+    }
+}
+
+bool PromptRegistryPage::isVisible() const {
+    return visible_;
+}
+
+bool PromptRegistryPage::handleCommand(
+    int controlId, int notificationCode) {
+    if (!visible_ || notificationCode != BN_CLICKED) {
+        return false;
+    }
+    if (controlId == addPromptButtonId) {
+        openPromptEditor(0);
+        return true;
+    }
+    if (controlId == assignPromptButtonId &&
+        promptType_ == "verification") {
+        openPromptAssignment();
+        return true;
+    }
+    return false;
+}
+
+bool PromptRegistryPage::handleNotify(const NMHDR* notification) {
+    if (!visible_ || notification == nullptr ||
+        notification->hwndFrom != algorithmList_ ||
+        (notification->code != NM_CLICK &&
+         notification->code != NM_DBLCLK)) {
+        return false;
+    }
+    const auto* item = reinterpret_cast<const NMITEMACTIVATE*>(notification);
+    if (item->iItem < 0 || item->iSubItem != 5 ||
+        static_cast<std::size_t>(item->iItem) >=
+            registry_.algorithms.size()) {
+        return true;
+    }
+    std::uint64_t promptId = 0;
+    if (parsePositiveId(
+            registry_.algorithms[static_cast<std::size_t>(item->iItem)]
+                .promptId,
+            promptId)) {
+        openPromptEditor(promptId);
+    }
+    return true;
+}
+
+void PromptRegistryPage::positionControls() {
+    if (parent_ == nullptr || titleLabel_ == nullptr) {
+        return;
+    }
+    RECT clientArea{};
+    GetClientRect(parent_, &clientArea);
+    const int margin = WindowScale::size(parent_, 12);
+    const int top = WindowScale::size(parent_, 12);
+    const int titleHeight = WindowScale::size(parent_, 24);
+    const int buttonHeight = WindowScale::size(parent_, 30);
+    const int buttonWidth = WindowScale::size(parent_, 150);
+    const int listTop = top + titleHeight + buttonHeight + margin;
+    SetWindowPos(
+        titleLabel_, nullptr, margin, top,
+        clientArea.right - 2 * margin, titleHeight,
+        SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(
+        addPromptButton_, nullptr, margin, top + titleHeight,
+        buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (assignPromptButton_ != nullptr) {
+        SetWindowPos(
+            assignPromptButton_, nullptr, margin + buttonWidth + margin,
+            top + titleHeight, buttonWidth, buttonHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    SetWindowPos(
+        algorithmList_, nullptr, margin, listTop,
+        clientArea.right - 2 * margin,
+        clientArea.bottom - listTop - margin,
+        SWP_NOZORDER | SWP_NOACTIVATE);
+
+    const int availableWidth = static_cast<int>(std::max<LONG>(
+        0, clientArea.right - 2 * margin));
+    constexpr std::array<int, 6> widthWeights{{1, 5, 2, 2, 1, 1}};
+    constexpr int totalWeight = 12;
+    int assignedWidth = 0;
+    for (int columnIndex = 0; columnIndex < 5; ++columnIndex) {
+        const int columnWidth =
+            availableWidth * widthWeights[columnIndex] / totalWeight;
+        ListView_SetColumnWidth(algorithmList_, columnIndex, columnWidth);
+        assignedWidth += columnWidth;
+    }
+    ListView_SetColumnWidth(
+        algorithmList_, 5, std::max(40, availableWidth - assignedWidth));
+}
+
+void PromptRegistryPage::refreshRegistry() {
+    PromptRegistryData receivedRegistry;
+    std::string error;
+    if (!CandleHistoryClient::fetchPromptRegistry(
+            promptType_, receivedRegistry, error)) {
+        showPromptError(parent_, error);
+        return;
+    }
+    registry_ = std::move(receivedRegistry);
+    ListView_DeleteAllItems(algorithmList_);
+    for (std::size_t index = 0; index < registry_.algorithms.size(); ++index) {
+        const PromptRegistryAlgorithm& algorithm =
+            registry_.algorithms[index];
+        const std::array<std::string, 6> fields{{
+            std::to_string(algorithm.id),
+            algorithm.name,
+            algorithm.provider,
+            algorithm.instrument.empty() ? "-" : algorithm.instrument,
+            algorithm.type,
+            algorithm.promptId.empty() ? "-" : algorithm.promptId,
+        }};
+        std::array<std::wstring, 6> wideFields;
+        bool converted = true;
+        for (std::size_t fieldIndex = 0;
+             fieldIndex < fields.size(); ++fieldIndex) {
+            converted = convertUtf8ToWide(fields[fieldIndex], wideFields[fieldIndex]) &&
+                converted;
+        }
+        if (!converted) {
+            showPromptError(
+                parent_, "Rejestr zawiera tekst o nieprawidłowym kodowaniu UTF-8.");
+            return;
+        }
+        LVITEMW item{};
+        item.mask = LVIF_TEXT;
+        item.iItem = static_cast<int>(index);
+        item.iSubItem = 0;
+        item.pszText = wideFields[0].data();
+        const int insertedIndex = ListView_InsertItem(algorithmList_, &item);
+        if (insertedIndex < 0) {
+            showPromptError(
+                parent_, "Nie udało się wyświetlić algorytmów w tabeli.");
+            return;
+        }
+        for (int subItem = 1; subItem < 6; ++subItem) {
+            LVITEMW subItemData{};
+            subItemData.mask = LVIF_TEXT;
+            subItemData.iItem = insertedIndex;
+            subItemData.iSubItem = subItem;
+            subItemData.pszText =
+                wideFields[static_cast<std::size_t>(subItem)].data();
+            ListView_SetItem(algorithmList_, &subItemData);
+        }
+    }
+    positionControls();
+}
+
+void PromptRegistryPage::openPromptEditor(std::uint64_t promptId) {
+    modalMode_ = ModalMode::EditPrompt;
+    modalPromptId_ = promptId;
+    modalInitialContent_.clear();
+    if (promptId != 0) {
+        std::string error;
+        if (!CandleHistoryClient::fetchPromptContent(
+                promptType_, promptId, modalInitialContent_, error)) {
+            showPromptError(parent_, error);
+            modalMode_ = ModalMode::None;
+            return;
+        }
+    }
+    modalTitle_ = promptId == 0
+        ? L"Dodaj nowy prompt"
+        : L"Edytuj prompt ID " + std::to_wstring(promptId);
+    modalConfirmed_ = false;
+    runModalWindow();
+    modalMode_ = ModalMode::None;
+    modalInitialContent_.clear();
+    if (modalConfirmed_) {
+        refreshRegistry();
+    }
+}
+
+void PromptRegistryPage::openPromptAssignment() {
+    const int selectedRow = ListView_GetNextItem(
+        algorithmList_, -1, LVNI_SELECTED);
+    if (selectedRow < 0 ||
+        static_cast<std::size_t>(selectedRow) >= registry_.algorithms.size()) {
+        MessageBoxW(
+            parent_, L"Najpierw zaznacz algorytm.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    const PromptRegistryAlgorithm& algorithm =
+        registry_.algorithms[static_cast<std::size_t>(selectedRow)];
+    const std::uint64_t algorithmId = algorithm.id;
+    if (registry_.promptIds.empty()) {
+        MessageBoxW(
+            parent_, L"Nie ma dostępnych promptów weryfikujących.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    selectedAlgorithmId_ = algorithmId;
+    selectedPromptId_ = 0;
+    parsePositiveId(algorithm.promptId, selectedPromptId_);
+    modalMode_ = ModalMode::SelectPrompt;
+    modalTitle_ = L"Wybierz prompt weryfikujący";
+    modalConfirmed_ = false;
+    runModalWindow();
+    modalMode_ = ModalMode::None;
+    if (modalConfirmed_ && selectedPromptId_ != 0) {
+        std::string error;
+        if (!CandleHistoryClient::assignVerificationPrompt(
+                selectedAlgorithmId_, selectedPromptId_, error)) {
+            showPromptError(parent_, error);
+            return;
+        }
+        refreshRegistry();
+    }
+}
+
+void PromptRegistryPage::runModalWindow() {
+    EnableWindow(parent_, FALSE);
+    RECT parentBounds{};
+    GetWindowRect(parent_, &parentBounds);
+    const int width = WindowScale::size(parent_, modalWindowWidth);
+    const int height = WindowScale::size(parent_, modalWindowHeight);
+    const int left = static_cast<int>(
+        parentBounds.left +
+        std::max<LONG>(
+            0, (parentBounds.right - parentBounds.left - width) / 2));
+    const int top = static_cast<int>(
+        parentBounds.top +
+        std::max<LONG>(
+            0, (parentBounds.bottom - parentBounds.top - height) / 2));
+    modalWindow_ = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        modalWindowClassName,
+        modalTitle_.c_str(),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+        left, top, width, height, parent_, nullptr, instance_, this);
+    if (modalWindow_ == nullptr) {
+        EnableWindow(parent_, TRUE);
+        SetActiveWindow(parent_);
+        showPromptError(parent_, "Nie udało się otworzyć okna promptu.");
+        return;
+    }
+    ShowWindow(modalWindow_, SW_SHOW);
+    UpdateWindow(modalWindow_);
+    MSG message{};
+    while (modalWindow_ != nullptr) {
+        const BOOL received = GetMessageW(&message, nullptr, 0, 0);
+        if (received <= 0) {
+            if (received == 0) {
+                PostQuitMessage(static_cast<int>(message.wParam));
+            }
+            closeModalWindow();
+            break;
+        }
+        if (modalWindow_ == nullptr ||
+            !IsDialogMessageW(modalWindow_, &message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    EnableWindow(parent_, TRUE);
+    SetActiveWindow(parent_);
+}
+
+LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
+    HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    PromptRegistryPage* page = reinterpret_cast<PromptRegistryPage*>(
+        GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* creation =
+            reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        page = static_cast<PromptRegistryPage*>(creation->lpCreateParams);
+        SetWindowLongPtrW(
+            window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(page));
+        page->modalWindow_ = window;
+    }
+    if (page == nullptr) {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    switch (message) {
+        case WM_CREATE:
+            if (page->modalMode_ == ModalMode::EditPrompt) {
+                CreateWindowExW(
+                    0, L"STATIC",
+                    page->modalPromptId_ == 0
+                        ? L"Treść nowego promptu:"
+                        : L"Pełna treść promptu:",
+                    WS_CHILD | WS_VISIBLE | SS_LEFT,
+                    modalMargin, modalMargin, 800, 24, window, nullptr,
+                    page->instance_, nullptr);
+                page->modalText_ = CreateWindowExW(
+                    WS_EX_CLIENTEDGE, L"EDIT", L"",
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE |
+                        ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL |
+                        WS_VSCROLL | WS_HSCROLL,
+                    modalMargin, 44, 900, 560, window, nullptr,
+                    page->instance_, nullptr);
+                if (page->modalText_ == nullptr) {
+                    return -1;
+                }
+                SendMessageW(
+                    page->modalText_, EM_SETLIMITTEXT,
+                    static_cast<WPARAM>(0x7ffffffe), 0);
+                std::wstring widePrompt;
+                if (!convertUtf8ToWide(
+                        page->modalInitialContent_, widePrompt)) {
+                    return -1;
+                }
+                SetWindowTextW(page->modalText_, widePrompt.c_str());
+            } else {
+                CreateWindowExW(
+                    0, L"STATIC", L"ID promptu weryfikującego:",
+                    WS_CHILD | WS_VISIBLE | SS_LEFT,
+                    modalMargin, 24, 800, 24, window, nullptr,
+                    page->instance_, nullptr);
+                page->modalPromptList_ = CreateWindowExW(
+                    0, WC_COMBOBOXW, L"",
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                        CBS_DROPDOWNLIST | WS_VSCROLL,
+                    modalMargin, 56, 400, 300, window,
+                    reinterpret_cast<HMENU>(modalPromptListId),
+                    page->instance_, nullptr);
+                if (page->modalPromptList_ == nullptr) {
+                    return -1;
+                }
+                int selectedIndex = CB_ERR;
+                for (std::size_t index = 0;
+                     index < page->registry_.promptIds.size(); ++index) {
+                    const std::string& promptId =
+                        page->registry_.promptIds[index];
+                    std::wstring wideId;
+                    if (!convertUtf8ToWide(promptId, wideId)) {
+                        return -1;
+                    }
+                    const int addedIndex = static_cast<int>(
+                        SendMessageW(
+                            page->modalPromptList_, CB_ADDSTRING, 0,
+                            reinterpret_cast<LPARAM>(wideId.c_str())));
+                    if (addedIndex == CB_ERR || addedIndex == CB_ERRSPACE) {
+                        return -1;
+                    }
+                    if (promptId == std::to_string(page->selectedPromptId_)) {
+                        selectedIndex = addedIndex;
+                    }
+                }
+                if (selectedIndex == CB_ERR &&
+                    !page->registry_.promptIds.empty()) {
+                    selectedIndex = 0;
+                }
+                SendMessageW(
+                    page->modalPromptList_, CB_SETCURSEL, selectedIndex, 0);
+            }
+            CreateWindowExW(
+                0, L"BUTTON", L"Zapisz",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                700, 620, 120, 32, window,
+                reinterpret_cast<HMENU>(modalSaveButtonId),
+                page->instance_, nullptr);
+            CreateWindowExW(
+                0, L"BUTTON", L"Anuluj",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                832, 620, 120, 32, window,
+                reinterpret_cast<HMENU>(modalCancelButtonId),
+                page->instance_, nullptr);
+            return 0;
+        case WM_SIZE: {
+            RECT clientArea{};
+            GetClientRect(window, &clientArea);
+            const int buttonWidth = 120;
+            const int buttonHeight = 32;
+            const int buttonTop = clientArea.bottom - buttonHeight - modalMargin;
+            if (page->modalText_ != nullptr) {
+                SetWindowPos(
+                    page->modalText_, nullptr, modalMargin, 44,
+                    clientArea.right - 2 * modalMargin,
+                    buttonTop - 52, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if (page->modalPromptList_ != nullptr) {
+                SetWindowPos(
+                    page->modalPromptList_, nullptr,
+                    modalMargin, 56, clientArea.right - 2 * modalMargin,
+                    300, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            HWND saveButton = GetDlgItem(window, modalSaveButtonId);
+            HWND cancelButton = GetDlgItem(window, modalCancelButtonId);
+            if (saveButton != nullptr && cancelButton != nullptr) {
+                SetWindowPos(
+                    saveButton, nullptr,
+                    clientArea.right - 2 * buttonWidth - 2 * modalMargin,
+                    buttonTop, buttonWidth, buttonHeight,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(
+                    cancelButton, nullptr,
+                    clientArea.right - buttonWidth - modalMargin,
+                    buttonTop, buttonWidth, buttonHeight,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wParam) == modalCancelButtonId) {
+                page->closeModalWindow();
+                return 0;
+            }
+            if (LOWORD(wParam) == modalSaveButtonId &&
+                HIWORD(wParam) == BN_CLICKED) {
+                if (page->modalMode_ == ModalMode::SelectPrompt) {
+                    const int selectedIndex = static_cast<int>(
+                        SendMessageW(
+                            page->modalPromptList_, CB_GETCURSEL, 0, 0));
+                    if (selectedIndex == CB_ERR) {
+                        MessageBoxW(
+                            window, L"Wybierz ID promptu.",
+                            L"Rejestr promptów", MB_ICONINFORMATION);
+                        return 0;
+                    }
+                    const int textLength = static_cast<int>(
+                        SendMessageW(
+                            page->modalPromptList_, CB_GETLBTEXTLEN,
+                            selectedIndex, 0));
+                    if (textLength <= 0) {
+                        MessageBoxW(
+                            window, L"Nie udało się odczytać wybranego ID.",
+                            L"Rejestr promptów", MB_ICONERROR);
+                        return 0;
+                    }
+                    std::wstring widePromptId(
+                        static_cast<std::size_t>(textLength) + 1, L'\0');
+                    SendMessageW(
+                        page->modalPromptList_, CB_GETLBTEXT, selectedIndex,
+                        reinterpret_cast<LPARAM>(widePromptId.data()));
+                    widePromptId.resize(static_cast<std::size_t>(textLength));
+                    std::string promptIdText;
+                    std::uint64_t promptId = 0;
+                    if (!convertWideToUtf8(widePromptId, promptIdText) ||
+                        !parsePositiveId(promptIdText, promptId)) {
+                        MessageBoxW(
+                            window, L"Wybrane ID promptu jest nieprawidłowe.",
+                            L"Rejestr promptów", MB_ICONERROR);
+                        return 0;
+                    }
+                    page->selectedPromptId_ = promptId;
+                    page->modalConfirmed_ = true;
+                    page->closeModalWindow();
+                    return 0;
+                }
+                const int textLength = GetWindowTextLengthW(page->modalText_);
+                std::wstring widePrompt(
+                    static_cast<std::size_t>(textLength) + 1, L'\0');
+                const int copiedLength = GetWindowTextW(
+                    page->modalText_, widePrompt.data(), textLength + 1);
+                widePrompt.resize(static_cast<std::size_t>(copiedLength));
+                std::string promptContent;
+                if (!convertWideToUtf8(widePrompt, promptContent)) {
+                    MessageBoxW(
+                        window, L"Nie udało się odczytać pełnej treści promptu.",
+                        L"Rejestr promptów", MB_ICONERROR);
+                    return 0;
+                }
+                std::uint64_t savedPromptId = 0;
+                std::string error;
+                if (!CandleHistoryClient::savePromptContent(
+                        page->promptType_, page->modalPromptId_,
+                        promptContent, savedPromptId, error)) {
+                    showPromptError(window, error);
+                    return 0;
+                }
+                page->modalPromptId_ = savedPromptId;
+                page->modalConfirmed_ = true;
+                page->closeModalWindow();
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            page->closeModalWindow();
+            return 0;
+        case WM_NCDESTROY:
+            if (page->modalWindow_ == window) {
+                page->modalWindow_ = nullptr;
+            }
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            return DefWindowProcW(window, message, wParam, lParam);
+        default:
+            break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void PromptRegistryPage::closeModalWindow() {
+    HWND window = modalWindow_;
+    modalWindow_ = nullptr;
+    modalText_ = nullptr;
+    modalPromptList_ = nullptr;
+    if (window != nullptr && IsWindow(window)) {
+        DestroyWindow(window);
+    }
+}

@@ -153,6 +153,12 @@ TRANSACTION_REPORT_COLUMNS = {
         "weight": 2,
         "filter": "exact",
     },
+    "verification_prompt_id": {
+        "expression": "COALESCE(CAST(ad.prompt_id AS CHAR), '-')",
+        "summary": None,
+        "weight": 1,
+        "filter": "exact",
+    },
     "ai_decision_reason_msg": {
         "expression": "ad.ai_decision_reason_msg",
         "summary": None,
@@ -287,11 +293,23 @@ LEGACY_SIGNAL_MAX_ID = 5230
 class TransactionReportRequest(BaseModel):
     """Opisuje wybrane kolumny raportu i wartości filtrów wielokrotnego wyboru."""
 
-    columns: list[str] = Field(min_length=1, max_length=28)
+    columns: list[str] = Field(min_length=1, max_length=29)
     filters: dict[str, list[str]] = Field(default_factory=dict)
     candle_minute: int | None = Field(
         default=None, ge=1, le=60, strict=True
     )
+
+
+class PromptContentRequest(BaseModel):
+    """Zawiera pełną treść promptu przekazywaną przy jego zapisie."""
+
+    content: str = Field(min_length=1)
+
+
+class VerificationPromptAssignmentRequest(BaseModel):
+    """Wskazuje prompt weryfikujący przypisywany do jednego algorytmu."""
+
+    prompt_id: int = Field(ge=1, strict=True)
 
 
 def _format_transaction_report_value(value: Any) -> str:
@@ -1331,7 +1349,6 @@ class MarketDataRepository:
                 self._migrate_prompt_used_candles(cursor)
                 self._migrate_prompt_template_version(cursor)
                 self._migrate_prompt_encoding(cursor)
-                self._ensure_prompt_seed_for_existing_ai_decisions(cursor)
                 cursor.execute(
                     """
                     INSERT IGNORE INTO prompts
@@ -1344,6 +1361,7 @@ class MarketDataRepository:
                 self._migrate_prompt_template(cursor)
                 self._initialize_algorithm_prompts(cursor)
                 self._migrate_algorithms(cursor)
+                self._initialize_prompt_version_tables(cursor)
                 cursor.execute("DROP TABLE IF EXISTS price_history")
                 cursor.execute(
                     """
@@ -1717,12 +1735,20 @@ class MarketDataRepository:
                 instrument VARCHAR(32) NULL,
                 `type` ENUM('AI', 'HUMAN') NOT NULL,
                 prompt_id INT UNSIGNED NOT NULL,
+                verification_prompt_id BIGINT UNSIGNED NULL DEFAULT NULL,
                 created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
                 UNIQUE KEY uq_algorithms_name (name),
                 INDEX idx_algorithms_prompt_id (prompt_id),
+                INDEX idx_algorithms_verification_prompt_id
+                    (verification_prompt_id),
                 CONSTRAINT fk_algorithms_prompt_id
                     FOREIGN KEY (prompt_id)
                     REFERENCES algorithm_prompts(id)
+                    ON UPDATE RESTRICT
+                    ON DELETE RESTRICT,
+                CONSTRAINT fk_algorithms_verification_prompt_id
+                    FOREIGN KEY (verification_prompt_id)
+                    REFERENCES prompts(id)
                     ON UPDATE RESTRICT
                     ON DELETE RESTRICT
             ) ENGINE=InnoDB
@@ -1776,6 +1802,124 @@ class MarketDataRepository:
 
         for algorithm_seed in ALGORITHM_REGISTRY_SEEDS:
             self.register_algorithm(cursor, *algorithm_seed)
+        self._migrate_algorithm_verification_prompt_id(cursor)
+
+    @staticmethod
+    def _migrate_algorithm_verification_prompt_id(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Dodaje przypisanie promptu weryfikującego do każdego algorytmu."""
+        cursor.execute(
+            "SHOW COLUMNS FROM algorithms LIKE %s",
+            ("verification_prompt_id",),
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE algorithms
+                ADD COLUMN verification_prompt_id BIGINT UNSIGNED NULL
+                    DEFAULT NULL AFTER prompt_id
+                """
+            )
+        cursor.execute(
+            """
+            SELECT id FROM prompts
+            WHERE prompt_in_use = TRUE
+            ORDER BY id
+            LIMIT 2
+            """
+        )
+        active_prompts = cursor.fetchall()
+        if len(active_prompts) == 1:
+            cursor.execute(
+                """
+                UPDATE algorithms
+                SET verification_prompt_id = %s
+                WHERE verification_prompt_id IS NULL
+                """,
+                (active_prompts[0][0],),
+            )
+        cursor.execute(
+            """
+            SELECT 1
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+                AND TABLE_NAME = 'algorithms'
+                AND COLUMN_NAME = 'verification_prompt_id'
+                AND REFERENCED_TABLE_NAME = 'prompts'
+                AND REFERENCED_COLUMN_NAME = 'id'
+            LIMIT 1
+            """
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE algorithms
+                ADD CONSTRAINT fk_algorithms_verification_prompt_id
+                    FOREIGN KEY (verification_prompt_id)
+                    REFERENCES prompts(id)
+                    ON UPDATE RESTRICT
+                    ON DELETE RESTRICT
+                """
+            )
+
+    @staticmethod
+    def _initialize_prompt_version_tables(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Tworzy historię wersji obu rodzajów promptów bez zmiany ich treści."""
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS verification_prompt_versions (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                prompt_id BIGINT UNSIGNED NOT NULL,
+                version_number INT UNSIGNED NOT NULL,
+                prompt LONGTEXT NOT NULL,
+                created_at_utc DATETIME(6) NOT NULL
+                    DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_verification_prompt_version
+                    (prompt_id, version_number),
+                CONSTRAINT fk_verification_prompt_versions_prompt
+                    FOREIGN KEY (prompt_id) REFERENCES prompts(id)
+                    ON DELETE RESTRICT
+            ) ENGINE=InnoDB
+            DEFAULT CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci
+            """
+        )
+        cursor.execute(
+            """
+            INSERT IGNORE INTO verification_prompt_versions
+                (prompt_id, version_number, prompt)
+            SELECT id, 1, prompt FROM prompts
+            """
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS algorithm_prompt_versions (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                prompt_id INT UNSIGNED NOT NULL,
+                version_number INT UNSIGNED NOT NULL,
+                prompt LONGTEXT NOT NULL,
+                created_at_utc DATETIME(6) NOT NULL
+                    DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_algorithm_prompt_version
+                    (prompt_id, version_number),
+                CONSTRAINT fk_algorithm_prompt_versions_prompt
+                    FOREIGN KEY (prompt_id) REFERENCES algorithm_prompts(id)
+                    ON DELETE RESTRICT
+            ) ENGINE=InnoDB
+            DEFAULT CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci
+            """
+        )
+        cursor.execute(
+            """
+            INSERT IGNORE INTO algorithm_prompt_versions
+                (prompt_id, version_number, prompt)
+            SELECT id, 1, prompt FROM algorithm_prompts
+            """
+        )
 
     @staticmethod
     def register_algorithm(
@@ -2020,27 +2164,18 @@ class MarketDataRepository:
     def _migrate_ai_decisions_prompt_id(
         cursor: mysql.connector.cursor.MySQLCursor,
     ) -> int:
-        """Dodaje obowiązkowy klucz promptu i uzupełnia historyczne decyzje.
+        """Dodaje nullable klucz promptu bez zgadywania historii.
 
         Args:
             cursor: Kursor aktywnego połączenia z bazą MySQL.
 
         Returns:
-            Liczbę decyzji uzupełnionych promptem o ID 1.
+            Zawsze zero; migracja celowo nie przypisuje nieznanych promptów.
 
         Raises:
-            RuntimeError: Gdy prompt startowy lub istniejąca relacja są błędne.
+            RuntimeError: Gdy istniejąca relacja ma niezgodny typ.
             mysql.connector.Error: Gdy migracja schematu w MySQL się nie uda.
         """
-        cursor.execute("SELECT 1 FROM prompts WHERE id = %s", (1,))
-        if cursor.fetchone() is None:
-            message = (
-                "Nie można zmigrować ai_decisions: rekord prompts.id=1 "
-                "nie istnieje."
-            )
-            logger.error(message)
-            raise RuntimeError(message)
-
         cursor.execute(
             "SHOW COLUMNS FROM ai_decisions LIKE %s", ("prompt_id",)
         )
@@ -2053,7 +2188,6 @@ class MarketDataRepository:
                     AFTER transaction_id
                 """
             )
-            column_allows_null = True
         else:
             actual_type = str(prompt_column[1]).lower()
             if actual_type != "bigint unsigned":
@@ -2061,24 +2195,6 @@ class MarketDataRepository:
                     "ai_decisions.prompt_id ma niezgodny typ; "
                     "oczekiwano BIGINT UNSIGNED."
                 )
-            column_allows_null = str(prompt_column[2]).upper() == "YES"
-
-        cursor.execute(
-            "UPDATE ai_decisions SET prompt_id = %s WHERE prompt_id IS NULL",
-            (1,),
-        )
-        updated_count = (
-            int(cursor.rowcount)
-            if isinstance(cursor.rowcount, int)
-            else 0
-        )
-        if column_allows_null:
-            cursor.execute(
-                """
-                ALTER TABLE ai_decisions
-                MODIFY COLUMN prompt_id BIGINT UNSIGNED NOT NULL
-                """
-            )
 
         cursor.execute(
             """
@@ -2119,12 +2235,54 @@ class MarketDataRepository:
                 "oczekiwano prompts.id z usuwaniem RESTRICT."
             )
 
-        if updated_count:
-            logger.info(
-                "Migracja przypisała prompts.id=1 do %s istniejących decyzji AI.",
-                updated_count,
+        return 0
+
+    @staticmethod
+    def _migrate_ai_decisions_prompt_version_id(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Dodaje nullable relację do wersji promptu, nie imputując historii."""
+        cursor.execute(
+            "SHOW COLUMNS FROM ai_decisions LIKE %s",
+            ("prompt_version_id",),
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE ai_decisions
+                ADD COLUMN prompt_version_id BIGINT UNSIGNED NULL
+                    AFTER prompt_id,
+                ADD INDEX idx_ai_decisions_prompt_version_id
+                    (prompt_version_id),
+                ADD CONSTRAINT fk_ai_decisions_prompt_version
+                    FOREIGN KEY (prompt_version_id)
+                    REFERENCES verification_prompt_versions(id)
+                    ON DELETE RESTRICT
+                """
             )
-        return updated_count
+            return
+        cursor.execute(
+            """
+            SELECT 1
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+                AND TABLE_NAME = 'ai_decisions'
+                AND COLUMN_NAME = 'prompt_version_id'
+                AND REFERENCED_TABLE_NAME = 'verification_prompt_versions'
+                AND REFERENCED_COLUMN_NAME = 'id'
+            LIMIT 1
+            """
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                """
+                ALTER TABLE ai_decisions
+                ADD CONSTRAINT fk_ai_decisions_prompt_version
+                    FOREIGN KEY (prompt_version_id)
+                    REFERENCES verification_prompt_versions(id)
+                    ON DELETE RESTRICT
+                """
+            )
 
     @staticmethod
     def _migrate_ai_verification_metadata(
@@ -2209,7 +2367,8 @@ class MarketDataRepository:
             CREATE TABLE IF NOT EXISTS ai_decisions (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 transaction_id BIGINT UNSIGNED NOT NULL,
-                prompt_id BIGINT UNSIGNED NOT NULL,
+                prompt_id BIGINT UNSIGNED NULL,
+                prompt_version_id BIGINT UNSIGNED NULL,
                 provider_id VARCHAR(64)
                     CHARACTER SET ascii COLLATE ascii_bin NULL,
                 model_id VARCHAR(255) NULL,
@@ -2223,6 +2382,8 @@ class MarketDataRepository:
                 `mode` ENUM('aggressive', 'moderate') NOT NULL,
                 UNIQUE KEY uq_ai_decisions_transaction_version
                     (transaction_id, `version`),
+                INDEX idx_ai_decisions_prompt_version_id
+                    (prompt_version_id),
                 CONSTRAINT chk_ai_decisions_pts
                     CHECK (ai_pts BETWEEN 1 AND 100),
                 CONSTRAINT fk_ai_decisions_prompt
@@ -2237,6 +2398,7 @@ class MarketDataRepository:
                 """
         )
         MarketDataRepository._migrate_ai_decisions_prompt_id(cursor)
+        MarketDataRepository._migrate_ai_decisions_prompt_version_id(cursor)
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS prompts_revision (
@@ -4934,6 +5096,182 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def fetch_prompt_registry(
+        self, prompt_type: Literal["algorithm", "verification"]
+    ) -> tuple[list[tuple[Any, ...]], list[int]]:
+        """Pobiera algorytmy i listę promptów wybranego rejestru."""
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                assignment_column = (
+                    "algorithm.prompt_id"
+                    if prompt_type == "algorithm"
+                    else "algorithm.verification_prompt_id"
+                )
+                prompt_table = (
+                    "algorithm_prompts"
+                    if prompt_type == "algorithm"
+                    else "prompts"
+                )
+                cursor.execute(
+                    f"""
+                    SELECT algorithm.id, algorithm.name, algorithm.provider,
+                           algorithm.instrument, algorithm.`type`,
+                           {assignment_column}
+                    FROM algorithms AS algorithm
+                    ORDER BY algorithm.id
+                    """
+                )
+                algorithms = cursor.fetchall()
+                cursor.execute(f"SELECT id FROM {prompt_table} ORDER BY id")
+                prompt_ids = [int(row[0]) for row in cursor.fetchall()]
+                return algorithms, prompt_ids
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_prompt_content(
+        self,
+        prompt_type: Literal["algorithm", "verification"],
+        prompt_id: int,
+    ) -> str | None:
+        """Pobiera aktualną treść konkretnego promptu."""
+        table_name = (
+            "algorithm_prompts"
+            if prompt_type == "algorithm"
+            else "prompts"
+        )
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f"SELECT prompt FROM {table_name} WHERE id = %s",
+                    (prompt_id,),
+                )
+                row = cursor.fetchone()
+                return None if row is None else str(row[0])
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def save_prompt_content(
+        self,
+        prompt_type: Literal["algorithm", "verification"],
+        prompt_id: int | None,
+        content: str,
+    ) -> int:
+        """Tworzy prompt albo zapisuje nową, niezmienną wersję istniejącego."""
+        if not content.strip():
+            raise ValueError("Treść promptu nie może być pusta.")
+        is_algorithm_prompt = prompt_type == "algorithm"
+        prompt_table = (
+            "algorithm_prompts" if is_algorithm_prompt else "prompts"
+        )
+        versions_table = (
+            "algorithm_prompt_versions"
+            if is_algorithm_prompt
+            else "verification_prompt_versions"
+        )
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                connection.start_transaction()
+                if prompt_id is None:
+                    if is_algorithm_prompt:
+                        cursor.execute(
+                            f"INSERT INTO {prompt_table} (prompt) VALUES (%s)",
+                            (content,),
+                        )
+                    else:
+                        cursor.execute(
+                            """
+                            INSERT INTO prompts (prompt, used_context,
+                                used_parameters, prompt_in_use, used_candles)
+                            VALUES (%s, FALSE, FALSE, FALSE, FALSE)
+                            """,
+                            (content,),
+                        )
+                    prompt_id = int(cursor.lastrowid)
+                    version_number = 1
+                else:
+                    cursor.execute(
+                        f"SELECT id FROM {prompt_table} WHERE id = %s "
+                        "FOR UPDATE",
+                        (prompt_id,),
+                    )
+                    if cursor.fetchone() is None:
+                        raise LookupError("Nie znaleziono promptu.")
+                    cursor.execute(
+                        f"SELECT COALESCE(MAX(version_number), 0) + 1 "
+                        f"FROM {versions_table} WHERE prompt_id = %s",
+                        (prompt_id,),
+                    )
+                    version_number = int(cursor.fetchone()[0])
+                    cursor.execute(
+                        f"UPDATE {prompt_table} SET prompt = %s WHERE id = %s",
+                        (content, prompt_id),
+                    )
+                cursor.execute(
+                    f"""
+                    INSERT INTO {versions_table}
+                        (prompt_id, version_number, prompt)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (prompt_id, version_number, content),
+                )
+                connection.commit()
+                return prompt_id
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def assign_verification_prompt(
+        self, algorithm_id: int, prompt_id: int
+    ) -> None:
+        """Przypisuje prompt weryfikujący pojedynczemu algorytmowi atomowo."""
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                connection.start_transaction()
+                cursor.execute(
+                    "SELECT id FROM prompts WHERE id = %s FOR UPDATE",
+                    (prompt_id,),
+                )
+                if cursor.fetchone() is None:
+                    raise LookupError("Nie znaleziono promptu weryfikującego.")
+                cursor.execute(
+                    "SELECT id FROM algorithms WHERE id = %s FOR UPDATE",
+                    (algorithm_id,),
+                )
+                if cursor.fetchone() is None:
+                    raise LookupError("Nie znaleziono algorytmu.")
+                cursor.execute(
+                    """
+                    UPDATE algorithms
+                    SET verification_prompt_id = %s
+                    WHERE id = %s
+                    """,
+                    (prompt_id, algorithm_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     def fetch_transaction_report_options(self) -> dict[str, list[str]]:
         """Pobiera aktualne instrumenty, algorytmy i nazwy modeli AI.
 
@@ -4961,6 +5299,9 @@ class MarketDataRepository:
                         SELECT DISTINCT ad.ai_name
                         FROM ai_decisions AS ad
                         ORDER BY ad.ai_name
+                    """,
+                    "verification_prompt_id": """
+                        SELECT id FROM prompts ORDER BY id
                     """,
                 }
                 options: dict[str, list[str]] = {}
@@ -5026,6 +5367,32 @@ class MarketDataRepository:
 
         for column_name, selected_values in filters.items():
             if not selected_values:
+                continue
+            if column_name == "verification_prompt_id":
+                prompt_conditions = []
+                selected_prompt_ids = []
+                for selected_value in selected_values:
+                    if selected_value == "__none__":
+                        prompt_conditions.append("ad.prompt_id IS NULL")
+                    elif selected_value.isdecimal() and int(selected_value) > 0:
+                        selected_prompt_ids.append(int(selected_value))
+                    else:
+                        raise ValueError(
+                            "Nieprawidłowa wartość filtra: "
+                            "verification_prompt_id."
+                        )
+                if selected_prompt_ids:
+                    placeholders = ", ".join(
+                        ["%s"] * len(selected_prompt_ids)
+                    )
+                    prompt_conditions.append(
+                        f"ad.prompt_id IN ({placeholders})"
+                    )
+                    query_values.extend(selected_prompt_ids)
+                if prompt_conditions:
+                    conditions.append(
+                        "(" + " OR ".join(prompt_conditions) + ")"
+                    )
                 continue
             if column_name == "signal_era":
                 selected_eras = set(selected_values)
@@ -8866,6 +9233,150 @@ def filtered_candle_report(
     )
 
 
+@app.get("/api/prompts/{prompt_type}/registry", response_class=Response)
+def prompt_registry(
+    prompt_type: Literal["algorithm", "verification"],
+    request: Request,
+) -> Response:
+    """Zwraca algorytmy i dostępne ID z wybranego rejestru promptów."""
+    try:
+        algorithms, prompt_ids = (
+            request.app.state.repository.fetch_prompt_registry(prompt_type)
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się pobrać rejestru promptów z MySQL.",
+        ) from error
+    lines = []
+    for row in algorithms:
+        values = (
+            "A",
+            str(row[0]),
+            str(row[1]),
+            str(row[2]),
+            "" if row[3] is None else str(row[3]),
+            str(row[4]),
+            "" if row[5] is None else str(row[5]),
+        )
+        lines.append("\t".join(quote(value, safe="") for value in values))
+    lines.extend(
+        "\t".join(("P", str(prompt_id)))
+        for prompt_id in prompt_ids
+    )
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get(
+    "/api/prompts/{prompt_type}/{prompt_id}",
+    response_class=Response,
+)
+def prompt_content(
+    prompt_type: Literal["algorithm", "verification"],
+    prompt_id: int,
+    request: Request,
+) -> Response:
+    """Zwraca aktualną treść promptu w formie kodowanej procentowo."""
+    if prompt_id < 1:
+        raise HTTPException(status_code=422, detail="Nieprawidłowe ID promptu.")
+    try:
+        content = request.app.state.repository.fetch_prompt_content(
+            prompt_type, prompt_id
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać promptu z MySQL.",
+        ) from error
+    if content is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono promptu.")
+    return Response(
+        content=quote(content, safe=""),
+        media_type="text/plain; charset=utf-8",
+    )
+
+
+@app.post(
+    "/api/prompts/{prompt_type}",
+    response_class=Response,
+    status_code=201,
+)
+def create_prompt(
+    prompt_type: Literal["algorithm", "verification"],
+    prompt: PromptContentRequest,
+    request: Request,
+) -> Response:
+    """Tworzy prompt i jego początkową wersję bez przypisywania do algorytmów."""
+    try:
+        prompt_id = request.app.state.repository.save_prompt_content(
+            prompt_type, None, prompt.content
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zapisać promptu w MySQL.",
+        ) from error
+    return Response(content=str(prompt_id), media_type="text/plain")
+
+
+@app.put(
+    "/api/prompts/{prompt_type}/{prompt_id}",
+    response_class=Response,
+)
+def update_prompt(
+    prompt_type: Literal["algorithm", "verification"],
+    prompt_id: int,
+    prompt: PromptContentRequest,
+    request: Request,
+) -> Response:
+    """Zapisuje nową wersję treści bez nadpisywania historycznej wersji."""
+    if prompt_id < 1:
+        raise HTTPException(status_code=422, detail="Nieprawidłowe ID promptu.")
+    try:
+        saved_prompt_id = request.app.state.repository.save_prompt_content(
+            prompt_type, prompt_id, prompt.content
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zapisać nowej wersji promptu.",
+        ) from error
+    return Response(content=str(saved_prompt_id), media_type="text/plain")
+
+
+@app.put(
+    "/api/prompts/verification/algorithms/{algorithm_id}/assignment",
+    response_class=Response,
+)
+def assign_verification_prompt(
+    algorithm_id: int,
+    assignment: VerificationPromptAssignmentRequest,
+    request: Request,
+) -> Response:
+    """Zmienia prompt weryfikujący tylko dla wskazanego algorytmu."""
+    try:
+        request.app.state.repository.assign_verification_prompt(
+            algorithm_id, assignment.prompt_id
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zmienić przypisania promptu.",
+        ) from error
+    return Response(content="ok", media_type="text/plain")
+
+
 @app.get("/api/reports/transactions/options", response_class=Response)
 def transaction_report_options(request: Request) -> Response:
     """Udostępnia aktualne wartości do list wyboru raportu.
@@ -8898,6 +9409,9 @@ def transaction_report_options(request: Request) -> Response:
             (value, value if value else "(pusta wartość)")
             for value in values
         ]
+    all_options["verification_prompt_id"].append(
+        ("__none__", "Brak promptu")
+    )
 
     report_lines = []
     for column_name in (*TRANSACTION_REPORT_COLUMNS, "signal_era"):

@@ -64,6 +64,7 @@ add_executable(gieda WIN32
     src/pages/reports/CandleGapsPage.cpp
     src/pages/reports/SignalsPage.cpp
     src/pages/reports/TransactionsPage.cpp
+    src/pages/reports/PromptRegistryPage.cpp
     src/stockmarket/StockPriceMonitor.cpp
     src/stockmarket/CandlePromptContextBuilder.cpp
     src/pages/MainWindow/MainWindowDisplay.cpp

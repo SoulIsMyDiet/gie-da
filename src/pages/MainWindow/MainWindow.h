@@ -13,6 +13,7 @@
 #include "ReportsPage.h"
 #include "SignalsPage.h"
 #include "TransactionsPage.h"
+#include "PromptRegistryPage.h"
 #include "StockPriceMonitor.h"
 #include "TodoManager.hpp"
 #include "TodoScheduler.hpp"
@@ -142,6 +143,10 @@ private:
     CandleGapsPage candleGapsPage_;
     SignalsPage signalsPage_;
     TransactionsPage transactionsPage_;
+    PromptRegistryPage algorithmPromptRegistryPage_{
+        "algorithm", L"Prompty algorytmów"};
+    PromptRegistryPage verificationPromptRegistryPage_{
+        "verification", L"Prompty weryfikacji AI"};
 #ifdef ENABLE_IBKR_TWS_API
     std::string lastIbkrErrorShown_;
     IBGatewayClient ibkrClient_;
