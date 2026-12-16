@@ -9,7 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from error_file_logging import MonthlyErrorFileHandler, WARSAW_TIME_ZONE
+from error_file_logging import (
+    MonthlyAIVerificationFileHandler,
+    MonthlyErrorFileHandler,
+    WARSAW_TIME_ZONE,
+)
 
 
 def test_handler_writes_warning_and_error_as_single_lines(
@@ -58,3 +62,27 @@ def test_handler_uses_month_and_year_in_filename(tmp_path: Path) -> None:
     assert handler._file_path(datetime(2027, 12, 1, tzinfo=WARSAW_TIME_ZONE)) == (
         tmp_path / "LogError-12.2027"
     )
+
+
+def test_ai_diagnostic_handler_writes_full_provider_response(
+    tmp_path: Path,
+) -> None:
+    """Zapisuje szczegóły odpowiedzi AI niezależnie od logu błędów ogólnych."""
+    handler = MonthlyAIVerificationFileHandler(tmp_path)
+    record = logging.LogRecord(
+        "ai_verification.diagnostics",
+        logging.DEBUG,
+        __file__,
+        3,
+        'Pełna odpowiedź: {"usage":{"completion_tokens":12}}',
+        (),
+        None,
+    )
+
+    handler.emit(record)
+
+    current_time = datetime.now(WARSAW_TIME_ZONE)
+    log_file = tmp_path / f"LogAIVerification-{current_time:%m.%Y}"
+    contents = log_file.read_text(encoding="utf-8")
+    assert "[DEBUG] " in contents
+    assert '"completion_tokens":12' in contents

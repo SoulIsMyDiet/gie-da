@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 WARSAW_TIME_ZONE = ZoneInfo("Europe/Warsaw")
 _HANDLER_MARKER = "_gieda_monthly_error_handler"
+_AI_HANDLER_MARKER = "_gieda_monthly_ai_diagnostic_handler"
 _HOOKS_CONFIGURED = False
 
 
@@ -80,6 +81,51 @@ class MonthlyErrorFileHandler(logging.Handler):
         )
 
 
+class MonthlyAIVerificationFileHandler(logging.Handler):
+    """Zapisuje szczegółowe żądania dostawców do osobnego pliku miesięcznego."""
+
+    def __init__(self, directory: Path) -> None:
+        """Tworzy folder logów i plik diagnostyki dla bieżącego miesiąca.
+
+        Args:
+            directory: Folder współdzielony przez API i aplikację C++.
+
+        Raises:
+            OSError: Gdy nie można utworzyć folderu albo pliku diagnostyki.
+        """
+        super().__init__(level=logging.DEBUG)
+        self._directory = directory
+        self._directory.mkdir(parents=True, exist_ok=True)
+        self._file_path(datetime.now(WARSAW_TIME_ZONE)).touch(exist_ok=True)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Dopisuje pojedynczy wpis diagnostyczny, łącznie z odpowiedzią JSON.
+
+        Args:
+            record: Wpis utworzony przez logger diagnostyczny AI.
+        """
+        try:
+            current_time = datetime.now(WARSAW_TIME_ZONE)
+            message = re.sub(r"\s+", " ", record.getMessage()).strip()
+            line = (
+                f"[{record.levelname}] {current_time:%Y-%m-%d %H:%M:%S} "
+                f"| Python:{record.name} | {message}\n"
+            )
+            with self._file_path(current_time).open(
+                "a", encoding="utf-8", newline="\n"
+            ) as log_file:
+                log_file.write(line)
+                log_file.flush()
+        except Exception:
+            self.handleError(record)
+
+    def _file_path(self, current_time: datetime) -> Path:
+        """Buduje nazwę pliku diagnostyki dla podanego miesiąca."""
+        return self._directory / (
+            f"LogAIVerification-{current_time:%m.%Y}"
+        )
+
+
 def configure_error_file_logging(directory: Path) -> None:
     """Włącza zapisywanie ostrzeżeń i błędów wraz z wyjątkami wątków.
 
@@ -108,6 +154,22 @@ def configure_error_file_logging(directory: Path) -> None:
         file_handler = existing_handler
     if root_logger.level == logging.NOTSET or root_logger.level > logging.WARNING:
         root_logger.setLevel(logging.WARNING)
+
+    ai_logger = logging.getLogger("ai_verification.diagnostics")
+    ai_handler = next(
+        (
+            handler
+            for handler in ai_logger.handlers
+            if getattr(handler, _AI_HANDLER_MARKER, False)
+        ),
+        None,
+    )
+    if ai_handler is None:
+        ai_handler = MonthlyAIVerificationFileHandler(directory)
+        setattr(ai_handler, _AI_HANDLER_MARKER, True)
+        ai_logger.addHandler(ai_handler)
+    ai_logger.setLevel(logging.DEBUG)
+    ai_logger.propagate = False
 
     for logger_name in ("uvicorn.error", "uvicorn.access"):
         server_logger = logging.getLogger(logger_name)

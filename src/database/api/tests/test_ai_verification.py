@@ -9,9 +9,11 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from threading import Barrier, Lock
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 
@@ -34,9 +36,11 @@ from ai_verification import (  # noqa: E402
     GroqChatClient,
     MODEL_DISPLAY_NAME,
     OpenAICompatibleChatClient,
+    ProviderRequestDiagnostics,
     VerifierResult,
     _signal_datetime_to_utc,
     assemble_verifier_prompt,
+    run_provider_diagnostic,
     validate_verifier_response,
 )
 from candle_prompt_context import (  # noqa: E402
@@ -313,7 +317,13 @@ def test_groq_client_uses_the_desktop_user_agent() -> None:
     assert request.get_header("User-agent") == "gie-da/1.0"
 
 
-def test_gemini_client_uses_native_generate_content_request() -> None:
+@pytest.mark.parametrize(
+    ("diagnostic", "max_output_tokens"),
+    [(False, 900), (True, 128)],
+)
+def test_gemini_client_uses_native_generate_content_request(
+    diagnostic: bool, max_output_tokens: int
+) -> None:
     """Wysyła prompt w formacie Gemini i odczytuje parts z odpowiedzi."""
     response = MagicMock()
     response.__enter__.return_value = response
@@ -329,7 +339,7 @@ def test_gemini_client_uses_native_generate_content_request() -> None:
         opener=opener,
     )
 
-    assert client.complete("prompt") == "Odpowiedz"
+    assert client.complete("prompt", diagnostic=diagnostic) == "Odpowiedz"
     request = opener.call_args.args[0]
     request_body = json.loads(request.data.decode("utf-8"))
     assert request.full_url.endswith("/gemini-test:generateContent")
@@ -337,11 +347,72 @@ def test_gemini_client_uses_native_generate_content_request() -> None:
     assert request_body["contents"] == [
         {"role": "user", "parts": [{"text": "prompt"}]}
     ]
-    assert request_body["generationConfig"] == {
-        "temperature": 0.1,
-        "maxOutputTokens": 900,
+    expected_generation_config: dict[str, Any] = {
+        "maxOutputTokens": max_output_tokens,
         "responseMimeType": "application/json",
     }
+    if diagnostic:
+        expected_generation_config["thinkingConfig"] = {"thinkingLevel": "low"}
+    assert request_body["generationConfig"] == expected_generation_config
+
+
+def test_gemini_client_reports_prompt_block_reason() -> None:
+    """Rozpoznaje blokadę promptu zamiast raportować pustą odpowiedź."""
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.read.return_value = (
+        b'{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[]}'
+    )
+    client = GeminiGenerateContentClient(
+        model="gemini-test",
+        display_name="Gemini testowy",
+        api_key_env="GEMINI_API_KEY",
+        api_key="test-key",
+        opener=Mock(return_value=response),
+    )
+
+    with pytest.raises(AIVerificationError, match="blockReason=SAFETY"):
+        client.complete("prompt")
+
+    assert client.last_request_diagnostics is not None
+    assert client.last_request_diagnostics.http_status == 200
+    assert client.last_request_diagnostics.response_json["promptFeedback"][
+        "blockReason"
+    ] == "SAFETY"
+
+
+def test_provider_diagnostic_uses_a_client_without_the_verification_worker() -> None:
+    """Testuje klienta bez dotykania kolejki lub tabeli decyzji."""
+    diagnostics = ProviderRequestDiagnostics(
+        provider_name="OpenRouter testowy",
+        model_id="small-model",
+        endpoint="https://provider.example/v1/chat/completions",
+        started_at_utc="2026-12-17T00:00:00+00:00",
+        completed_at_utc="2026-12-17T00:00:01+00:00",
+        elapsed_ms=1000,
+        http_status=200,
+        response_json={"choices": [{"message": {"content": '{"ok": true}'}}]},
+    )
+    client = Mock()
+    client.display_name = "OpenRouter testowy"
+    client.model_id = "small-model"
+    client._endpoint = diagnostics.endpoint
+    client.last_request_diagnostics = diagnostics
+    client.complete.return_value = '{"ok": true}'
+    router = Mock()
+    router.configured_provider_ids = ("openrouter",)
+    router.client_for_provider.return_value = client
+
+    result = run_provider_diagnostic("openrouter", router)
+
+    assert result["parse_ok"] is True
+    assert result["http_status"] == 200
+    assert result["response_time_ms"] == 1000
+    assert result["parsed_json"] == {"ok": True}
+    router.client_for_provider.assert_called_once_with("openrouter")
+    client.complete.assert_called_once()
+    assert client.complete.call_args.kwargs == {"diagnostic": True}
 
 
 @pytest.mark.parametrize(
@@ -350,7 +421,7 @@ def test_gemini_client_uses_native_generate_content_request() -> None:
         (HTTPError("https://provider.test", 429, "limit", {}, None), "rate_limit"),
         (HTTPError("https://provider.test", 401, "auth", {}, None), "authentication_error"),
         (URLError(socket.timeout("late")), "timeout"),
-        (URLError(OSError("offline")), "connection_error"),
+        (URLError(OSError("offline test-key")), "connection_error"),
     ],
 )
 def test_groq_client_classifies_api_and_network_failures(
@@ -366,6 +437,7 @@ def test_groq_client_classifies_api_and_network_failures(
         client.complete("prompt")
 
     assert raised.value.error_type == error_type
+    assert "test-key" not in str(raised.value)
 
 
 def test_groq_client_classifies_malformed_provider_response() -> None:
@@ -676,6 +748,107 @@ def test_openai_compatible_client_sends_model_without_requesting_its_name() -> N
     assert request.get_header("Authorization") == "Bearer test-key"
     assert request_body["model"] == "small-model"
     assert "llm_name" not in request_body["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(
+    ("message", "finish_reason", "expected_reason"),
+    [
+        (
+            {"content": None, "reasoning": "wewnętrzna analiza"},
+            "stop",
+            "wyłącznie reasoning",
+        ),
+        (
+            {"content": None, "reasoning": "wewnętrzna analiza"},
+            "length",
+            "limitem tokenów",
+        ),
+        (
+            {"content": None, "refusal": "Nie mogę wykonać żądania."},
+            "stop",
+            "odmowę",
+        ),
+        (
+            {"content": None, "tool_calls": [{"id": "call-1"}]},
+            "tool_calls",
+            "tool_calls",
+        ),
+        (
+            {"content": None},
+            "length",
+            "limitem tokenów",
+        ),
+    ],
+)
+def test_openai_compatible_client_explains_empty_content(
+    message: dict[str, object],
+    finish_reason: str,
+    expected_reason: str,
+) -> None:
+    """Rozróżnia reasoning, odmowę, tool calls i limit generowania."""
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.read.return_value = json.dumps(
+        {
+            "choices": [
+                {
+                    "finish_reason": finish_reason,
+                    "message": message,
+                }
+            ],
+            "usage": {"completion_tokens": 12},
+        }
+    ).encode("utf-8")
+    client = OpenAICompatibleChatClient(
+        chat_completions_url="https://provider.example/v1/chat/completions",
+        model="small-model",
+        display_name="Dostawca testowy",
+        api_key_env="TEST_API_KEY",
+        api_key="test-key",
+        opener=Mock(return_value=response),
+    )
+
+    with pytest.raises(AIVerificationError, match=expected_reason):
+        client.complete("prompt")
+
+    assert client.last_request_diagnostics is not None
+    assert client.last_request_diagnostics.http_status == 200
+    assert (
+        client.last_request_diagnostics.response_json["choices"][0][
+            "finish_reason"
+        ]
+        == finish_reason
+    )
+    assert expected_reason in client.last_request_diagnostics.rejection_reason
+
+
+def test_openai_compatible_client_preserves_full_http_error_body() -> None:
+    """Zapisuje status i treść błędu przed zamknięciem odpowiedzi HTTP."""
+    http_error = HTTPError(
+        "https://provider.example/v1/chat/completions",
+        429,
+        "limit",
+        {},
+        BytesIO(b'{"error":{"message":"limit reached"}}'),
+    )
+    client = OpenAICompatibleChatClient(
+        chat_completions_url="https://provider.example/v1/chat/completions",
+        model="small-model",
+        display_name="Dostawca testowy",
+        api_key_env="TEST_API_KEY",
+        api_key="test-key",
+        opener=Mock(side_effect=http_error),
+    )
+
+    with pytest.raises(AIVerificationError, match="HTTP 429"):
+        client.complete("prompt")
+
+    assert client.last_request_diagnostics is not None
+    assert client.last_request_diagnostics.http_status == 429
+    assert client.last_request_diagnostics.http_error_body == (
+        '{"error":{"message":"limit reached"}}'
+    )
 
 
 def test_anthropic_client_uses_messages_api_and_claude_key() -> None:

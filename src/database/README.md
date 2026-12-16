@@ -57,6 +57,32 @@ i godzinę oraz komunikat. Nowy plik dla kolejnego miesiąca jest tworzony przy
 starcie aplikacji/API albo przy pierwszym wpisie w nowym miesiącu. Starsze
 pliki pozostają zachowane.
 
+## Diagnostyka dostawców AI
+
+Żądania produkcyjne zapisują szczegóły diagnostyczne do
+`logs/LogAIVerification-MM.YYYY`: dostawcę, model, bezpieczny endpoint, czasy
+rozpoczęcia i zakończenia, czas odpowiedzi, status HTTP, odpowiedź JSON lub
+treść błędu, błędy parsowania oraz powód odrzucenia odpowiedzi. Klucze API nie
+są zapisywane.
+
+Aby przetestować pojedynczego dostawcę bez uruchamiania weryfikacji sygnałów,
+rotacji ani zapisu do bazy, wykonaj polecenie osobno dla każdego identyfikatora:
+
+```powershell
+docker compose build price-history-api
+docker compose run --rm --no-deps --entrypoint python price-history-api /app/ai_verification.py --test-provider groq
+docker compose run --rm --no-deps --entrypoint python price-history-api /app/ai_verification.py --test-provider gemini
+docker compose run --rm --no-deps --entrypoint python price-history-api /app/ai_verification.py --test-provider openrouter
+docker compose run --rm --no-deps --entrypoint python price-history-api /app/ai_verification.py --test-provider cloudflare
+```
+
+Test wysyła krótkie zapytanie do wybranego dostawcy i może zużyć jego limit
+tokenów. Wynik pokazuje status HTTP, czas odpowiedzi i poprawność JSON-u; pełna
+odpowiedź jest dostępna w raporcie oraz w pliku diagnostycznym. Dla Gemini
+test ustawia niski poziom rozumowania wyłącznie w żądaniu diagnostycznym, aby
+krótki limit tokenów nie został zużyty na myślenie przed wygenerowaniem JSON-u;
+ustawienia produkcyjne pozostają bez zmian.
+
 Dane bazy są przechowywane w wolumenie Dockera `mysql_data`. Przy uruchomieniu API tabela `price_history`, jeśli istnieje, jest usuwana wraz z zawartością. Nie używaj `docker compose down -v`, jeśli chcesz zachować pozostałe dane — opcja `-v` usuwa cały wolumen.
 
 ## Raport transakcji
@@ -141,7 +167,7 @@ Przypisanie instrumentu ma postać:
 }
 ```
 
-Wartość może być nazwą jednego niezależnego dostawcy albo listą dostawców do równoległego uruchomienia. Dostawcy globalnej rotacji są pomijani na trasach instrumentów, aby nie wysyłać sygnału do nich drugi raz. Każda nazwa musi wskazywać element z `providers`; symbole instrumentów muszą dokładnie odpowiadać `signals.product`, np. `EUR/USD`, `USD/MXN`, `USD/JPY` albo `XAU/USD`. Klucze API pozostają w lokalnym `.env`; Docker Compose przekazuje je do kontenera. Nie umieszczaj kluczy w pliku JSON ani w repozytorium. Inni dostawcy Anthropic mogą być dodani jako `type: "anthropic"`; dla usług zgodnych z OpenAI Chat Completions dostępny jest także typ `openai_compatible`.
+Wartość może być nazwą jednego niezależnego dostawcy albo listą dostawców do równoległego uruchomienia. Dostawcy globalnej rotacji są pomijani na trasach instrumentów, aby nie wysyłać sygnału do nich drugi raz. Gdy zadanie ma już trwale przydzielonego dostawcę z round-robin, trasa instrumentu go nie zastępuje — dodaje tylko skonfigurowanych dostawców spoza rotacji. Każda nazwa musi wskazywać element z `providers`; symbole instrumentów muszą dokładnie odpowiadać `signals.product`, np. `EUR/USD`, `USD/MXN`, `USD/JPY` albo `XAU/USD`. Klucze API pozostają w lokalnym `.env`; Docker Compose przekazuje je do kontenera. Nie umieszczaj kluczy w pliku JSON ani w repozytorium. Inni dostawcy Anthropic mogą być dodani jako `type: "anthropic"`; dla usług zgodnych z OpenAI Chat Completions dostępny jest także typ `openai_compatible`.
 
 Po zmianie routingu lub klucza odtwórz wyłącznie kontener API poleceniem `docker compose up -d --force-recreate --no-deps price-history-api` (bez `--build`, ponieważ plik routingu jest montowany z hosta). Zmiana kodu wymaga przebudowy kontenera. Routing jest wczytywany przy starcie workera. Jeśli którykolwiek z równolegle uruchomionych modeli zwróci błąd lub niepoprawną odpowiedź, zadanie zostanie oznaczone jako `failed` i żaden z wyników tego zadania nie zostanie zapisany; ponowienie jest ręczne i ponownie odpytuje wszystkie modele z trasy.
 

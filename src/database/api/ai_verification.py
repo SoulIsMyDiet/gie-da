@@ -3,11 +3,13 @@
 # Backend
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,6 +38,7 @@ from transaction_start_time import (
 from transaction_tracker import TransactionTracker
 
 LOGGER = logging.getLogger(__name__)
+DIAGNOSTICS_LOGGER = logging.getLogger("ai_verification.diagnostics")
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 MODEL_DISPLAY_NAME = "Qwen 3.8 27B (Groq)"
@@ -49,6 +52,7 @@ ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_API_VERSION = "2023-06-01"
 ANTHROPIC_EFFORT = "medium"
 MAX_COMPLETION_TOKENS = 900
+DIAGNOSTIC_MAX_TOKENS = 128
 MAXIMUM_HISTORY_SIZE = 1000
 REQUEST_TIMEOUT_SECONDS = 30
 POLL_INTERVAL_SECONDS = 1
@@ -80,12 +84,292 @@ class AIVerificationError(ValueError):
         self.error_type = error_type
 
 
+@dataclass
+class ProviderRequestDiagnostics:
+    """Przechowuje bezpieczne metadane ostatniego żądania do dostawcy AI."""
+
+    provider_name: str
+    model_id: str
+    endpoint: str
+    started_at_utc: str
+    completed_at_utc: str | None = None
+    elapsed_ms: float | None = None
+    http_status: int | None = None
+    response_body: str | None = None
+    http_error_body: str | None = None
+    response_json: Any = None
+    parse_error: str | None = None
+    rejection_reason: str | None = None
+
+
+def _safe_endpoint(endpoint: str) -> str:
+    """Usuwa parametry URL, które mogłyby zawierać klucze lub tokeny."""
+    parsed_url = urlsplit(endpoint)
+    if not parsed_url.scheme or not parsed_url.netloc:
+        return endpoint
+    return parsed_url._replace(query="", fragment="").geturl()
+
+
+def _redact_secret(value: str, secret: str) -> str:
+    """Zastępuje wystąpienia klucza API w treści diagnostycznej."""
+    return value.replace(secret, "[REDACTED]") if secret else value
+
+
+def _finish_provider_diagnostics(
+    diagnostics: ProviderRequestDiagnostics,
+    started_at: float,
+) -> None:
+    """Uzupełnia czas zakończenia i czas trwania żądania."""
+    diagnostics.completed_at_utc = datetime.now(timezone.utc).isoformat()
+    diagnostics.elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
+
+
+def _record_provider_rejection(
+    diagnostics: ProviderRequestDiagnostics,
+    reason: str,
+    error_type: str = "invalid_response",
+) -> AIVerificationError:
+    """Zapisuje przyczynę odrzucenia odpowiedzi i zwraca błąd domenowy."""
+    diagnostics.rejection_reason = reason
+    DIAGNOSTICS_LOGGER.error(
+        "Odpowiedź dostawcy AI uznana za nieprawidłową: "
+        "provider=%s model=%s reason=%s.",
+        diagnostics.provider_name,
+        diagnostics.model_id,
+        reason,
+    )
+    return AIVerificationError(reason, error_type)
+
+
+class _ProviderDiagnosticsMixin:
+    """Dodaje wspólną obsługę HTTP i diagnostykę do klientów modeli."""
+
+    display_name: str
+    model_id: str
+    _api_key: str
+    _opener: Callable[..., Any]
+    last_request_diagnostics: ProviderRequestDiagnostics | None
+
+    def _send_request(
+        self,
+        request: urllib.request.Request,
+        endpoint: str,
+    ) -> tuple[str, ProviderRequestDiagnostics]:
+        """Wysyła HTTP i zapisuje czas, status oraz pełną treść odpowiedzi."""
+        safe_endpoint = _safe_endpoint(endpoint)
+        started = time.perf_counter()
+        diagnostics = ProviderRequestDiagnostics(
+            provider_name=self.display_name,
+            model_id=self.model_id,
+            endpoint=safe_endpoint,
+            started_at_utc=datetime.now(timezone.utc).isoformat(),
+        )
+        self.last_request_diagnostics = diagnostics
+
+        try:
+            with self._opener(
+                request, timeout=REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                status = getattr(response, "status", None)
+                if not isinstance(status, int):
+                    status = response.getcode()
+                diagnostics.http_status = (
+                    status if isinstance(status, int) else None
+                )
+                response_body = response.read().decode(
+                    "utf-8", errors="replace"
+                )
+        except urllib.error.HTTPError as error:
+            diagnostics.http_status = error.code
+            try:
+                try:
+                    response_body = (
+                        error.fp.read().decode("utf-8", errors="replace")
+                        if error.fp is not None
+                        else ""
+                    )
+                except (OSError, ValueError) as body_error:
+                    diagnostics.parse_error = (
+                        "Nie można odczytać treści błędu HTTP: "
+                        f"{body_error}"
+                    )
+                    response_body = (
+                        f"<Nie można odczytać treści błędu HTTP: {body_error}>"
+                    )
+            finally:
+                error.close()
+            response_body = _redact_secret(response_body, self._api_key)
+            diagnostics.http_error_body = response_body
+            diagnostics.response_body = response_body
+            diagnostics.rejection_reason = f"HTTP {error.code}"
+            try:
+                error_response_json = json.loads(response_body)
+            except json.JSONDecodeError as parse_error:
+                if diagnostics.parse_error is None:
+                    diagnostics.parse_error = (
+                        "Treść błędu HTTP nie jest dokumentem JSON: "
+                        f"{parse_error.msg}"
+                    )
+            else:
+                diagnostics.response_json = error_response_json
+                DIAGNOSTICS_LOGGER.debug(
+                    "Pełna odpowiedź błędu HTTP w JSON: provider=%s "
+                    "model=%s status=%s response_json=%s.",
+                    diagnostics.provider_name,
+                    diagnostics.model_id,
+                    diagnostics.http_status,
+                    json.dumps(error_response_json, ensure_ascii=False),
+                )
+            _finish_provider_diagnostics(diagnostics, started)
+            DIAGNOSTICS_LOGGER.error(
+                "Błąd HTTP dostawcy AI: provider=%s model=%s endpoint=%s "
+                "started_at_utc=%s completed_at_utc=%s elapsed_ms=%s "
+                "http_status=%s error_body=%s.",
+                diagnostics.provider_name,
+                diagnostics.model_id,
+                diagnostics.endpoint,
+                diagnostics.started_at_utc,
+                diagnostics.completed_at_utc,
+                diagnostics.elapsed_ms,
+                diagnostics.http_status,
+                response_body,
+            )
+            raise _http_api_error(
+                getattr(self, "provider_error_name", self.display_name),
+                error,
+            ) from error
+        except urllib.error.URLError as error:
+            _finish_provider_diagnostics(diagnostics, started)
+            diagnostics.rejection_reason = _redact_secret(
+                str(error.reason), self._api_key
+            )
+            DIAGNOSTICS_LOGGER.error(
+                "Błąd połączenia dostawcy AI: provider=%s model=%s "
+                "endpoint=%s started_at_utc=%s completed_at_utc=%s "
+                "elapsed_ms=%s reason=%s.",
+                diagnostics.provider_name,
+                diagnostics.model_id,
+                diagnostics.endpoint,
+                diagnostics.started_at_utc,
+                diagnostics.completed_at_utc,
+                diagnostics.elapsed_ms,
+                diagnostics.rejection_reason,
+            )
+            if isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise AIVerificationError(
+                    f"Przekroczono czas oczekiwania na {self.display_name}.",
+                    "timeout",
+                ) from error
+            safe_error = urllib.error.URLError(
+                diagnostics.rejection_reason
+            )
+            raise _url_api_error(self.display_name, safe_error) from error
+        except (TimeoutError, socket.timeout) as error:
+            _finish_provider_diagnostics(diagnostics, started)
+            diagnostics.rejection_reason = "timeout"
+            DIAGNOSTICS_LOGGER.error(
+                "Przekroczono czas dostawcy AI: provider=%s model=%s "
+                "endpoint=%s started_at_utc=%s completed_at_utc=%s "
+                "elapsed_ms=%s.",
+                diagnostics.provider_name,
+                diagnostics.model_id,
+                diagnostics.endpoint,
+                diagnostics.started_at_utc,
+                diagnostics.completed_at_utc,
+                diagnostics.elapsed_ms,
+            )
+            raise AIVerificationError(
+                f"Przekroczono czas oczekiwania na {self.display_name}.",
+                "timeout",
+            ) from error
+        except OSError as error:
+            _finish_provider_diagnostics(diagnostics, started)
+            diagnostics.rejection_reason = _redact_secret(
+                str(error), self._api_key
+            )
+            DIAGNOSTICS_LOGGER.error(
+                "Błąd sieci dostawcy AI: provider=%s model=%s "
+                "endpoint=%s started_at_utc=%s completed_at_utc=%s "
+                "elapsed_ms=%s reason=%s.",
+                diagnostics.provider_name,
+                diagnostics.model_id,
+                diagnostics.endpoint,
+                diagnostics.started_at_utc,
+                diagnostics.completed_at_utc,
+                diagnostics.elapsed_ms,
+                diagnostics.rejection_reason,
+            )
+            raise AIVerificationError(
+                f"Błąd połączenia z {self.display_name}: "
+                f"{diagnostics.rejection_reason}",
+                "connection_error",
+            ) from error
+
+        _finish_provider_diagnostics(diagnostics, started)
+        response_body = _redact_secret(response_body, self._api_key)
+        diagnostics.response_body = response_body
+        DIAGNOSTICS_LOGGER.info(
+            "Odpowiedź HTTP dostawcy AI: provider=%s model=%s "
+            "endpoint=%s started_at_utc=%s completed_at_utc=%s "
+            "elapsed_ms=%s http_status=%s.",
+            diagnostics.provider_name,
+            diagnostics.model_id,
+            diagnostics.endpoint,
+            diagnostics.started_at_utc,
+            diagnostics.completed_at_utc,
+            diagnostics.elapsed_ms,
+            diagnostics.http_status,
+        )
+        return response_body, diagnostics
+
+    def _decode_provider_json(
+        self,
+        response_body: str,
+        diagnostics: ProviderRequestDiagnostics,
+    ) -> dict[str, Any]:
+        """Dekoduje odpowiedź JSON i zapisuje ją wraz z błędami składni."""
+        try:
+            provider_response = json.loads(response_body)
+        except json.JSONDecodeError as error:
+            diagnostics.parse_error = (
+                f"{error.msg} (linia {error.lineno}, kolumna {error.colno})"
+            )
+            diagnostics.rejection_reason = (
+                "Odpowiedź HTTP nie zawiera poprawnego dokumentu JSON."
+            )
+            DIAGNOSTICS_LOGGER.error(
+                "Nie można sparsować JSON dostawcy AI: provider=%s model=%s "
+                "status=%s parse_error=%s response_body=%s.",
+                diagnostics.provider_name,
+                diagnostics.model_id,
+                diagnostics.http_status,
+                diagnostics.parse_error,
+                response_body,
+            )
+            raise AIVerificationError(
+                diagnostics.rejection_reason, "invalid_response"
+            ) from error
+        diagnostics.response_json = provider_response
+        DIAGNOSTICS_LOGGER.debug(
+            "Pełna odpowiedź JSON dostawcy AI: provider=%s model=%s "
+            "status=%s response_json=%s.",
+            diagnostics.provider_name,
+            diagnostics.model_id,
+            diagnostics.http_status,
+            json.dumps(provider_response, ensure_ascii=False),
+        )
+        if not isinstance(provider_response, dict):
+            raise _record_provider_rejection(
+                diagnostics,
+                "Odpowiedź HTTP dostawcy nie jest obiektem JSON.",
+            )
+        return provider_response
+
+
 def _http_api_error(
     provider_name: str, error: urllib.error.HTTPError
 ) -> AIVerificationError:
-    """Mapuje status HTTP na kategorię bez zapisywania treści odpowiedzi."""
-    if error.fp is not None:
-        error.close()
+    """Mapuje status HTTP na kategorię błędu bez ujawniania sekretów."""
     if error.code == 429:
         error_type = "rate_limit"
         description = "przekroczył limit żądań"
@@ -114,11 +398,213 @@ def _url_api_error(
     )
 
 
-class GroqChatClient:
+PRODUCTION_SYSTEM_PROMPT = (
+    "Zwróć wyłącznie poprawny obiekt JSON z polami aggressive i moderate. "
+    "Każdy wariant musi zawierać dokładnie pola wymagane przez prompt."
+)
+DIAGNOSTIC_SYSTEM_PROMPT = (
+    'Zwróć wyłącznie ten poprawny obiekt JSON: {"ok": true}. '
+    "Nie dodawaj tekstu ani formatowania Markdown."
+)
+DIAGNOSTIC_USER_PROMPT = (
+    'Zwróć dokładnie obiekt JSON {"ok": true}. To jest test połączenia.'
+)
+
+
+def _extract_openai_compatible_content(
+    provider_response: dict[str, Any],
+    diagnostics: ProviderRequestDiagnostics,
+) -> str:
+    """Wyciąga tekst z Chat Completions i rozpoznaje powody jego braku."""
+    provider_error = provider_response.get("error")
+    if provider_error:
+        raise _record_provider_rejection(
+            diagnostics,
+            f"Dostawca zwrócił błąd w treści HTTP 2xx: {provider_error}.",
+            "provider_error",
+        )
+    choices = provider_response.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise _record_provider_rejection(
+            diagnostics,
+            "Odpowiedź nie zawiera żadnego elementu choices.",
+        )
+    first_choice = choices[0]
+    if not isinstance(first_choice, dict):
+        raise _record_provider_rejection(
+            diagnostics,
+            "Pierwszy element choices ma niezgodny format.",
+        )
+    finish_reason = first_choice.get("finish_reason")
+    message = first_choice.get("message")
+    if not isinstance(message, dict):
+        raise _record_provider_rejection(
+            diagnostics,
+            f"Brak obiektu message (finish_reason={finish_reason!r}).",
+        )
+
+    if message.get("refusal"):
+        diagnostics.rejection_reason = (
+            "Odpowiedź zawiera metadane odmowy dostawcy."
+        )
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if content is not None and not isinstance(content, str):
+        raise _record_provider_rejection(
+            diagnostics,
+            "Pole message.content nie jest tekstem; odpowiedź ma "
+            "nieobsługiwany format.",
+        )
+
+    if message.get("refusal"):
+        reason = "Odpowiedź zawiera odmowę i nie zawiera tekstu decyzji."
+    elif message.get("reasoning"):
+        if finish_reason in {"length", "max_tokens"}:
+            reason = (
+                "Generowanie zakończono limitem tokenów; odpowiedź zawiera "
+                "wyłącznie reasoning i nie zawiera tekstu decyzji "
+                "w message.content."
+            )
+        else:
+            reason = (
+                "Odpowiedź zawiera wyłącznie reasoning; brak tekstu decyzji "
+                "w message.content."
+            )
+    elif message.get("tool_calls"):
+        reason = (
+            "Odpowiedź zawiera wyłącznie tool_calls; aplikacja nie wykonuje "
+            "wywołań narzędzi."
+        )
+    elif finish_reason in {"length", "max_tokens"}:
+        reason = (
+            "Generowanie zakończono limitem tokenów przed uzyskaniem treści."
+        )
+    elif finish_reason in {"content_filter", "safety"}:
+        reason = (
+            f"Dostawca zablokował odpowiedź (finish_reason={finish_reason})."
+        )
+    else:
+        reason = (
+            "Odpowiedź nie zawiera tekstu w message.content "
+            f"(finish_reason={finish_reason!r})."
+        )
+    raise _record_provider_rejection(diagnostics, reason)
+
+
+def _extract_gemini_content(
+    provider_response: dict[str, Any],
+    diagnostics: ProviderRequestDiagnostics,
+) -> str:
+    """Wyciąga tekst kandydata Gemini i opisuje blokadę lub niepełną odpowiedź."""
+    provider_error = provider_response.get("error")
+    if provider_error:
+        raise _record_provider_rejection(
+            diagnostics,
+            f"Gemini zwróciło błąd w treści HTTP 2xx: {provider_error}.",
+            "provider_error",
+        )
+
+    prompt_feedback = provider_response.get("promptFeedback")
+    block_reason = (
+        prompt_feedback.get("blockReason")
+        if isinstance(prompt_feedback, dict)
+        else None
+    )
+    candidates = provider_response.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        if block_reason:
+            reason = (
+                "Gemini zablokowało prompt "
+                f"(promptFeedback.blockReason={block_reason})."
+            )
+        else:
+            reason = "Gemini nie zwróciło żadnego kandydata."
+        raise _record_provider_rejection(diagnostics, reason)
+
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise _record_provider_rejection(
+            diagnostics,
+            "Pierwszy element candidates Gemini ma niezgodny format.",
+        )
+    finish_reason = candidate.get("finishReason")
+    if block_reason:
+        raise _record_provider_rejection(
+            diagnostics,
+            "Gemini zablokowało prompt "
+            f"(promptFeedback.blockReason={block_reason}).",
+        )
+    if finish_reason in {
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+    }:
+        raise _record_provider_rejection(
+            diagnostics,
+            f"Gemini zablokowało odpowiedź (finishReason={finish_reason}).",
+        )
+    content = candidate.get("content")
+    if not isinstance(content, dict):
+        raise _record_provider_rejection(
+            diagnostics,
+            "Kandydat Gemini nie zawiera obiektu content "
+            f"(finishReason={finish_reason!r}).",
+        )
+    parts = content.get("parts")
+    if not isinstance(parts, list):
+        raise _record_provider_rejection(
+            diagnostics,
+            "Pole candidates[0].content.parts nie jest listą.",
+        )
+
+    text_parts: list[str] = []
+    thought_text_parts: list[str] = []
+    has_function_call = False
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text.strip():
+            if part.get("thought") is True:
+                thought_text_parts.append(text)
+            else:
+                text_parts.append(text)
+        if part.get("functionCall"):
+            has_function_call = True
+    text = "".join(text_parts).strip()
+    if text:
+        return text
+
+    if thought_text_parts:
+        reason = "Gemini zwróciło wyłącznie reasoning, bez tekstu odpowiedzi."
+    elif has_function_call:
+        reason = (
+            "Gemini zwróciło wyłącznie functionCall; aplikacja nie wykonuje "
+            "wywołań narzędzi."
+        )
+    elif finish_reason in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS"}:
+        reason = (
+            "Gemini zakończyło generowanie na limicie tokenów "
+            "przed utworzeniem tekstu odpowiedzi."
+        )
+    else:
+        reason = (
+            "Kandydat Gemini nie zawiera tekstu odpowiedzi "
+            f"(finishReason={finish_reason!r})."
+        )
+    raise _record_provider_rejection(diagnostics, reason)
+
+
+class GroqChatClient(_ProviderDiagnosticsMixin):
     """Wysyła pojedyncze żądanie czatu do zgodnego z OpenAI API Groq."""
 
     display_name = MODEL_DISPLAY_NAME
+    provider_error_name = "Groq"
     model_id = GROQ_MODEL
+    last_request_diagnostics: ProviderRequestDiagnostics | None = None
 
     def __init__(
         self,
@@ -137,12 +623,15 @@ class GroqChatClient:
             else api_key.strip()
         )
         self._opener = opener
+        self._endpoint = GROQ_CHAT_COMPLETIONS_URL
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, *, diagnostic: bool = False) -> str:
         """Wysyła prompt i zwraca tekst odpowiedzi modelu.
 
         Args:
-            prompt: Pełny prompt z kontekstem sygnału i historią świec.
+            prompt: Treść wysyłana do modelu.
+            diagnostic: Używa krótkich instrukcji testowych zamiast promptu
+                produkcyjnego.
 
         Returns:
             Treść odpowiedzi wygenerowanej przez model.
@@ -156,28 +645,33 @@ class GroqChatClient:
                 "Brak klucza API Groq w zmiennej GROK_API_KEY.",
                 "configuration_error",
             )
+        request_payload: dict[str, Any] = {
+            "model": GROQ_MODEL,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        DIAGNOSTIC_SYSTEM_PROMPT
+                        if diagnostic
+                        else PRODUCTION_SYSTEM_PROMPT
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.1,
+            "max_tokens": (
+                DIAGNOSTIC_MAX_TOKENS
+                if diagnostic
+                else MAX_COMPLETION_TOKENS
+            ),
+        }
         request_body = json.dumps(
-            {
-                "model": GROQ_MODEL,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Zwróć wyłącznie poprawny obiekt JSON z polami "
-                            "aggressive i moderate. Każdy wariant "
-                            "musi zawierać dokładnie pola wymagane przez prompt."
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.1,
-                "max_tokens": MAX_COMPLETION_TOKENS,
-            },
+            request_payload,
             ensure_ascii=False,
             allow_nan=False,
         ).encode("utf-8")
         request = urllib.request.Request(
-            GROQ_CHAT_COMPLETIONS_URL,
+            self._endpoint,
             data=request_body,
             headers={
                 "Authorization": f"Bearer {self._api_key}",
@@ -186,42 +680,19 @@ class GroqChatClient:
             },
             method="POST",
         )
-        try:
-            with self._opener(
-                request, timeout=REQUEST_TIMEOUT_SECONDS
-            ) as response:
-                response_body = response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            raise _http_api_error("Groq", error) from error
-        except urllib.error.URLError as error:
-            raise _url_api_error("Groq", error) from error
-        except (TimeoutError, socket.timeout) as error:
-            raise AIVerificationError(
-                "Przekroczono czas oczekiwania na odpowiedź Groq.", "timeout"
-            ) from error
-        except OSError as error:
-            raise AIVerificationError(
-                f"Błąd połączenia z API Groq: {error}", "connection_error"
-            ) from error
-
-        try:
-            provider_response = json.loads(response_body)
-            content = provider_response["choices"][0]["message"]["content"]
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
-            raise AIVerificationError(
-                "API Groq zwróciło nieprawidłową strukturę odpowiedzi.",
-                "invalid_response",
-            ) from error
-        if not isinstance(content, str) or not content.strip():
-            raise AIVerificationError(
-                "API Groq zwróciło pustą treść odpowiedzi.",
-                "invalid_response",
-            )
-        return content.strip()
+        response_body, diagnostics = self._send_request(request, self._endpoint)
+        provider_response = self._decode_provider_json(
+            response_body, diagnostics
+        )
+        return _extract_openai_compatible_content(
+            provider_response, diagnostics
+        )
 
 
-class GeminiGenerateContentClient:
+class GeminiGenerateContentClient(_ProviderDiagnosticsMixin):
     """Wysyła prompt do Gemini przez natywne GenerateContent API."""
+
+    last_request_diagnostics: ProviderRequestDiagnostics | None = None
 
     def __init__(
         self,
@@ -250,12 +721,18 @@ class GeminiGenerateContentClient:
             else api_key.strip()
         )
         self._opener = opener
+        self._endpoint = (
+            f"{GEMINI_GENERATE_CONTENT_URL}/"
+            f"{quote(self.model_id, safe='')}:generateContent"
+        )
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, *, diagnostic: bool = False) -> str:
         """Wysyła systemowy i użytkownika prompt do Gemini.
 
         Args:
-            prompt: Pełny prompt z kontekstem sygnału i historią świec.
+            prompt: Treść wysyłana do modelu.
+            diagnostic: Używa krótkich instrukcji testowych zamiast promptu
+                produkcyjnego.
 
         Returns:
             Tekst wygenerowany przez model.
@@ -268,35 +745,35 @@ class GeminiGenerateContentClient:
                 f"Brak klucza API w zmiennej {self._api_key_env}.",
                 "configuration_error",
             )
-        url = (
-            f"{GEMINI_GENERATE_CONTENT_URL}/"
-            f"{quote(self.model_id, safe='')}:generateContent"
+        system_prompt = (
+            DIAGNOSTIC_SYSTEM_PROMPT
+            if diagnostic
+            else PRODUCTION_SYSTEM_PROMPT
         )
+        generation_config: dict[str, Any] = {
+            "maxOutputTokens": (
+                DIAGNOSTIC_MAX_TOKENS
+                if diagnostic
+                else MAX_COMPLETION_TOKENS
+            ),
+            "responseMimeType": "application/json",
+        }
+        if diagnostic:
+            generation_config["thinkingConfig"] = {"thinkingLevel": "low"}
+
         body = json.dumps(
             {
                 "systemInstruction": {
-                    "parts": [
-                        {
-                            "text": (
-                                "Zwróć wyłącznie poprawny obiekt JSON z polami "
-                                "aggressive i moderate. Każdy wariant musi "
-                                "zawierać dokładnie pola wymagane przez prompt."
-                            )
-                        }
-                    ]
+                    "parts": [{"text": system_prompt}]
                 },
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "maxOutputTokens": MAX_COMPLETION_TOKENS,
-                    "responseMimeType": "application/json",
-                },
+                "generationConfig": generation_config,
             },
             ensure_ascii=False,
             allow_nan=False,
         ).encode("utf-8")
         request = urllib.request.Request(
-            url,
+            self._endpoint,
             data=body,
             headers={
                 "x-goog-api-key": self._api_key,
@@ -305,49 +782,19 @@ class GeminiGenerateContentClient:
             },
             method="POST",
         )
-        try:
-            with self._opener(
-                request, timeout=REQUEST_TIMEOUT_SECONDS
-            ) as response:
-                response_body = response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            raise _http_api_error("Gemini", error) from error
-        except urllib.error.URLError as error:
-            raise _url_api_error("Gemini", error) from error
-        except (TimeoutError, socket.timeout) as error:
-            raise AIVerificationError(
-                "Przekroczono czas oczekiwania na odpowiedź Gemini.", "timeout"
-            ) from error
-        except OSError as error:
-            raise AIVerificationError(
-                f"Błąd połączenia z Gemini: {error}", "connection_error"
-            ) from error
-
-        try:
-            provider_response = json.loads(response_body)
-            content = provider_response["candidates"][0]["content"]["parts"]
-            if not isinstance(content, list):
-                raise TypeError("Pole parts nie jest listą.")
-            text = "".join(
-                part["text"]
-                for part in content
-                if isinstance(part, dict)
-                and isinstance(part.get("text"), str)
-            )
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
-            raise AIVerificationError(
-                "Gemini zwróciło nieprawidłową strukturę odpowiedzi.",
-                "invalid_response",
-            ) from error
-        if not text.strip():
-            raise AIVerificationError(
-                "Gemini zwróciło pustą treść odpowiedzi.", "invalid_response"
-            )
-        return text.strip()
+        response_body, diagnostics = self._send_request(
+            request, self._endpoint
+        )
+        provider_response = self._decode_provider_json(
+            response_body, diagnostics
+        )
+        return _extract_gemini_content(provider_response, diagnostics)
 
 
-class OpenAICompatibleChatClient:
+class OpenAICompatibleChatClient(_ProviderDiagnosticsMixin):
     """Wysyła żądanie do wybranego API obsługującego format OpenAI Chat."""
+
+    last_request_diagnostics: ProviderRequestDiagnostics | None = None
 
     def __init__(
         self,
@@ -390,12 +837,15 @@ class OpenAICompatibleChatClient:
             else api_key.strip()
         )
         self._opener = opener
+        self._endpoint = self._chat_completions_url
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, *, diagnostic: bool = False) -> str:
         """Wysyła prompt do dodatkowego modelu i zwraca jego odpowiedź.
 
         Args:
-            prompt: Pełny prompt z kontekstem sygnału i historią świec.
+            prompt: Treść wysyłana do modelu.
+            diagnostic: Używa krótkich instrukcji testowych zamiast promptu
+                produkcyjnego.
 
         Returns:
             Treść odpowiedzi wygenerowanej przez model.
@@ -409,28 +859,33 @@ class OpenAICompatibleChatClient:
                 f"Brak klucza API w zmiennej {self._api_key_env}.",
                 "configuration_error",
             )
+        request_payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        DIAGNOSTIC_SYSTEM_PROMPT
+                        if diagnostic
+                        else PRODUCTION_SYSTEM_PROMPT
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.1,
+            "max_tokens": (
+                DIAGNOSTIC_MAX_TOKENS
+                if diagnostic
+                else MAX_COMPLETION_TOKENS
+            ),
+        }
         request_body = json.dumps(
-            {
-                "model": self._model,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Zwróć wyłącznie poprawny obiekt JSON z polami "
-                            "aggressive i moderate. Każdy wariant "
-                            "musi zawierać dokładnie pola wymagane przez prompt."
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.1,
-                "max_tokens": MAX_COMPLETION_TOKENS,
-            },
+            request_payload,
             ensure_ascii=False,
             allow_nan=False,
         ).encode("utf-8")
         request = urllib.request.Request(
-            self._chat_completions_url,
+            self._endpoint,
             data=request_body,
             headers={
                 "Authorization": f"Bearer {self._api_key}",
@@ -439,45 +894,19 @@ class OpenAICompatibleChatClient:
             },
             method="POST",
         )
-        try:
-            with self._opener(
-                request, timeout=REQUEST_TIMEOUT_SECONDS
-            ) as response:
-                response_body = response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            raise _http_api_error(self.display_name, error) from error
-        except urllib.error.URLError as error:
-            raise _url_api_error(self.display_name, error) from error
-        except (TimeoutError, socket.timeout) as error:
-            raise AIVerificationError(
-                f"Przekroczono czas oczekiwania na {self.display_name}.",
-                "timeout",
-            ) from error
-        except OSError as error:
-            raise AIVerificationError(
-                f"Błąd połączenia z {self.display_name}: {error}",
-                "connection_error",
-            ) from error
-
-        try:
-            provider_response = json.loads(response_body)
-            content = provider_response["choices"][0]["message"]["content"]
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
-            raise AIVerificationError(
-                f"Dostawca {self.display_name} zwrócił "
-                "nieprawidłową strukturę odpowiedzi.",
-                "invalid_response",
-            ) from error
-        if not isinstance(content, str) or not content.strip():
-            raise AIVerificationError(
-                f"Dostawca {self.display_name} zwrócił pustą treść odpowiedzi.",
-                "invalid_response",
-            )
-        return content.strip()
+        response_body, diagnostics = self._send_request(request, self._endpoint)
+        provider_response = self._decode_provider_json(
+            response_body, diagnostics
+        )
+        return _extract_openai_compatible_content(
+            provider_response, diagnostics
+        )
 
 
-class AnthropicMessagesClient:
+class AnthropicMessagesClient(_ProviderDiagnosticsMixin):
     """Wysyła żądanie do natywnego interfejsu Messages API Anthropic."""
+
+    last_request_diagnostics: ProviderRequestDiagnostics | None = None
 
     def __init__(
         self,
@@ -507,12 +936,15 @@ class AnthropicMessagesClient:
             else api_key.strip()
         )
         self._opener = opener
+        self._endpoint = ANTHROPIC_MESSAGES_URL
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, *, diagnostic: bool = False) -> str:
         """Wysyła prompt do Claude i zwraca tekst odpowiedzi.
 
         Args:
-            prompt: Pełny prompt z kontekstem sygnału i historią świec.
+            prompt: Treść wysyłana do modelu.
+            diagnostic: Używa krótkich instrukcji testowych zamiast promptu
+                produkcyjnego.
 
         Returns:
             Połączoną treść bloków tekstowych z odpowiedzi Anthropic.
@@ -529,11 +961,15 @@ class AnthropicMessagesClient:
         request_body = json.dumps(
             {
                 "model": self._model,
-                "max_tokens": MAX_COMPLETION_TOKENS,
+                "max_tokens": (
+                    DIAGNOSTIC_MAX_TOKENS
+                    if diagnostic
+                    else MAX_COMPLETION_TOKENS
+                ),
                 "system": (
-                    "Zwróć wyłącznie poprawny obiekt JSON z polami "
-                    "aggressive i moderate. Każdy wariant musi zawierać "
-                    "dokładnie pola wymagane przez prompt."
+                    DIAGNOSTIC_SYSTEM_PROMPT
+                    if diagnostic
+                    else PRODUCTION_SYSTEM_PROMPT
                 ),
                 "messages": [{"role": "user", "content": prompt}],
                 "output_config": {"effort": ANTHROPIC_EFFORT},
@@ -542,7 +978,7 @@ class AnthropicMessagesClient:
             allow_nan=False,
         ).encode("utf-8")
         request = urllib.request.Request(
-            ANTHROPIC_MESSAGES_URL,
+            self._endpoint,
             data=request_body,
             headers={
                 "x-api-key": self._api_key,
@@ -552,44 +988,36 @@ class AnthropicMessagesClient:
             },
             method="POST",
         )
-        try:
-            with self._opener(
-                request, timeout=REQUEST_TIMEOUT_SECONDS
-            ) as response:
-                response_body = response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            raise _http_api_error("Anthropic", error) from error
-        except urllib.error.URLError as error:
-            raise _url_api_error("Anthropic", error) from error
-        except (TimeoutError, socket.timeout) as error:
-            raise AIVerificationError(
-                "Przekroczono czas oczekiwania na Anthropic.", "timeout"
-            ) from error
-        except OSError as error:
-            raise AIVerificationError(
-                f"Błąd połączenia z Anthropic: {error}", "connection_error"
-            ) from error
+        response_body, diagnostics = self._send_request(request, self._endpoint)
 
-        try:
-            provider_response = json.loads(response_body)
-            content_blocks = provider_response["content"]
-            if not isinstance(content_blocks, list):
-                raise TypeError("Pole content nie jest listą.")
-            content = "".join(
-                block["text"]
-                for block in content_blocks
-                if isinstance(block, dict)
-                and block.get("type") == "text"
-                and isinstance(block.get("text"), str)
+        provider_response = self._decode_provider_json(
+            response_body, diagnostics
+        )
+        provider_error = provider_response.get("error")
+        if provider_error:
+            raise _record_provider_rejection(
+                diagnostics,
+                f"Anthropic zwrócił błąd w treści HTTP 2xx: {provider_error}.",
+                "provider_error",
             )
-        except (json.JSONDecodeError, KeyError, TypeError) as error:
-            raise AIVerificationError(
-                "Anthropic zwrócił nieprawidłową strukturę odpowiedzi.",
-                "invalid_response",
-            ) from error
+        content_blocks = provider_response.get("content")
+        if not isinstance(content_blocks, list):
+            raise _record_provider_rejection(
+                diagnostics,
+                "Anthropic nie zwrócił listy bloków content.",
+            )
+        content = "".join(
+            block["text"]
+            for block in content_blocks
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
         if not content.strip():
+            stop_reason = provider_response.get("stop_reason")
             raise AIVerificationError(
-                "Anthropic zwrócił pustą treść odpowiedzi.",
+                "Anthropic nie zwrócił bloku tekstowego "
+                f"(stop_reason={stop_reason!r}).",
                 "invalid_response",
             )
         return content.strip()
@@ -863,6 +1291,11 @@ class AIVerificationRouter:
             | GeminiGenerateContentClient,
         ] = {}
 
+    @property
+    def configured_provider_ids(self) -> tuple[str, ...]:
+        """Zwraca identyfikatory dostawców dostępne w pliku konfiguracji."""
+        return tuple(self._providers)
+
     def provider_ids_for(self, instrument: str) -> tuple[str, ...]:
         """Zwraca dostawców przypisanych do instrumentu lub domyślnych."""
         return self._instrument_routes.get(
@@ -986,6 +1419,145 @@ class AIVerificationRouter:
     ):
         """Zwraca lub tworzy klienta wskazanego przez trwały przydział."""
         return self._client_for_provider(provider_id)
+
+
+def run_provider_diagnostic(
+    provider_id: str,
+    router: AIVerificationRouter | None = None,
+) -> dict[str, Any]:
+    """Testuje jednego dostawcę bez uruchamiania workera ani zapisu sygnałów.
+
+    Args:
+        provider_id: Identyfikator dostawcy z konfiguracji.
+        router: Opcjonalny router, który można podstawić w testach.
+
+    Returns:
+        Raport HTTP, czasu odpowiedzi i walidacji testowego JSON-u.
+
+    Raises:
+        AIVerificationError: Gdy wskazany dostawca nie jest skonfigurowany.
+    """
+    selected_router = router or AIVerificationRouter()
+    if provider_id not in selected_router.configured_provider_ids:
+        raise AIVerificationError(
+            f"Dostawca {provider_id!r} nie jest skonfigurowany.",
+            "configuration_error",
+        )
+    client = selected_router.client_for_provider(provider_id)
+    endpoint = getattr(client, "_endpoint", None)
+    if not isinstance(endpoint, str):
+        endpoint = getattr(client, "_chat_completions_url", "")
+    report: dict[str, Any] = {
+        "provider_id": provider_id,
+        "provider": client.display_name,
+        "model": client.model_id,
+        "endpoint": _safe_endpoint(endpoint),
+        "started_at_utc": None,
+        "completed_at_utc": None,
+        "response_time_ms": None,
+        "http_status": None,
+        "parse_ok": False,
+        "parsed_json": None,
+        "model_response_text": None,
+        "response_body": None,
+        "response_json": None,
+        "http_error_body": None,
+        "parse_error": None,
+        "rejection_reason": None,
+        "error": None,
+    }
+
+    try:
+        response_text = client.complete(
+            DIAGNOSTIC_USER_PROMPT,
+            diagnostic=True,
+        )
+    except AIVerificationError as error:
+        report["error"] = str(error)
+        diagnostic = client.last_request_diagnostics
+    else:
+        report["model_response_text"] = response_text
+        try:
+            parsed_response = json.loads(response_text)
+        except json.JSONDecodeError as error:
+            report["parse_error"] = (
+                f"{error.msg} (linia {error.lineno}, kolumna {error.colno})"
+            )
+            report["rejection_reason"] = (
+                "Treść modelu nie jest poprawnym JSON-em."
+            )
+        else:
+            report["parsed_json"] = parsed_response
+            report["parse_ok"] = parsed_response == {"ok": True}
+            if not report["parse_ok"]:
+                report["rejection_reason"] = (
+                    'Oczekiwano dokładnie obiektu JSON {"ok": true}.'
+                )
+        diagnostic = client.last_request_diagnostics
+
+    if diagnostic is not None:
+        report.update(
+            {
+                "provider": diagnostic.provider_name,
+                "model": diagnostic.model_id,
+                "endpoint": diagnostic.endpoint,
+                "started_at_utc": diagnostic.started_at_utc,
+                "completed_at_utc": diagnostic.completed_at_utc,
+                "response_time_ms": diagnostic.elapsed_ms,
+                "http_status": diagnostic.http_status,
+                "response_body": diagnostic.response_body,
+                "response_json": diagnostic.response_json,
+                "http_error_body": diagnostic.http_error_body,
+                "parse_error": (
+                    report["parse_error"] or diagnostic.parse_error
+                ),
+                "rejection_reason": (
+                    report["rejection_reason"]
+                    or diagnostic.rejection_reason
+                ),
+            }
+        )
+    if report["error"] is None and not report["parse_ok"]:
+        report["error"] = report["rejection_reason"]
+    DIAGNOSTICS_LOGGER.info(
+        "Test dostawcy AI: provider=%s model=%s endpoint=%s "
+        "http_status=%s response_time_ms=%s parse_ok=%s reason=%s.",
+        report["provider"],
+        report["model"],
+        report["endpoint"],
+        report["http_status"],
+        report["response_time_ms"],
+        report["parse_ok"],
+        report["rejection_reason"],
+    )
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Uruchamia pojedynczy test dostawcy z wiersza poleceń.
+
+    Args:
+        argv: Opcjonalne argumenty; domyślnie pobierane z terminala.
+
+    Returns:
+        Kod procesu: zero dla poprawnego testu i jeden dla błędu.
+    """
+    router = AIVerificationRouter()
+    parser = argparse.ArgumentParser(
+        description="Wysyła krótkie, niezależne żądanie testowe do dostawcy AI."
+    )
+    parser.add_argument(
+        "--test-provider",
+        required=True,
+        choices=router.configured_provider_ids,
+        help="Identyfikator dostawcy z ai_verification_config.json.",
+    )
+    arguments = parser.parse_args(argv)
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO)
+    report = run_provider_diagnostic(arguments.test_provider, router)
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+    return 0 if report["parse_ok"] else 1
 
 
 def validate_verifier_response(
@@ -1442,6 +2014,25 @@ class AIVerificationWorker:
                             response_text
                         )
                     except AIVerificationError as error:
+                        diagnostic = getattr(
+                            client, "last_request_diagnostics", None
+                        )
+                        if diagnostic is not None:
+                            diagnostic.parse_error = str(error)
+                            diagnostic.rejection_reason = (
+                                "Tekst modelu nie spełnia kontraktu "
+                                f"decyzji: {error}"
+                            )
+                        DIAGNOSTICS_LOGGER.error(
+                            "Odpowiedź modelu odrzucona po HTTP: "
+                            "provider=%s model=%s signal_id=%s "
+                            "parse_error=%s response_text=%s.",
+                            provider_id,
+                            getattr(client, "model_id", "unknown"),
+                            signal_id,
+                            error,
+                            response_text,
+                        )
                         raise AIVerificationError(
                             str(error), "parse_error"
                         ) from error
@@ -2101,3 +2692,7 @@ def _signal_datetime_to_utc(
 def _reject_non_finite_json_number(value: str) -> None:
     """Uniemożliwia dekoderowi zaakceptowanie NaN i nieskończoności."""
     raise ValueError(f"Niedozwolona liczba JSON: {value}.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
