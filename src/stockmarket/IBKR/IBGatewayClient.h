@@ -347,8 +347,8 @@ private:
     std::int64_t historySyncCursorTimestampUtc_ = 0;
     std::int64_t historySyncCurrentChunkEndUtc_ = 0;
     std::int64_t historySyncTargetTimestampUtc_ = 0;
-    std::int64_t historySyncInitialBackfillStartUtc_ = 0;
-    bool historySyncInitialBackfill_ = false;
+    std::int64_t historySyncBackfillStartUtc_ = 0;
+    bool historySyncBackfill_ = false;
     bool historySyncInstrumentPrepared_ = false;
     std::string historySyncSymbol_;
     std::vector<IBKRCandleData> historySyncCandles_;

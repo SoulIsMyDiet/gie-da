@@ -38,7 +38,7 @@ constexpr int eurUsdQuoteRequestId = 9252;
 constexpr std::size_t maximumHistoryCandlesPerInstrument = 1000;
 constexpr std::size_t maximumHistoricalRequestsPerWindow = 60;
 constexpr std::int64_t secondsPerDay = 24 * 60 * 60;
-constexpr std::int64_t initialHistoryBackfillSeconds = 7 * secondsPerDay;
+constexpr std::int64_t historySyncLookbackSeconds = 7 * secondsPerDay;
 
 /**
  * Opisuje kontrakt, ustawienia świec i symbol używany przez lokalną bazę.
@@ -456,8 +456,8 @@ bool IBGatewayClient::connect(
         historySyncCursorTimestampUtc_ = 0;
         historySyncCurrentChunkEndUtc_ = 0;
         historySyncTargetTimestampUtc_ = 0;
-        historySyncInitialBackfillStartUtc_ = 0;
-        historySyncInitialBackfill_ = false;
+        historySyncBackfillStartUtc_ = 0;
+        historySyncBackfill_ = false;
         historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
@@ -548,8 +548,8 @@ bool IBGatewayClient::requestHistorySync(std::string& errorMessage) {
         historySyncCursorTimestampUtc_ = 0;
         historySyncCurrentChunkEndUtc_ = 0;
         historySyncTargetTimestampUtc_ = 0;
-        historySyncInitialBackfillStartUtc_ = 0;
-        historySyncInitialBackfill_ = false;
+        historySyncBackfillStartUtc_ = 0;
+        historySyncBackfill_ = false;
         historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
@@ -994,10 +994,10 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
     }
 
     std::string symbol;
-    bool initialBackfill = false;
+    bool backfill = false;
     std::int64_t cursorTimestampUtc = 0;
     std::int64_t chunkEndTimestampUtc = 0;
-    std::int64_t initialBackfillStartUtc = 0;
+    std::int64_t backfillStartUtc = 0;
     {
         const std::lock_guard<std::mutex> lock(statusMutex_);
         if (!historySyncInProgress_ ||
@@ -1005,10 +1005,10 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
             return;
         }
         symbol = historySyncSymbol_;
-        initialBackfill = historySyncInitialBackfill_;
+        backfill = historySyncBackfill_;
         cursorTimestampUtc = historySyncCursorTimestampUtc_;
         chunkEndTimestampUtc = historySyncCurrentChunkEndUtc_;
-        initialBackfillStartUtc = historySyncInitialBackfillStartUtc_;
+        backfillStartUtc = historySyncBackfillStartUtc_;
     }
 
     std::int64_t timestampUtc = 0;
@@ -1024,8 +1024,8 @@ void IBGatewayClient::historicalData(int requestId, const Bar& bar) {
     if (timestampUtc >= currentMinuteUtc) {
         return;
     }
-    if (initialBackfill) {
-        if (timestampUtc < initialBackfillStartUtc ||
+    if (backfill) {
+        if (timestampUtc < backfillStartUtc ||
             timestampUtc > chunkEndTimestampUtc) {
             return;
         }
@@ -1310,8 +1310,8 @@ void IBGatewayClient::historicalDataEnd(
     std::size_t instrumentIndex = 0;
     std::int64_t currentChunkEndUtc = 0;
     std::int64_t targetTimestampUtc = 0;
-    bool isInitialBackfill = false;
-    bool continueInitialBackfill = false;
+    bool isBackfill = false;
+    bool continueBackfill = false;
     bool isHistorySyncRequest = false;
     {
         const std::lock_guard<std::mutex> lock(statusMutex_);
@@ -1321,21 +1321,21 @@ void IBGatewayClient::historicalDataEnd(
             instrumentIndex = historySyncInstrumentIndex_;
             currentChunkEndUtc = historySyncCurrentChunkEndUtc_;
             targetTimestampUtc = historySyncTargetTimestampUtc_;
-            isInitialBackfill = historySyncInitialBackfill_;
+            isBackfill = historySyncBackfill_;
             historySyncRequestId_ = 0;
             historySyncDeadline_ = {};
-            if (isInitialBackfill &&
+            if (isBackfill &&
                 historySyncCandles_.size() <
                     maximumHistoryCandlesPerInstrument &&
                 currentChunkEndUtc - secondsPerDay >
-                    historySyncInitialBackfillStartUtc_) {
+                    historySyncBackfillStartUtc_) {
                 historySyncCurrentChunkEndUtc_ =
                     currentChunkEndUtc - secondsPerDay;
                 historySyncRequested_ = true;
                 candle_.message =
                     "Pobieranie wcześniejszego fragmentu historii " +
                     historySyncSymbol_ + " (zakres 1 dzień).";
-                continueInitialBackfill = true;
+                continueBackfill = true;
             } else {
                 synchronizedCandles.swap(historySyncCandles_);
             }
@@ -1343,7 +1343,7 @@ void IBGatewayClient::historicalDataEnd(
     }
 
     if (isHistorySyncRequest) {
-        if (continueInitialBackfill) {
+        if (continueBackfill) {
             notifyStatusChanged();
             return;
         }
@@ -1363,7 +1363,7 @@ void IBGatewayClient::historicalDataEnd(
                            first.timestampUtc == second.timestampUtc;
                 }),
             synchronizedCandles.end());
-        if (isInitialBackfill &&
+        if (isBackfill &&
             synchronizedCandles.size() > maximumHistoryCandlesPerInstrument) {
             synchronizedCandles.erase(
                 synchronizedCandles.begin(),
@@ -1400,7 +1400,7 @@ void IBGatewayClient::historicalDataEnd(
                 return;
             }
             historySyncSavedCandleCount_ += savedCandleCount;
-            if (!isInitialBackfill &&
+            if (!isBackfill &&
                 currentChunkEndUtc < targetTimestampUtc) {
                 historySyncCursorTimestampUtc_ = currentChunkEndUtc;
                 historySyncCurrentChunkEndUtc_ = std::min(
@@ -1417,8 +1417,8 @@ void IBGatewayClient::historicalDataEnd(
                 historySyncCursorTimestampUtc_ = 0;
                 historySyncCurrentChunkEndUtc_ = 0;
                 historySyncTargetTimestampUtc_ = 0;
-                historySyncInitialBackfillStartUtc_ = 0;
-                historySyncInitialBackfill_ = false;
+                historySyncBackfillStartUtc_ = 0;
+                historySyncBackfill_ = false;
                 historySyncSymbol_.clear();
                 historySyncCandles_.clear();
                 moreInstrumentsRemain =
@@ -2111,71 +2111,42 @@ void IBGatewayClient::runConnectionAttempt(
                             std::chrono::steady_clock::now() +
                             delayedHistoricalPollInterval;
                     }
-                    std::int64_t latestSavedTimestampUtc = 0;
-                    std::string latestTimestampError;
-                    if (!CandleHistoryClient::fetchLatestIbkrCandleTime(
-                            historySymbol,
-                            latestSavedTimestampUtc,
-                            latestTimestampError)) {
-                        skipCurrentHistoryInstrument(
-                            "Nie udało się odczytać ostatniego zapisu: " +
-                            latestTimestampError);
-                    } else {
-                        const auto currentMinute =
-                            std::chrono::floor<std::chrono::minutes>(
-                                std::chrono::system_clock::now());
-                        const std::int64_t targetTimestampUtc =
-                            std::chrono::duration_cast<std::chrono::seconds>(
-                                currentMinute.time_since_epoch()).count() -
-                            60;
-                        {
-                            const std::lock_guard<std::mutex> lock(
-                                statusMutex_);
-                            if (stopRequested_.load() ||
-                                !historySyncInProgress_ ||
-                                historySyncInstrumentIndex_ !=
-                                    historyInstrumentIndex ||
-                                historySyncRequestId_ != -1) {
-                                if (historySyncRequestId_ == -1) {
-                                    historySyncRequestId_ = 0;
-                                    historySyncDeadline_ = {};
-                                }
-                                continue;
+                    const auto currentMinute =
+                        std::chrono::floor<std::chrono::minutes>(
+                            std::chrono::system_clock::now());
+                    const std::int64_t targetTimestampUtc =
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            currentMinute.time_since_epoch()).count() -
+                        60;
+                    {
+                        const std::lock_guard<std::mutex> lock(statusMutex_);
+                        if (stopRequested_.load() ||
+                            !historySyncInProgress_ ||
+                            historySyncInstrumentIndex_ !=
+                                historyInstrumentIndex ||
+                            historySyncRequestId_ != -1) {
+                            if (historySyncRequestId_ == -1) {
+                                historySyncRequestId_ = 0;
+                                historySyncDeadline_ = {};
                             }
-                            historySyncTargetTimestampUtc_ =
-                                targetTimestampUtc;
-                            historySyncInitialBackfill_ =
-                                latestSavedTimestampUtc == 0;
-                            if (historySyncInitialBackfill_) {
-                                historySyncCursorTimestampUtc_ =
-                                    targetTimestampUtc -
-                                    initialHistoryBackfillSeconds - 60;
-                                historySyncInitialBackfillStartUtc_ =
-                                    targetTimestampUtc -
-                                    initialHistoryBackfillSeconds;
-                                historySyncCurrentChunkEndUtc_ =
-                                    targetTimestampUtc;
-                                historySyncCandles_.clear();
-                            } else {
-                                historySyncCursorTimestampUtc_ =
-                                    latestSavedTimestampUtc;
-                                historySyncInitialBackfillStartUtc_ = 0;
-                                historySyncCurrentChunkEndUtc_ = std::min(
-                                    targetTimestampUtc,
-                                    latestSavedTimestampUtc +
-                                        secondsPerDay);
-                                historySyncCandles_.clear();
-                            }
-                            historySyncInstrumentPrepared_ = true;
-                            historySyncRequestId_ =
-                                nextHistorySyncRequestId_++;
-                            historyRequestId = historySyncRequestId_;
-                            historyChunkEndUtc =
-                                historySyncCurrentChunkEndUtc_;
-                            historySyncDeadline_ =
-                                std::chrono::steady_clock::now() +
-                                historySyncResponseTimeout;
+                            continue;
                         }
+                        historySyncTargetTimestampUtc_ = targetTimestampUtc;
+                        historySyncBackfill_ = true;
+                        historySyncBackfillStartUtc_ =
+                            targetTimestampUtc - historySyncLookbackSeconds;
+                        historySyncCursorTimestampUtc_ =
+                            historySyncBackfillStartUtc_ - 60;
+                        historySyncCurrentChunkEndUtc_ = targetTimestampUtc;
+                        historySyncCandles_.clear();
+                        historySyncInstrumentPrepared_ = true;
+                        historySyncRequestId_ =
+                            nextHistorySyncRequestId_++;
+                        historyRequestId = historySyncRequestId_;
+                        historyChunkEndUtc = historySyncCurrentChunkEndUtc_;
+                        historySyncDeadline_ =
+                            std::chrono::steady_clock::now() +
+                            historySyncResponseTimeout;
                     }
                 }
                 if (historyRequestId != 0) {
@@ -2371,8 +2342,8 @@ void IBGatewayClient::failHistorySync(std::string message) {
         historySyncCursorTimestampUtc_ = 0;
         historySyncCurrentChunkEndUtc_ = 0;
         historySyncTargetTimestampUtc_ = 0;
-        historySyncInitialBackfillStartUtc_ = 0;
-        historySyncInitialBackfill_ = false;
+        historySyncBackfillStartUtc_ = 0;
+        historySyncBackfill_ = false;
         historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();
@@ -2403,8 +2374,8 @@ void IBGatewayClient::skipCurrentHistoryInstrument(std::string message) {
         historySyncCursorTimestampUtc_ = 0;
         historySyncCurrentChunkEndUtc_ = 0;
         historySyncTargetTimestampUtc_ = 0;
-        historySyncInitialBackfillStartUtc_ = 0;
-        historySyncInitialBackfill_ = false;
+        historySyncBackfillStartUtc_ = 0;
+        historySyncBackfill_ = false;
         historySyncInstrumentPrepared_ = false;
         historySyncSymbol_.clear();
         historySyncCandles_.clear();

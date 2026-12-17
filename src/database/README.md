@@ -260,11 +260,13 @@ Po utracie socketu klient podejmuje do 10 automatycznych prób połączenia z
 rosnącą przerwą do 60 sekund. Kod IBKR 1101 ponawia subskrypcje, a 1102
 zachowuje istniejące; komunikaty 2103/2104 i 2105/2106 osobno wstrzymują i
 wznawiają żądania odpowiednio farmy rynku i historii. Odpowiedzi pollera mają
-deadline 45 sekund, a synchronizacji historii 60 sekund. Ręczna synchronizacja
-odczytuje ostatni zapisany znacznik czasu, pobiera historię w obsługiwanych
-fragmentach `1 D`, ogranicza całość do 1000 świec przy pustej tabeli i
-przestrzega globalnego limitu 60 żądań historycznych na minutę oraz co
-najmniej sekundowej przerwy między grupami żądań.
+deadline 45 sekund, a synchronizacji historii 60 sekund. Każde ręczne
+uruchomienie synchronizacji odświeża ostatnie 1000 świec M1 w kroczących
+fragmentach `1 D`, maksymalnie z ostatnich 7 dni. Ponowny zapis aktualizuje
+istniejące rekordy i uzupełnia brakujące świece w tym zakresie; starsze luki
+pozostają poza zakresem. Synchronizacja przestrzega globalnego limitu 60
+żądań historycznych na minutę oraz co najmniej sekundowej przerwy między
+grupami żądań.
 Odpowiedź błędu uprawnień danych dla pollera, na przykład PAXOS, zatrzymuje
 automatyczne próby tego instrumentu; po nadaniu uprawnień należy rozłączyć i
 ponownie połączyć Gateway.
