@@ -7902,7 +7902,9 @@ def _process_claude_eurusd_candle(
             ),
             False,
         )
-    except (mysql.connector.Error, RuntimeError, ValueError):
+    except Exception:
+        # Błąd strategii Claude nie może przerwać przetwarzania świecy ani
+        # blokować zapisu stanu strategii ChatGPT EUR/USD.
         logger.exception(
             "Nie udało się przetworzyć świecy EUR/USD dla Claude."
         )

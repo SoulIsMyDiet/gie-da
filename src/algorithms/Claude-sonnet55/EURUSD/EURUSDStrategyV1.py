@@ -53,6 +53,8 @@ try:
         MIN_SCORE,
         UTC_TIMEZONE,
         WARSAW_TIMEZONE,
+        PRIME_SESSION_START_UTC,
+        PRIME_SESSION_END_UTC,
     )
     from .indicators import (
         ExponentialMovingAverage,
@@ -101,6 +103,8 @@ except ImportError:
         MIN_SCORE,
         UTC_TIMEZONE,
         WARSAW_TIMEZONE,
+        PRIME_SESSION_START_UTC,
+        PRIME_SESSION_END_UTC,
     )
     from indicators import (
         ExponentialMovingAverage,
@@ -344,7 +348,6 @@ class EURUSDStrategyV1:
         blocked_by = []
 
         # Filter 1: Sesja + cooldown
-        from config import COOLDOWN_MINUTES
         session_ok, session_blocked = SessionFilter.check_session(
             last_timestamp,
             last_signal_time=self.last_signal_time,
@@ -517,7 +520,8 @@ class EURUSDStrategyV1:
         atr_value = self.atr14.value()
         atr_pips = (atr_value / PIP) if atr_value else 0
         atr_median = self.atr_median.value()
-        atr_ratio = (atr_pips / atr_median) if atr_median and atr_median > 0 else 0
+        # Obie wartości muszą być w tych samych jednostkach (cena), inaczej iloraz jest ~10 000 razy za duży
+        atr_ratio = (atr_value / atr_median) if atr_value and atr_median and atr_median > 0 else 0
 
         ema55_slope = None
         if len(self.ema55_history) >= 10:
@@ -566,7 +570,6 @@ class EURUSDStrategyV1:
     @staticmethod
     def _is_prime_session(utc_time: datetime) -> bool:
         """Backend - Sprawdza czy to prime time (12:00-16:00 UTC)."""
-        from config import PRIME_SESSION_START_UTC, PRIME_SESSION_END_UTC
         time_only = utc_time.time()
         return PRIME_SESSION_START_UTC <= time_only < PRIME_SESSION_END_UTC
 

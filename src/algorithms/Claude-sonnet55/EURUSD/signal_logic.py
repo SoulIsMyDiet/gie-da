@@ -328,8 +328,8 @@ class TrendPullbackSetup:
         score = CORE_SETUP_POINTS
         reasons.append("trend_pullback_core_conditions_met")
 
-        # Bonusy
-        if indicators.get("relative_volume", 0) >= 1.2:
+        # Bonusy (brak wolumenu = None = brak bonusu, bez błędu porównania)
+        if (indicators.get("relative_volume") or 0) >= 1.2:
             score += BONUS_RELATIVE_VOLUME
             reasons.append("bonus_high_volume")
 
@@ -429,8 +429,8 @@ class TrendPullbackSetup:
         score = CORE_SETUP_POINTS
         reasons.append("trend_pullback_short_core_conditions_met")
 
-        # Bonusy (takie same jak dla LONG, ale teraz dla SHORT)
-        if indicators.get("relative_volume", 0) >= 1.2:
+        # Bonusy (takie same jak dla LONG; brak wolumenu = brak bonusu)
+        if (indicators.get("relative_volume") or 0) >= 1.2:
             score += BONUS_RELATIVE_VOLUME
             reasons.append("bonus_high_volume")
 
@@ -528,8 +528,8 @@ class RangeReversionSetup:
         score = CORE_SETUP_POINTS
         reasons.append("range_reversion_core_conditions_met")
 
-        # Bonusy
-        if indicators.get("relative_volume", 0) >= 1.2:
+        # Bonusy (brak wolumenu = None = brak bonusu, bez błędu porównania)
+        if (indicators.get("relative_volume") or 0) >= 1.2:
             score += BONUS_RELATIVE_VOLUME
             reasons.append("bonus_high_volume")
 
@@ -631,8 +631,8 @@ class RangeReversionSetup:
         score = CORE_SETUP_POINTS
         reasons.append("range_reversion_short_core_conditions_met")
 
-        # Bonusy
-        if indicators.get("relative_volume", 0) >= 1.2:
+        # Bonusy (brak wolumenu = None = brak bonusu, bez błędu porównania)
+        if (indicators.get("relative_volume") or 0) >= 1.2:
             score += BONUS_RELATIVE_VOLUME
             reasons.append("bonus_high_volume")
 
