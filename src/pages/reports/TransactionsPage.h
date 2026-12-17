@@ -152,6 +152,7 @@ private:
     HWND toDateLabel_ = nullptr;
     HWND toDatePicker_ = nullptr;
     HWND generateButton_ = nullptr;
+    HWND latestTransactionsButton_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
     HWND selectedCandleMinuteInput_ = nullptr;
@@ -169,6 +170,8 @@ private:
     bool generated_ = false;
     bool hasNextPage_ = false;
     bool selectedCandleMinuteInputVisible_ = false;
+    // Czy pokazywać też transakcje bez wyliczonej wartości sygnału (20 min).
+    bool showLatestTransactions_ = false;
     std::size_t currentPage_ = 0;
     std::string appliedStartDate_;
     std::string appliedEndDate_;

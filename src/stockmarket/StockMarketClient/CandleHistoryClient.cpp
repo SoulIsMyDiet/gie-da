@@ -2727,6 +2727,7 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     const std::vector<std::string>& columns,
     const std::map<std::string, std::vector<std::string>>& filters,
     int candleMinute,
+    bool includePendingResults,
     TransactionReportPage& report,
     std::string& error) {
     if (page > 1000000) {
@@ -2777,6 +2778,9 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     if (candleMinute != 0) {
         requestBody += ",\"candle_minute\":" +
             std::to_string(candleMinute);
+    }
+    if (includePendingResults) {
+        requestBody += ",\"include_pending_results\":true";
     }
     requestBody += "}";
 

@@ -130,8 +130,8 @@ def test_repository_summarizes_profitability_with_value_columns() -> None:
 
     summary_query = cursor.execute.call_args_list[1].args[0]
     assert "COUNT(DISTINCT CASE" in summary_query
-    assert "p.`100zl_deal_20` >= 0 THEN s.id END" in summary_query
-    assert "t.transaction_100zl_deal >= 0 THEN 1 ELSE 0 END" in summary_query
+    assert "p.`100zl_deal_20` > 0 THEN s.id END" in summary_query
+    assert "t.transaction_100zl_deal > 0 THEN 1 ELSE 0 END" in summary_query
     assert rows == [["1", "2"]]
     assert summary == [
         "Suma: 123",
@@ -167,9 +167,9 @@ def test_repository_summarizes_signal_profitability_for_each_window() -> None:
         )
 
     summary_query = cursor.execute.call_args_list[1].args[0]
-    assert "p.`100zl_deal_20` >= 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_20` > 0 THEN s.id END" in summary_query
     assert "p.`100zl_deal_20` < 0 THEN s.id END" in summary_query
-    assert "p.`100zl_deal_60` >= 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_60` > 0 THEN s.id END" in summary_query
     assert "p.`100zl_deal_60` < 0 THEN s.id END" in summary_query
     assert rows == [["10", "20"]]
     assert summary == [
@@ -688,6 +688,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
         ["product", "transaction_100zl_deal"],
         {"product": ["EUR/USD"]},
         None,
+        include_pending_results=False,
     )
 
 
@@ -715,6 +716,7 @@ def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
         ["signal_datetime"],
         {"signal_era": ["legacy"]},
         None,
+        include_pending_results=False,
     )
 
 
@@ -763,6 +765,7 @@ def test_report_endpoint_accepts_average_balance_column_combinations(
         columns,
         {},
         None,
+        include_pending_results=False,
     )
 
 
@@ -875,6 +878,7 @@ def test_report_endpoint_passes_selected_candle_minute_to_repository() -> None:
         ["signal_datetime", "selected_candle_balance"],
         {},
         15,
+        include_pending_results=False,
     )
 
 
@@ -969,3 +973,96 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
         in response_text
     )
     repository.fetch_transaction_report_options.assert_called_once_with()
+
+
+def _run_report_queries(include_pending_results: bool, filters=None):
+    """Uruchamia raport na atrapie bazy i zwraca zapytania wraz z wartościami.
+
+    :param include_pending_results: Wartość przełącznika najnowszych transakcji.
+    :param filters: Opcjonalne filtry kolumn.
+    :return: Lista wywołań execute (zapytanie danych, zapytanie podsumowania).
+    """
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("1", 1)]
+    cursor.fetchone.return_value = (1, 1, 1)
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["product", "deal_20"],
+            filters or {},
+            include_pending_results=include_pending_results,
+        )
+    return cursor.execute.call_args_list
+
+
+def test_default_report_hides_transactions_without_20_minute_value() -> None:
+    """Domyślnie odrzuca NULL, ale nie zero, i obejmuje dane oraz podsumowanie."""
+    calls = _run_report_queries(False)
+
+    for call in calls:
+        assert "p.`100zl_deal_20` IS NOT NULL" in call.args[0]
+    assert "100zl_deal_20` > 0" not in calls[0].args[0].split("WHERE")[1]
+    assert calls[0].args[1] == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
+
+
+def test_latest_transactions_toggle_removes_the_pending_filter() -> None:
+    """Po włączeniu przełącznika zapytania nie wymagają wartości 20 min."""
+    for call in _run_report_queries(True):
+        assert "IS NOT NULL" not in call.args[0].split("WHERE")[1]
+
+
+def test_pending_filter_combines_with_other_filters_without_new_values() -> None:
+    """Nowy warunek nie dodaje parametrów i współpracuje z filtrami kolumn."""
+    calls = _run_report_queries(False, {"product": ["EUR/USD"]})
+
+    assert "s.product IN (%s)" in calls[0].args[0]
+    assert "p.`100zl_deal_20` IS NOT NULL" in calls[0].args[0]
+    assert calls[0].args[1] == (
+        date(2026, 11, 1), date(2026, 11, 3), "EUR/USD", 11, 0
+    )
+
+
+def test_endpoint_passes_latest_transactions_flag() -> None:
+    """Przekazuje pole include_pending_results z żądania do repozytorium."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = ([], [], False, 1)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(
+        columns=["signal_datetime"], include_pending_results=True
+    )
+
+    app.filtered_transaction_report(
+        request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+    )
+
+    assert (
+        repository.fetch_transaction_report_page.call_args.kwargs[
+            "include_pending_results"
+        ]
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    ("positive", "negative", "expected"),
+    [
+        (1, 1, "+50.00% / -50.00%"),
+        (5, 0, "+100.00% / -0.00%"),
+        (0, 4, "+0.00% / -100.00%"),
+        (0, 0, "-"),
+        (3, 1, "+75.00% / -25.00%"),
+    ],
+)
+def test_positive_signal_percentage_ignores_zero_and_null(
+    positive: int, negative: int, expected: str
+) -> None:
+    """Procent liczy tylko wartości dodatnie i ujemne; brak danych daje '-'."""
+    assert app._format_positive_signal_percentage(positive, negative) == expected

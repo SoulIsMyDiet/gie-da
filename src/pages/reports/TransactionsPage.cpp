@@ -25,6 +25,7 @@ constexpr int firstFilterButtonId = 1510;
 constexpr int firstFilterListId = 1600;
 constexpr int selectedCandleMinuteInputId = 1550;
 constexpr int selectedCandleMinuteConfirmButtonId = 1551;
+constexpr int latestTransactionsButtonId = 1552;
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
 constexpr char averageSaldo20ColumnKey[] = "average_saldo_20_minutes";
 constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
@@ -54,6 +55,7 @@ constexpr int pageLabelWidth = 120;
 constexpr int pageButtonWidth = 24;
 constexpr int pageButtonHeight = 16;
 constexpr int generateButtonWidth = 78;
+constexpr int latestButtonWidth = 170;
 
 struct ReportColumnDefinition {
     const char* key;
@@ -76,9 +78,9 @@ constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
 const std::array<ReportColumnDefinition, 30> reportColumns{{
-    {"product", L"Instrument", 2, true},
-    {"algorithm_name", L"Algorytm", 4, false},
-    {"signal_status", L"Status sygnału", 2, true},
+    {"product", L"Instrument", 2, false},
+    {"algorithm_name", L"Algorytm", 4, true},
+    {"signal_status", L"Status sygnału", 2, false},
     {"saldo_20_aggr_candles",
      L"Najw. saldo sygn. (20 min)", 2, false},
     {"best_candle_20_minute", L"Która minuta z 20", 1, false},
@@ -87,7 +89,7 @@ const std::array<ReportColumnDefinition, 30> reportColumns{{
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
     {"deal_60", L"Najwyższa wartość sygnału (60 min)", 2, false},
     {"ai_name", L"Nazwa AI weryfikującego", 4, true},
-    {"mode", L"Mode", 2, true},
+    {"mode", L"Mode", 2, false},
     {"ai_decision_status", L"Status według AI", 2, false},
     {"ai_pts", L"Punkty AI", 1, false},
     {"ai_decision", L"Decyzja AI", 2, true},
@@ -105,7 +107,7 @@ const std::array<ReportColumnDefinition, 30> reportColumns{{
     {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
     {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
     {averageSaldo20ValueColumnKey,
-     L"Wartość średniego salda (20 min)", 2, false, false},
+     L"Wartość średniego salda (20 min)", 2, true, false},
     {averageSaldo60ValueColumnKey,
      L"Wartość średniego salda (60 min)", 2, false, false},
     {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
@@ -369,6 +371,13 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         0, 0, 0, 0, parent_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(generateButtonId)),
         instance, nullptr);
+    latestTransactionsButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Pokaż najnowsze transakcje",
+        WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(latestTransactionsButtonId)),
+        instance, nullptr);
     selectedCandleMinuteInput_ = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
@@ -386,7 +395,7 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
-        generateButton_ == nullptr ||
+        generateButton_ == nullptr || latestTransactionsButton_ == nullptr ||
         selectedCandleMinuteInput_ == nullptr ||
         selectedCandleMinuteConfirmButton_ == nullptr) {
         return false;
@@ -587,6 +596,15 @@ bool TransactionsPage::handleCommand(
 
     if (controlId == generateButtonId) {
         generateReport();
+        return true;
+    }
+    if (controlId == latestTransactionsButtonId) {
+        // Backend: przełącznik pokazuje lub ukrywa transakcje bez wyniku 20 min.
+        showLatestTransactions_ = !showLatestTransactions_;
+        SendMessageW(
+            latestTransactionsButton_, BM_SETCHECK,
+            showLatestTransactions_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        generateReport(false);
         return true;
     }
     if (controlId == previousPageButtonId && currentPage_ > 0) {
@@ -987,6 +1005,7 @@ void TransactionsPage::positionControls() {
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
+         latestTransactionsButton_,
          selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_});
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
@@ -1012,7 +1031,12 @@ void TransactionsPage::positionControls() {
     MoveWindow(
         generateButton_, generateX, labelY, generateWidth,
         generateButtonHeightScaled, TRUE);
-    const int minuteInputX = generateX + generateWidth + scaledGap;
+    const int latestWidth = WindowScale::size(parent_, latestButtonWidth);
+    MoveWindow(
+        latestTransactionsButton_, generateX + generateWidth + scaledGap,
+        labelY, latestWidth, generateButtonHeightScaled, TRUE);
+    const int minuteInputX =
+        generateX + generateWidth + scaledGap + latestWidth + scaledGap;
     MoveWindow(
         selectedCandleMinuteInput_, minuteInputX, labelY,
         minuteInputWidth, generateButtonHeightScaled, TRUE);
@@ -1599,7 +1623,8 @@ void TransactionsPage::loadCurrentPage() {
     if (!CandleHistoryClient::fetchTransactionReportPage(
             appliedStartDate_, appliedEndDate_, currentPage_,
             appliedColumns_, appliedFilters_,
-            selectedCandleMinute_.value_or(0), receivedReport, error)) {
+            selectedCandleMinute_.value_or(0), showLatestTransactions_,
+            receivedReport, error)) {
         report_ = {};
         hasNextPage_ = false;
         ErrorLogger::error(error);
@@ -1835,7 +1860,7 @@ void TransactionsPage::updateControls() {
     const int visibility = visible_ ? SW_SHOW : SW_HIDE;
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-             generateButton_}) {
+             generateButton_, latestTransactionsButton_}) {
         if (control != nullptr) {
             ShowWindow(control, visibility);
         }

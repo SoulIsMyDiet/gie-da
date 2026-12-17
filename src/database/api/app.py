@@ -312,6 +312,8 @@ class TransactionReportRequest(BaseModel):
     candle_minute: int | None = Field(
         default=None, ge=1, le=60, strict=True
     )
+    # Czy pokazać także transakcje bez wyliczonej wartości sygnału (20 min).
+    include_pending_results: bool = Field(default=False, strict=True)
 
 
 class PromptContentRequest(BaseModel):
@@ -337,6 +339,26 @@ def _format_transaction_report_value(value: Any) -> str:
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d %H:%M:%S.%f")
     return str(value)
+
+
+def _format_positive_signal_percentage(
+    positive_count: int, negative_count: int
+) -> str:
+    """Formatuje procent dodatnich i ujemnych wartości do podsumowania.
+
+    Zera, NULL i wartości niewyliczone nie są przekazywane do tej funkcji,
+    więc nie zwiększają mianownika.
+
+    :param positive_count: Liczba wartości większych od zera.
+    :param negative_count: Liczba wartości mniejszych od zera.
+    :return: Tekst "+X% / -Y%" albo "-", gdy brak rozstrzygniętych wartości.
+    """
+    calculated_count = positive_count + negative_count
+    if calculated_count == 0:
+        return "-"
+    positive_percent = Decimal(positive_count) * 100 / Decimal(calculated_count)
+    negative_percent = Decimal(negative_count) * 100 / Decimal(calculated_count)
+    return f"+{positive_percent:.2f}% / -{negative_percent:.2f}%"
 
 
 def _transaction_report_expression(
@@ -5391,6 +5413,7 @@ class MarketDataRepository:
         columns: list[str],
         filters: dict[str, list[str]],
         candle_minute: int | None = None,
+        include_pending_results: bool = False,
     ) -> tuple[list[list[str]], list[str], bool, int]:
         """Pobiera stronę transakcji i podsumowanie wszystkich dopasowanych rekordów.
 
@@ -5400,6 +5423,9 @@ class MarketDataRepository:
         :param columns: Zaufane klucze wybranych kolumn raportu.
         :param filters: Wybrane wartości filtrów dla kolumn raportu.
         :param candle_minute: Numer świecy używany w kolumnie salda wybranej minuty.
+        :param include_pending_results: Gdy False, pomija transakcje, dla których
+            wartość sygnału (20 min) nie została jeszcze wyliczona (NULL);
+            zero jest prawidłową, wyliczoną wartością i zostaje pokazane.
         :return: Wiersze, podsumowanie, informacja o kolejnej stronie i liczba stron.
         :raises ValueError: Gdy filtr zawiera nieprawidłowy zakres.
         :raises mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
@@ -5434,6 +5460,10 @@ class MarketDataRepository:
             )
         conditions = ["s.`datetime` >= %s", "s.`datetime` < %s"]
         query_values: list[Any] = [start_date, end_exclusive]
+        if not include_pending_results:
+            # Backend: wartość 20 min jest zapisywana jednorazowo po dojrzeniu
+            # okna sygnału; do tego czasu kolumna pozostaje NULL.
+            conditions.append("p.`100zl_deal_20` IS NOT NULL")
 
         for column_name, selected_values in filters.items():
             if not selected_values:
@@ -5651,7 +5681,7 @@ class MarketDataRepository:
                     )
                     summary_expressions.extend([
                         "COUNT(DISTINCT CASE "
-                        "WHEN p.`100zl_deal_20` >= 0 THEN s.id END)",
+                        "WHEN p.`100zl_deal_20` > 0 THEN s.id END)",
                         "COUNT(DISTINCT CASE "
                         "WHEN p.`100zl_deal_20` < 0 THEN s.id END)",
                     ])
@@ -5664,7 +5694,7 @@ class MarketDataRepository:
                     )
                     summary_expressions.extend([
                         "COUNT(DISTINCT CASE "
-                        "WHEN p.`100zl_deal_60` >= 0 THEN s.id END)",
+                        "WHEN p.`100zl_deal_60` > 0 THEN s.id END)",
                         "COUNT(DISTINCT CASE "
                         "WHEN p.`100zl_deal_60` < 0 THEN s.id END)",
                     ])
@@ -5677,7 +5707,7 @@ class MarketDataRepository:
                     )
                     summary_expressions.extend([
                         "SUM(CASE "
-                        "WHEN t.transaction_100zl_deal >= 0 THEN 1 ELSE 0 END)",
+                        "WHEN t.transaction_100zl_deal > 0 THEN 1 ELSE 0 END)",
                         "SUM(CASE "
                         "WHEN t.transaction_100zl_deal < 0 THEN 1 ELSE 0 END)",
                     ])
@@ -5754,24 +5784,13 @@ class MarketDataRepository:
                             negative_count = int(
                                 aggregate_values[expression_index + 1] or 0
                             )
-                            calculated_count = positive_count + negative_count
                             summary_index = profitability_summary_indexes[
                                 column_name
                             ]
-                            if calculated_count == 0:
-                                summary[summary_index] = "Brak danych"
-                                continue
-                            positive_percent = (
-                                Decimal(positive_count) * 100 /
-                                Decimal(calculated_count)
-                            )
-                            negative_percent = (
-                                Decimal(negative_count) * 100 /
-                                Decimal(calculated_count)
-                            )
                             summary[summary_index] = (
-                                f"+{positive_percent:.2f}% / "
-                                f"-{negative_percent:.2f}%"
+                                _format_positive_signal_percentage(
+                                    positive_count, negative_count
+                                )
                             )
                 return rows, summary, has_next_page, page_count
             finally:
@@ -9676,6 +9695,7 @@ def filtered_transaction_report(
                 report.columns,
                 report.filters,
                 report.candle_minute,
+                include_pending_results=report.include_pending_results,
             )
         )
     except ValueError as error:

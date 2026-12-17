@@ -94,6 +94,11 @@ zmiany klienta. Raport jest generowany przez
 `POST /api/reports/transactions/filtered` z datami `start_date` i `end_date`,
 numerem strony oraz listą wybranych kolumn i filtrów. Zakres dat dotyczy
 `signals.datetime` i obejmuje oba wskazane dni.
+Domyślnie raport pomija transakcje z `signal_potention.100zl_deal_20 IS NULL`
+(wartość 20 min jeszcze niewyliczona; zero jest wartością wyliczoną). Pole
+`include_pending_results: true` w treści żądania pokazuje je również.
+Procent dodatnich sygnałów liczy tylko wartości `> 0` i `< 0`; zera i NULL są
+pomijane, a brak rozstrzygnięć daje `-`.
 Filtr „Legacy” udostępnia opcje „Nowe”, „Legacy” i „Stare DAX 40”.
 Ostatnia opcja pokazuje wyłącznie sygnały `GER30` o ID nie większym niż
 `7744`; używa ID sygnału, więc nie obejmuje ES ani nowszych sygnałów DAX 40.

@@ -525,6 +525,8 @@ public:
      * @param columns Klucze kolumn, które mają zostać zwrócone.
      * @param filters Wartości filtrów wybranych dla poszczególnych kolumn.
      * @param candleMinute Numer świecy wybranej w raporcie; 0 oznacza brak.
+     * @param includePendingResults true pokazuje też transakcje bez wyliczonej
+     * wartości sygnału (20 min).
      * @param report Otrzymuje maksymalnie 10 rekordów, podsumowanie i liczbę stron.
      * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
      * @return true, jeśli API zwróciło poprawną stronę raportu.
@@ -537,6 +539,7 @@ public:
         const std::vector<std::string>& columns,
         const std::map<std::string, std::vector<std::string>>& filters,
         int candleMinute,
+        bool includePendingResults,
         TransactionReportPage& report,
         std::string& error);
 
