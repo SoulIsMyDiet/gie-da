@@ -88,8 +88,11 @@ def test_signal_report_returns_aggregated_decision_without_price() -> None:
     assert "GROUP BY t.signal_id, t.verifier_id, verifier_name" in query
     assert "ad.provider_id, t.verifier_id" in query
     assert "THEN 'Gemini'" in query
-    assert "THEN 'OpenRouter'" in query
-    assert "THEN 'Cloudflare'" in query
+    # Skróty są tylko etykietami; identyfikatory są rozpoznawane po pełnych nazwach.
+    assert "THEN 'ORouter'" in query
+    assert "THEN 'CFlare'" in query
+    assert "= 'openrouter'" in query
+    assert "= 'cloudflare'" in query
     assert "ad.ai_decision = 'accept'" in query
     assert "WHEN SUM(verifier_totals.accept_count) > 0" in query
     assert "ELSE 'OCZEKUJE'" in query

@@ -6224,13 +6224,13 @@ class MarketDataRepository:
                                    )) = 'openrouter'
                                        OR LOWER(COALESCE(
                                            ad.ai_name, t.verifier_id
-                                       )) LIKE '%openrouter%' THEN 'OpenRouter'
+                                       )) LIKE '%openrouter%' THEN 'ORouter'
                                    WHEN LOWER(COALESCE(
                                        ad.provider_id, t.verifier_id
                                    )) = 'cloudflare'
                                        OR LOWER(COALESCE(
                                            ad.ai_name, t.verifier_id
-                                       )) LIKE '%cloudflare%' THEN 'Cloudflare'
+                                       )) LIKE '%cloudflare%' THEN 'CFlare'
                                    WHEN LOWER(COALESCE(
                                        ad.provider_id, t.verifier_id
                                    )) = 'grok'

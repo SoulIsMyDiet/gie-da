@@ -607,7 +607,7 @@ def test_provider_config_uses_requested_models_and_service_endpoints() -> None:
     cloudflare = router.client_for_provider("cloudflare")
 
     assert isinstance(gemini, GeminiGenerateContentClient)
-    assert gemini.model_id == "gemini-3.8-flash"
+    assert gemini.model_id == "gemini-3.1-flash-lite"
     assert gemini._api_key_env == "GEMINI_API_KEY"
     assert isinstance(openrouter, OpenAICompatibleChatClient)
     assert openrouter.model_id == "nvidia/nemotron-3.5-lightning:free"
