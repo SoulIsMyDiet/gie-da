@@ -363,6 +363,101 @@ def test_report_averages_new_windows_and_sums_selected_candle_balance() -> None:
     connection.close.assert_called_once()
 
 
+def test_report_converts_average_balances_and_summarizes_all_filtered_rows() -> None:
+    """Przelicza średnie salda na 100 zł i liczy obie agregacje."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [
+        (Decimal("1.25000"), Decimal("2.50000"), 4),
+        (Decimal("-1.25000"), Decimal("-2.50000"), 4),
+        (Decimal("0.00000"), Decimal("0.00000"), 4),
+        (None, None, 4),
+    ]
+    cursor.fetchone.return_value = (
+        Decimal("0.00000"),
+        Decimal("0.00000"),
+        Decimal("0.00000"),
+        Decimal("0.00000"),
+    )
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, summary, has_next_page, page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                [
+                    "average_saldo_20_minutes_100zl",
+                    "average_saldo_60_minutes_100zl",
+                ],
+                {"product": ["EUR/USD"]},
+            )
+        )
+
+    data_query, data_values = cursor.execute.call_args_list[0].args
+    summary_query, summary_values = cursor.execute.call_args_list[1].args
+    expected_value_expression_20 = (
+        "TRUNCATE(100 * 30 * p.average_saldo_20_minutes "
+        "/ NULLIF(s.price, 0), 5)"
+    )
+    expected_value_expression_60 = (
+        "TRUNCATE(100 * 30 * p.average_saldo_60_minutes "
+        "/ NULLIF(s.price, 0), 5)"
+    )
+    assert expected_value_expression_20 in data_query
+    assert expected_value_expression_60 in data_query
+    assert f"AVG({expected_value_expression_20})" in summary_query
+    assert f"AVG({expected_value_expression_60})" in summary_query
+    assert f"SUM({expected_value_expression_20})" in summary_query
+    assert f"SUM({expected_value_expression_60})" in summary_query
+    assert "LIMIT %s OFFSET %s" not in summary_query
+    assert summary_values == data_values[:-2]
+    assert rows == [
+        ["1.25000", "2.50000"],
+        ["-1.25000", "-2.50000"],
+        ["0.00000", "0.00000"],
+        ["-", "-"],
+    ]
+    assert summary == [
+        "Średnia: 0.00000",
+        "Średnia: 0.00000",
+        "",
+        "",
+        "",
+        "Suma: 0.00000",
+        "Suma: 0.00000",
+    ]
+    assert not has_next_page
+    assert page_count == 1
+    connection.close.assert_called_once()
+
+
+def test_report_shows_dash_when_no_average_balance_values_are_available() -> None:
+    """Pokazuje kreskę w wierszu i podsumowaniu, gdy brak wyliczonych sald."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [(None, 1)]
+    cursor.fetchone.return_value = (None, None)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, summary, _, _ = repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["average_saldo_20_minutes_100zl"],
+            {},
+        )
+
+    assert rows == [["-"]]
+    assert summary == ["Średnia: -", "", "", "", "Suma: -"]
+
+
 def test_report_rejects_missing_or_out_of_range_candle_minute() -> None:
     """Nie interpoluje numeru świecy, zanim nie zweryfikuje zakresu 1–60."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)

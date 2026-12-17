@@ -117,6 +117,20 @@ TRANSACTION_REPORT_COLUMNS = {
         "weight": 4,
         "filter": "sign",
     },
+    "average_saldo_20_minutes_100zl": {
+        "expression": "p.average_saldo_20_minutes",
+        "summary": "AVG",
+        "additional_summary": "SUM",
+        "weight": 2,
+        "filter": "sign",
+    },
+    "average_saldo_60_minutes_100zl": {
+        "expression": "p.average_saldo_60_minutes",
+        "summary": "AVG",
+        "additional_summary": "SUM",
+        "weight": 2,
+        "filter": "sign",
+    },
     "selected_candle_balance": {
         "expression": "p.saldo1can",
         "summary": "SUM",
@@ -323,6 +337,30 @@ def _format_transaction_report_value(value: Any) -> str:
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d %H:%M:%S.%f")
     return str(value)
+
+
+def _transaction_report_expression(
+    column_name: str, definition: dict[str, Any]
+) -> str:
+    """Buduje wyrażenie raportu, zachowując wzór wartości dla 100 zł.
+
+    :param column_name: Klucz kolumny raportu.
+    :param definition: Konfiguracja kolumny.
+    :return: Wyrażenie SQL używane do pobrania, filtrowania i agregacji.
+    """
+    balance_expression = {
+        "average_saldo_20_minutes_100zl": "p.average_saldo_20_minutes",
+        "average_saldo_60_minutes_100zl": "p.average_saldo_60_minutes",
+    }.get(column_name)
+    if balance_expression is None:
+        return definition["expression"]
+
+    return (
+        f"TRUNCATE("
+        f"{SignalPotentialCalculator.DEPOSIT_PLN} * "
+        f"{SignalPotentialCalculator.LEVERAGE} * "
+        f"{balance_expression} / NULLIF(s.price, 0), 5)"
+    )
 
 
 algorithm_directory = Path(__file__).resolve().parent / "algorithm"
@@ -5344,6 +5382,10 @@ class MarketDataRepository:
             dict(TRANSACTION_REPORT_COLUMNS[column_name])
             for column_name in columns
         ]
+        for column_name, definition in zip(columns, selected_definitions):
+            definition["expression"] = _transaction_report_expression(
+                column_name, definition
+            )
         has_selected_candle_column = "selected_candle_balance" in columns
         if has_selected_candle_column:
             if (
@@ -5431,7 +5473,9 @@ class MarketDataRepository:
                         )
                 continue
             definition = TRANSACTION_REPORT_COLUMNS[column_name]
-            expression = definition["expression"]
+            expression = _transaction_report_expression(
+                column_name, definition
+            )
             filter_type = definition["filter"]
             allowed_options = TRANSACTION_REPORT_STATIC_OPTIONS.get(
                 column_name
@@ -5532,8 +5576,17 @@ class MarketDataRepository:
                 )
                 rows = [
                     [
-                        _format_transaction_report_value(value)
-                        for value in row[:-1]
+                        (
+                            "-"
+                            if value is None
+                            and column_name
+                            in {
+                                "average_saldo_20_minutes_100zl",
+                                "average_saldo_60_minutes_100zl",
+                            }
+                            else _format_transaction_report_value(value)
+                        )
+                        for column_name, value in zip(columns, row[:-1])
                     ]
                     for row in database_rows[:page_size]
                 ]
@@ -5543,11 +5596,22 @@ class MarketDataRepository:
                     for index, definition in enumerate(selected_definitions)
                     if definition["summary"] is not None
                 ]
+                additional_aggregate_columns = [
+                    (
+                        index,
+                        definition["additional_summary"],
+                        definition["expression"],
+                    )
+                    for index, definition in enumerate(selected_definitions)
+                    if definition.get("additional_summary") is not None
+                ]
                 summary_expressions = [
                     f"{summary_type}({expression})"
                     for _index, summary_type, expression in aggregate_columns
                 ]
-                summary = [""] * (len(columns) + 3)
+                summary = [
+                    ""
+                ] * (len(columns) + 3 + len(additional_aggregate_columns))
                 profitability_expression_indexes = {}
                 profitability_summary_indexes = {}
                 if "deal_20" in columns:
@@ -5589,6 +5653,23 @@ class MarketDataRepository:
                         "SUM(CASE "
                         "WHEN t.transaction_100zl_deal < 0 THEN 1 ELSE 0 END)",
                     ])
+                additional_summary_expression_indexes = []
+                for additional_index, (
+                    column_index,
+                    summary_type,
+                    expression,
+                ) in enumerate(additional_aggregate_columns):
+                    additional_summary_expression_indexes.append(
+                        (
+                            len(summary_expressions),
+                            len(columns) + 3 + additional_index,
+                            summary_type,
+                            column_index,
+                        )
+                    )
+                    summary_expressions.append(
+                        f"{summary_type}({expression})"
+                    )
                 if summary_expressions:
                     cursor.execute(
                         f"""
@@ -5606,7 +5687,10 @@ class MarketDataRepository:
                             _expression,
                         ) in enumerate(aggregate_columns):
                             value = aggregate_values[aggregate_index]
-                            if value is not None:
+                            if value is not None or columns[column_index] in {
+                                "average_saldo_20_minutes_100zl",
+                                "average_saldo_60_minutes_100zl",
+                            }:
                                 summary_label = (
                                     "Średnia"
                                     if summary_type == "AVG"
@@ -5614,8 +5698,24 @@ class MarketDataRepository:
                                 )
                                 summary[column_index] = (
                                     f"{summary_label}: "
-                                    f"{_format_transaction_report_value(value)}"
+                                    f"{_format_transaction_report_value(value) if value is not None else '-'}"
                                 )
+                        for (
+                            expression_index,
+                            summary_index,
+                            summary_type,
+                            _column_index,
+                        ) in additional_summary_expression_indexes:
+                            value = aggregate_values[expression_index]
+                            summary_label = (
+                                "Średnia"
+                                if summary_type == "AVG"
+                                else "Suma"
+                            )
+                            summary[summary_index] = (
+                                f"{summary_label}: "
+                                f"{_format_transaction_report_value(value) if value is not None else '-'}"
+                            )
                     if aggregate_values is not None:
                         for column_name, expression_index in (
                             profitability_expression_indexes.items()

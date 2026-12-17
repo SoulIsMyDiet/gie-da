@@ -23,11 +23,15 @@ constexpr int nextPageButtonId = 1702;
 constexpr int generateButtonId = 1505;
 constexpr int firstFilterButtonId = 1510;
 constexpr int firstFilterListId = 1600;
-constexpr int selectedCandleMinuteInputId = 1540;
-constexpr int selectedCandleMinuteConfirmButtonId = 1541;
+constexpr int selectedCandleMinuteInputId = 1550;
+constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
 constexpr char averageSaldo20ColumnKey[] = "average_saldo_20_minutes";
 constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
+constexpr char averageSaldo20ValueColumnKey[] =
+    "average_saldo_20_minutes_100zl";
+constexpr char averageSaldo60ValueColumnKey[] =
+    "average_saldo_60_minutes_100zl";
 constexpr char selectedCandleBalanceColumnKey[] = "selected_candle_balance";
 constexpr wchar_t signalDatetimeColumnLabel[] =
     L"Data utworzenia sygnału";
@@ -71,7 +75,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 28> reportColumns{{
+const std::array<ReportColumnDefinition, 30> reportColumns{{
     {"product", L"Instrument", 2, true},
     {"algorithm_name", L"Algorytm", 4, false},
     {"signal_status", L"Status sygnału", 2, true},
@@ -100,12 +104,27 @@ const std::array<ReportColumnDefinition, 28> reportColumns{{
     {"true_spread", L"Spread rzeczywisty", 4, false, false},
     {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
     {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
+    {averageSaldo20ValueColumnKey,
+     L"Wartość średniego salda (20 min)", 2, false, false},
+    {averageSaldo60ValueColumnKey,
+     L"Wartość średniego salda (60 min)", 2, false, false},
     {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
 }};
 
 constexpr std::size_t reportColumnCount = reportColumns.size();
 constexpr std::size_t legacyButtonIndex = reportColumnCount;
 constexpr std::size_t filterButtonCount = reportColumnCount + 1;
+
+/**
+ * Sprawdza, czy klucz wskazuje jedną z nowych kolumn wartości średniego salda.
+ * @param columnKey Klucz kolumny raportu.
+ * @return true dla wartości 20- lub 60-minutowej.
+ */
+bool isAverageSaldoValueColumn(std::string_view columnKey) {
+    return columnKey == averageSaldo20ValueColumnKey ||
+        columnKey == averageSaldo60ValueColumnKey;
+}
+
 /**
  * Konwertuje tekst UTF-8 z API do tekstu Unicode używanego przez Windows.
  * @param text Tekst źródłowy w UTF-8.
@@ -787,12 +806,22 @@ bool TransactionsPage::findSignalIdLink(
             clientArea.bottom - WindowScale::size(parent_, formMargin)));
 
     std::size_t summaryPartCount = 0;
+    std::size_t additionalSummaryIndex = 0;
     for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
         if (index < report_.summary.size() &&
             !report_.summary[index].empty()) {
             ++summaryPartCount;
         }
         const std::string& columnKey = appliedColumns_[index];
+        if (isAverageSaldoValueColumn(columnKey)) {
+            const std::size_t summaryIndex =
+                appliedColumns_.size() + 3 + additionalSummaryIndex++;
+            if (
+                summaryIndex < report_.summary.size() &&
+                !report_.summary[summaryIndex].empty()) {
+                ++summaryPartCount;
+            }
+        }
         if (
             (columnKey == "deal_20" &&
              !report_.signalStatusSummary.empty()) ||
@@ -1132,6 +1161,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     }
 
     std::vector<SummaryPart> summaryParts;
+    std::size_t additionalSummaryIndex = 0;
     for (std::size_t columnIndex = 0;
          columnIndex < appliedColumns_.size(); ++columnIndex) {
         const std::string value =
@@ -1207,17 +1237,53 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnKey == "saldo_20_aggr_candles" ||
                 columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
-                columnKey == averageSaldo20ColumnKey) {
+                columnKey == averageSaldo20ColumnKey ||
+                columnKey == averageSaldo20ValueColumnKey) {
                 valueColor = summary20MinuteColor;
             } else if (
                 columnKey == "saldo_60_aggr_candles" ||
                 columnKey == "best_candle_60_minute" ||
                 columnKey == "deal_60" ||
-                columnKey == averageSaldo60ColumnKey) {
+                columnKey == averageSaldo60ColumnKey ||
+                columnKey == averageSaldo60ValueColumnKey) {
                 valueColor = summary60MinuteColor;
             }
             summaryParts.push_back({
                 std::move(label), std::move(wideValue), valueColor});
+        }
+
+        if (isAverageSaldoValueColumn(columnKey)) {
+            const std::size_t summaryIndex =
+                appliedColumns_.size() + 3 + additionalSummaryIndex++;
+            if (
+                summaryIndex < report_.summary.size() &&
+                !report_.summary[summaryIndex].empty()) {
+                std::wstring extraValue;
+                if (!convertUtf8ToWide(
+                        report_.summary[summaryIndex], extraValue)) {
+                    extraValue = L"Nieprawidłowy tekst";
+                }
+                const std::size_t separatorPosition =
+                    extraValue.find(L':');
+                if (separatorPosition != std::wstring::npos) {
+                    extraValue.erase(0, separatorPosition + 1);
+                    const std::size_t firstValueCharacter =
+                        extraValue.find_first_not_of(L' ');
+                    extraValue = firstValueCharacter == std::wstring::npos
+                        ? L""
+                        : extraValue.substr(firstValueCharacter);
+                }
+                const bool isTwentyMinuteValue =
+                    columnKey == averageSaldo20ValueColumnKey;
+                summaryParts.push_back({
+                    isTwentyMinuteValue
+                        ? L"Wartość średniego salda (20 min) (suma)"
+                        : L"Wartość średniego salda (60 min) (suma)",
+                    std::move(extraValue),
+                    isTwentyMinuteValue
+                        ? summary20MinuteColor
+                        : summary60MinuteColor});
+            }
         }
 
         const std::string* profitabilitySummary = nullptr;
@@ -1376,13 +1442,15 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnKey == "saldo_20_aggr_candles" ||
                 columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
-                columnKey == averageSaldo20ColumnKey) {
+                columnKey == averageSaldo20ColumnKey ||
+                columnKey == averageSaldo20ValueColumnKey) {
                 valueColor = summary20MinuteColor;
             } else if (
                 columnKey == "saldo_60_aggr_candles" ||
                 columnKey == "best_candle_60_minute" ||
                 columnKey == "deal_60" ||
-                columnKey == averageSaldo60ColumnKey) {
+                columnKey == averageSaldo60ColumnKey ||
+                columnKey == averageSaldo60ValueColumnKey) {
                 valueColor = summary60MinuteColor;
             } else if (
                 columnKey == "transaction_saldo" ||
@@ -1401,10 +1469,12 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 columnKey == "best_candle_20_minute" ||
                 columnKey == "deal_20" ||
                 columnKey == averageSaldo20ColumnKey ||
+                columnKey == averageSaldo20ValueColumnKey ||
                 columnKey == "saldo_60_aggr_candles" ||
                 columnKey == "best_candle_60_minute" ||
                 columnKey == "deal_60" ||
                 columnKey == averageSaldo60ColumnKey ||
+                columnKey == averageSaldo60ValueColumnKey ||
                 columnKey == "transaction_saldo" ||
                 columnKey == "transaction_100zl_deal";
             if (signalIdLink && signalIdLinkFont != nullptr) {
