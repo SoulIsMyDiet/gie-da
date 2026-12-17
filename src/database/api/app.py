@@ -2362,6 +2362,31 @@ class MarketDataRepository:
                 )
 
     @staticmethod
+    def _migrate_ai_verification_attempt_diagnostics(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Dodaje do prób weryfikacji jednoznaczny status i kod HTTP.
+
+        Migracja jest idempotentna i nie zmienia istniejących wierszy.
+        """
+        diagnostic_columns = {
+            "verification_status": "VARCHAR(32) NULL",
+            "http_status": "SMALLINT UNSIGNED NULL",
+            "response_parsed": "TINYINT(1) NOT NULL DEFAULT 0",
+            "decision_saved": "TINYINT(1) NOT NULL DEFAULT 0",
+        }
+        for column_name, column_definition in diagnostic_columns.items():
+            cursor.execute(
+                "SHOW COLUMNS FROM ai_verification_attempts LIKE %s",
+                (column_name,),
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    f"ALTER TABLE ai_verification_attempts ADD COLUMN "
+                    f"{column_name} {column_definition}"
+                )
+
+    @staticmethod
     def _initialize_ai_verification_schema(
         cursor: mysql.connector.cursor.MySQLCursor,
     ) -> None:
@@ -2543,6 +2568,9 @@ class MarketDataRepository:
                 DEFAULT CHARACTER SET utf8mb4
                 COLLATE utf8mb4_unicode_ci
             """
+        )
+        MarketDataRepository._migrate_ai_verification_attempt_diagnostics(
+            cursor
         )
         cursor.execute(
             """
@@ -7292,7 +7320,8 @@ def ai_verification_attempts(
                 """
                 SELECT attempt_number, provider_id, model_id, status,
                        error_type, error_message, started_at_utc,
-                       completed_at_utc
+                       completed_at_utc, verification_status, http_status,
+                       response_parsed, decision_saved
                 FROM ai_verification_attempts
                 WHERE signal_id = %s
                 ORDER BY attempt_number, id
@@ -7321,6 +7350,10 @@ def ai_verification_attempts(
                 "error_message": row[5],
                 "started_at_utc": row[6],
                 "completed_at_utc": row[7],
+                "verification_status": row[8],
+                "http_status": row[9],
+                "response_parsed": bool(row[10]),
+                "decision_saved": bool(row[11]),
             }
             for row in rows
         ],

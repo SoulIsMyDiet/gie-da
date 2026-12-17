@@ -472,7 +472,12 @@ def test_invalid_model_json_is_recorded_as_a_parse_failure() -> None:
 
     assert raised.value.error_type == "parse_error"
     worker._update_attempt_status.assert_called_once_with(
-        13, "failed", "parse_error", str(raised.value)
+        13,
+        "failed",
+        "parse_error",
+        str(raised.value),
+        verification_status="PARSE_ERROR",
+        http_status=None,
     )
 
 
@@ -520,7 +525,12 @@ def test_http_429_keeps_the_signal_on_its_assigned_provider() -> None:
     router.supplemental_clients_for.assert_called_once_with("BTC/USD")
     router.clients_for.assert_not_called()
     worker._update_attempt_status.assert_called_once_with(
-        22, "failed", "rate_limit", "Groq przekroczył limit żądań (HTTP 429)."
+        22,
+        "failed",
+        "rate_limit",
+        "Groq przekroczył limit żądań (HTTP 429).",
+        verification_status="RATE_LIMIT",
+        http_status=429,
     )
     assert worker._mark_failed.call_args.args[-1] == "rate_limit"
 
@@ -1224,6 +1234,10 @@ def test_attempt_history_endpoint_returns_provider_model_and_error_type() -> Non
             "Groq przekroczył limit żądań (HTTP 429).",
             datetime(2026, 12, 12, 10, 0),
             datetime(2026, 12, 12, 10, 0, 30),
+            "RATE_LIMIT",
+            429,
+            0,
+            0,
         )
     ]
     connection = Mock()
@@ -1247,6 +1261,9 @@ def test_attempt_history_endpoint_returns_provider_model_and_error_type() -> Non
     assert result["attempts"][0]["provider_id"] == "groq"
     assert result["attempts"][0]["model_id"] == "qwen/qwen3.8-27b"
     assert result["attempts"][0]["error_type"] == "rate_limit"
+    assert result["attempts"][0]["verification_status"] == "RATE_LIMIT"
+    assert result["attempts"][0]["http_status"] == 429
+    assert result["attempts"][0]["decision_saved"] is False
     assert "SELECT attempt_number, provider_id, model_id" in (
         cursor.execute.call_args.args[0]
     )

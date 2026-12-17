@@ -17,21 +17,29 @@
       "type": "gemini",
       "model": "gemini-3.8-flash",
       "display_name": "Gemini 3.8 Flash (Google)",
-      "api_key_env": "GEMINI_API_KEY"
+      "api_key_env": "GEMINI_API_KEY",
+      "max_output_tokens": 3000,
+      "request_timeout_seconds": 90
     },
     "openrouter": {
       "type": "openai_compatible",
       "chat_completions_url": "https://openrouter.ai/api/v1/chat/completions",
       "model": "nvidia/nemotron-3.5-lightning:free",
       "display_name": "NVIDIA Nemotron 3.5 Lightning (OpenRouter)",
-      "api_key_env": "OPENROUTER_API_KEY"
+      "api_key_env": "OPENROUTER_API_KEY",
+      "max_output_tokens": 1500,
+      "request_timeout_seconds": 60,
+      "request_options": {"reasoning": {"enabled": false}}
     },
     "cloudflare": {
       "type": "cloudflare",
       "model": "@cf/openai/gpt-oss-120b",
       "display_name": "GPT OSS 120B (Cloudflare)",
       "api_key_env": "CLAUDEFLARE_API_KEY",
-      "account_id": "2438afeb6157514dc909a7618322a8fc"
+      "account_id": "2438afeb6157514dc909a7618322a8fc",
+      "max_output_tokens": 3000,
+      "request_timeout_seconds": 60,
+      "request_options": {"reasoning_effort": "low"}
     },
     "claude_sonnet55": {
       "type": "anthropic",

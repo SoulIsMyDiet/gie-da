@@ -55,6 +55,8 @@ MAX_COMPLETION_TOKENS = 900
 DIAGNOSTIC_MAX_TOKENS = 128
 MAXIMUM_HISTORY_SIZE = 1000
 REQUEST_TIMEOUT_SECONDS = 30
+TRANSIENT_HTTP_STATUSES = frozenset({502, 503, 504})
+TRANSIENT_RETRY_DELAY_SECONDS = 3
 POLL_INTERVAL_SECONDS = 1
 STALE_JOB_MINUTES = 10
 WARSAW_TIME_ZONE = ZoneInfo("Europe/Warsaw")
@@ -73,15 +75,67 @@ RESPONSE_FIELDS = {
 class AIVerificationError(ValueError):
     """Opisuje błąd weryfikacji wraz z bezpieczną kategorią diagnostyczną."""
 
-    def __init__(self, message: str, error_type: str = "processing_error") -> None:
+    def __init__(
+        self,
+        message: str,
+        error_type: str = "processing_error",
+        verification_status: str | None = None,
+    ) -> None:
         """Zachowuje opis błędu i jego kategorię bez danych uwierzytelniających.
 
         Args:
             message: Czytelny opis problemu, który można zapisać w logu.
             error_type: Krótka kategoria błędu zapisywana w bazie.
+            verification_status: Jawny status próby (np. BLOCKED); gdy brak,
+                status wynika z kategorii błędu.
         """
         super().__init__(message)
         self.error_type = error_type
+        self.verification_status = verification_status
+
+
+# Statusy prób weryfikacji zapisywane w ai_verification_attempts.
+STATUS_SUCCESS = "SUCCESS"
+STATUS_HTTP_ERROR = "HTTP_ERROR"
+STATUS_RATE_LIMIT = "RATE_LIMIT"
+STATUS_TIMEOUT = "TIMEOUT"
+STATUS_CONNECTION_ERROR = "CONNECTION_ERROR"
+STATUS_AUTH_ERROR = "AUTH_ERROR"
+STATUS_PROVIDER_ERROR = "PROVIDER_ERROR"
+STATUS_PARSE_ERROR = "PARSE_ERROR"
+STATUS_EMPTY_RESPONSE = "EMPTY_RESPONSE"
+STATUS_BLOCKED = "BLOCKED"
+STATUS_DB_ERROR = "DB_ERROR"
+
+_STATUS_BY_ERROR_TYPE = {
+    "rate_limit": STATUS_RATE_LIMIT,
+    "authentication_error": STATUS_AUTH_ERROR,
+    "timeout": STATUS_TIMEOUT,
+    "connection_error": STATUS_CONNECTION_ERROR,
+    "parse_error": STATUS_PARSE_ERROR,
+    "invalid_response": STATUS_PARSE_ERROR,
+    "database_error": STATUS_DB_ERROR,
+}
+
+
+def resolve_verification_status(error: BaseException) -> str:
+    """Zamienia wyjątek na jednoznaczny status próby weryfikacji.
+
+    Args:
+        error: Wyjątek zgłoszony podczas żądania, parsowania lub zapisu.
+
+    Returns:
+        Jedną ze stałych STATUS_*; nigdy nie zwraca SUCCESS.
+    """
+    if isinstance(error, mysql.connector.Error):
+        return STATUS_DB_ERROR
+    if isinstance(error, AIVerificationError):
+        if error.verification_status:
+            return error.verification_status
+        return _STATUS_BY_ERROR_TYPE.get(
+            error.error_type, STATUS_PROVIDER_ERROR
+        )
+    return STATUS_PARSE_ERROR
 
 
 @dataclass
@@ -100,6 +154,13 @@ class ProviderRequestDiagnostics:
     response_json: Any = None
     parse_error: str | None = None
     rejection_reason: str | None = None
+
+
+def _last_http_status(client: Any) -> int | None:
+    """Zwraca kod HTTP ostatniego żądania klienta albo None, gdy go brak."""
+    diagnostics = getattr(client, "last_request_diagnostics", None)
+    status = getattr(diagnostics, "http_status", None)
+    return status if isinstance(status, int) else None
 
 
 def _safe_endpoint(endpoint: str) -> str:
@@ -128,6 +189,7 @@ def _record_provider_rejection(
     diagnostics: ProviderRequestDiagnostics,
     reason: str,
     error_type: str = "invalid_response",
+    verification_status: str | None = None,
 ) -> AIVerificationError:
     """Zapisuje przyczynę odrzucenia odpowiedzi i zwraca błąd domenowy."""
     diagnostics.rejection_reason = reason
@@ -138,7 +200,7 @@ def _record_provider_rejection(
         diagnostics.model_id,
         reason,
     )
-    return AIVerificationError(reason, error_type)
+    return AIVerificationError(reason, error_type, verification_status)
 
 
 class _ProviderDiagnosticsMixin:
@@ -168,7 +230,10 @@ class _ProviderDiagnosticsMixin:
 
         try:
             with self._opener(
-                request, timeout=REQUEST_TIMEOUT_SECONDS
+                request,
+                timeout=getattr(
+                    self, "request_timeout_seconds", REQUEST_TIMEOUT_SECONDS
+                ),
             ) as response:
                 status = getattr(response, "status", None)
                 if not isinstance(status, int):
@@ -380,7 +445,9 @@ def _http_api_error(
         error_type = "provider_error"
         description = "zwrócił błąd"
     return AIVerificationError(
-        f"{provider_name} {description} (HTTP {error.code}).", error_type
+        f"{provider_name} {description} (HTTP {error.code}).",
+        error_type,
+        STATUS_HTTP_ERROR if error_type == "provider_error" else None,
     )
 
 
@@ -428,6 +495,7 @@ def _extract_openai_compatible_content(
         raise _record_provider_rejection(
             diagnostics,
             "Odpowiedź nie zawiera żadnego elementu choices.",
+            verification_status=STATUS_EMPTY_RESPONSE,
         )
     first_choice = choices[0]
     if not isinstance(first_choice, dict):
@@ -489,7 +557,17 @@ def _extract_openai_compatible_content(
             "Odpowiedź nie zawiera tekstu w message.content "
             f"(finish_reason={finish_reason!r})."
         )
-    raise _record_provider_rejection(diagnostics, reason)
+    is_blocked = bool(message.get("refusal")) or finish_reason in {
+        "content_filter",
+        "safety",
+    }
+    raise _record_provider_rejection(
+        diagnostics,
+        reason,
+        verification_status=(
+            STATUS_BLOCKED if is_blocked else STATUS_EMPTY_RESPONSE
+        ),
+    )
 
 
 def _extract_gemini_content(
@@ -520,7 +598,13 @@ def _extract_gemini_content(
             )
         else:
             reason = "Gemini nie zwróciło żadnego kandydata."
-        raise _record_provider_rejection(diagnostics, reason)
+        raise _record_provider_rejection(
+            diagnostics,
+            reason,
+            verification_status=(
+                STATUS_BLOCKED if block_reason else STATUS_EMPTY_RESPONSE
+            ),
+        )
 
     candidate = candidates[0]
     if not isinstance(candidate, dict):
@@ -534,6 +618,7 @@ def _extract_gemini_content(
             diagnostics,
             "Gemini zablokowało prompt "
             f"(promptFeedback.blockReason={block_reason}).",
+            verification_status=STATUS_BLOCKED,
         )
     if finish_reason in {
         "SAFETY",
@@ -545,6 +630,7 @@ def _extract_gemini_content(
         raise _record_provider_rejection(
             diagnostics,
             f"Gemini zablokowało odpowiedź (finishReason={finish_reason}).",
+            verification_status=STATUS_BLOCKED,
         )
     content = candidate.get("content")
     if not isinstance(content, dict):
@@ -554,6 +640,13 @@ def _extract_gemini_content(
             f"(finishReason={finish_reason!r}).",
         )
     parts = content.get("parts")
+    if parts is None and finish_reason in {"MAX_TOKENS", "STOP"}:
+        # Gemini pomija "parts", gdy limit tokenów zużyło samo myślenie.
+        raise _record_provider_rejection(
+            diagnostics,
+            f"Gemini nie zwróciło tekstu (finishReason={finish_reason}).",
+            verification_status=STATUS_EMPTY_RESPONSE,
+        )
     if not isinstance(parts, list):
         raise _record_provider_rejection(
             diagnostics,
@@ -595,7 +688,9 @@ def _extract_gemini_content(
             "Kandydat Gemini nie zawiera tekstu odpowiedzi "
             f"(finishReason={finish_reason!r})."
         )
-    raise _record_provider_rejection(diagnostics, reason)
+    raise _record_provider_rejection(
+        diagnostics, reason, verification_status=STATUS_EMPTY_RESPONSE
+    )
 
 
 class GroqChatClient(_ProviderDiagnosticsMixin):
@@ -702,6 +797,8 @@ class GeminiGenerateContentClient(_ProviderDiagnosticsMixin):
         api_key_env: str,
         api_key: str | None = None,
         opener: Callable[..., Any] = urllib.request.urlopen,
+        max_output_tokens: int = MAX_COMPLETION_TOKENS,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
         """Przygotowuje klienta Gemini bez wysyłania żądania.
 
@@ -711,8 +808,14 @@ class GeminiGenerateContentClient(_ProviderDiagnosticsMixin):
             api_key_env: Nazwa zmiennej środowiskowej z kluczem API.
             api_key: Opcjonalny klucz podawany w testach.
             opener: Funkcja otwierająca żądanie HTTP.
+            max_output_tokens: Limit tokenów odpowiedzi; w Gemini obejmuje
+                też tokeny "myślenia", więc musi być wyraźnie większy
+                niż sama odpowiedź JSON.
+            request_timeout_seconds: Maksymalny czas oczekiwania na odpowiedź.
         """
         self.model_id = model
+        self.max_output_tokens = max_output_tokens
+        self.request_timeout_seconds = request_timeout_seconds
         self.display_name = display_name
         self._api_key_env = api_key_env
         self._api_key = (
@@ -754,7 +857,7 @@ class GeminiGenerateContentClient(_ProviderDiagnosticsMixin):
             "maxOutputTokens": (
                 DIAGNOSTIC_MAX_TOKENS
                 if diagnostic
-                else MAX_COMPLETION_TOKENS
+                else self.max_output_tokens
             ),
             "responseMimeType": "application/json",
         }
@@ -805,6 +908,9 @@ class OpenAICompatibleChatClient(_ProviderDiagnosticsMixin):
         api_key_env: str,
         api_key: str | None = None,
         opener: Callable[..., Any] = urllib.request.urlopen,
+        max_output_tokens: int = MAX_COMPLETION_TOKENS,
+        request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        request_options: dict[str, Any] | None = None,
     ) -> None:
         """Przygotowuje klienta bez wysyłania żądania do dostawcy.
 
@@ -815,7 +921,15 @@ class OpenAICompatibleChatClient(_ProviderDiagnosticsMixin):
             api_key_env: Nazwa zmiennej środowiskowej z kluczem API.
             api_key: Opcjonalny klucz podany bezpośrednio, głównie w testach.
             opener: Funkcja otwierająca żądanie HTTP.
+            max_output_tokens: Limit tokenów; w modelach z reasoningiem
+                obejmuje też ukryte rozumowanie.
+            request_timeout_seconds: Maksymalny czas oczekiwania na odpowiedź.
+            request_options: Dodatkowe pola żądania specyficzne dla dostawcy
+                (np. ograniczenie reasoningu).
         """
+        self.max_output_tokens = max_output_tokens
+        self.request_timeout_seconds = request_timeout_seconds
+        self._request_options = dict(request_options or {})
         try:
             parsed_url = urlsplit(chat_completions_url)
         except ValueError as error:
@@ -876,8 +990,9 @@ class OpenAICompatibleChatClient(_ProviderDiagnosticsMixin):
             "max_tokens": (
                 DIAGNOSTIC_MAX_TOKENS
                 if diagnostic
-                else MAX_COMPLETION_TOKENS
+                else self.max_output_tokens
             ),
+            **self._request_options,
         }
         request_body = json.dumps(
             request_payload,
@@ -1019,6 +1134,7 @@ class AnthropicMessagesClient(_ProviderDiagnosticsMixin):
                 "Anthropic nie zwrócił bloku tekstowego "
                 f"(stop_reason={stop_reason!r}).",
                 "invalid_response",
+                STATUS_EMPTY_RESPONSE,
             )
         return content.strip()
 
@@ -1033,6 +1149,9 @@ class VerifierProviderSettings:
     chat_completions_url: str | None = None
     api_key_env: str | None = None
     account_id: str | None = None
+    max_output_tokens: int = MAX_COMPLETION_TOKENS
+    request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS
+    request_options: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1140,10 +1259,42 @@ def load_verifier_routing_config(
             required_fields.add("chat_completions_url")
         if provider_type == "cloudflare":
             required_fields.add("account_id")
-        if set(provider_value) != required_fields:
+        optional_fields: set[str] = set()
+        if provider_type != "anthropic":
+            optional_fields |= {"max_output_tokens", "request_timeout_seconds"}
+        if provider_type in {"openai_compatible", "cloudflare"}:
+            optional_fields.add("request_options")
+        provider_fields = set(provider_value)
+        if (
+            not required_fields <= provider_fields
+            or not provider_fields <= required_fields | optional_fields
+        ):
             raise AIVerificationError(
-                f"Dostawca {provider_id!r} musi zawierać dokładnie "
-                "pola wymagane przez wybrany typ.",
+                f"Dostawca {provider_id!r} musi zawierać pola wymagane "
+                "przez wybrany typ i tylko dozwolone pola opcjonalne.",
+                "configuration_error",
+            )
+        max_output_tokens = provider_value.get(
+            "max_output_tokens", MAX_COMPLETION_TOKENS
+        )
+        request_timeout_seconds = provider_value.get(
+            "request_timeout_seconds", REQUEST_TIMEOUT_SECONDS
+        )
+        request_options = provider_value.get("request_options", {})
+        if (
+            isinstance(max_output_tokens, bool)
+            or not isinstance(max_output_tokens, int)
+            or not 128 <= max_output_tokens <= 32000
+            or isinstance(request_timeout_seconds, bool)
+            or not isinstance(request_timeout_seconds, (int, float))
+            or not 5 <= request_timeout_seconds <= 300
+            or not isinstance(request_options, dict)
+            or set(request_options)
+            & {"model", "messages", "max_tokens", "stream"}
+        ):
+            raise AIVerificationError(
+                f"Dostawca {provider_id!r} ma nieprawidłowy limit tokenów, "
+                "czas oczekiwania lub request_options.",
                 "configuration_error",
             )
         model = provider_value["model"]
@@ -1210,6 +1361,9 @@ def load_verifier_routing_config(
             ),
             api_key_env=api_key_env,
             account_id=account_id.strip() if isinstance(account_id, str) else None,
+            max_output_tokens=max_output_tokens,
+            request_timeout_seconds=request_timeout_seconds,
+            request_options=request_options,
         )
 
     default_provider = configuration["default_provider"]
@@ -1380,6 +1534,8 @@ class AIVerificationRouter:
                     model=settings.model or "",
                     display_name=settings.display_name,
                     api_key_env=settings.api_key_env or "",
+                    max_output_tokens=settings.max_output_tokens,
+                    request_timeout_seconds=settings.request_timeout_seconds,
                 )
             elif settings.provider_type == "anthropic":
                 client = AnthropicMessagesClient(
@@ -1398,6 +1554,9 @@ class AIVerificationRouter:
                     model=settings.model or "",
                     display_name=settings.display_name,
                     api_key_env=settings.api_key_env or "",
+                    max_output_tokens=settings.max_output_tokens,
+                    request_timeout_seconds=settings.request_timeout_seconds,
+                    request_options=settings.request_options,
                 )
             else:
                 client = OpenAICompatibleChatClient(
@@ -1405,6 +1564,9 @@ class AIVerificationRouter:
                     model=settings.model or "",
                     display_name=settings.display_name,
                     api_key_env=settings.api_key_env or "",
+                    max_output_tokens=settings.max_output_tokens,
+                    request_timeout_seconds=settings.request_timeout_seconds,
+                    request_options=settings.request_options,
                 )
             self._clients[provider_id] = client
         return self._clients[provider_id]
@@ -1944,6 +2106,7 @@ class AIVerificationWorker:
                     ),
                     error_type,
                     str(error),
+                    resolve_verification_status(error),
                 )
             self._mark_failed(
                 job_id, str(error), full_prompt, response_text, error_type
@@ -1996,7 +2159,15 @@ class AIVerificationWorker:
                         getattr(client, "display_name", "unknown"),
                     ),
                 )
-                futures[executor.submit(client.complete, full_prompt)] = (
+                futures[
+                    executor.submit(
+                        self._complete_with_transient_retry,
+                        signal_id,
+                        provider_id,
+                        client,
+                        full_prompt,
+                    )
+                ] = (
                     provider_id,
                     client,
                 )
@@ -2061,7 +2232,10 @@ class AIVerificationWorker:
                         attempt_id=attempt_id,
                     )
                     self._update_attempt_status(
-                        attempt_id, "response_received"
+                        attempt_id,
+                        "response_received",
+                        http_status=_last_http_status(client),
+                        response_parsed=True,
                     )
                     LOGGER.info(
                         "Sparsowano odpowiedź sygnału %s od %s.",
@@ -2074,6 +2248,10 @@ class AIVerificationWorker:
                         "failed",
                         error.error_type,
                         str(error),
+                        verification_status=resolve_verification_status(
+                            error
+                        ),
+                        http_status=_last_http_status(client),
                     )
                     failures.append(error)
                     LOGGER.error(
@@ -2093,6 +2271,8 @@ class AIVerificationWorker:
                         "failed",
                         wrapped_error.error_type,
                         str(wrapped_error),
+                        verification_status=STATUS_PROVIDER_ERROR,
+                        http_status=_last_http_status(client),
                     )
                     failures.append(wrapped_error)
                     LOGGER.exception(
@@ -2107,6 +2287,49 @@ class AIVerificationWorker:
             for provider_id, _client in configured_clients
             if provider_id in results_by_provider
         )
+
+    def _complete_with_transient_retry(
+        self,
+        signal_id: int,
+        provider_id: str,
+        client: Any,
+        full_prompt: str,
+    ) -> str:
+        """Wysyła prompt do przydzielonego dostawcy, ponawiając 502/503/504.
+
+        Ponowienie dotyczy wyłącznie tego samego dostawcy i nigdy nie zmienia
+        przydziału z rotacji. Przeciążenie (np. 503 Gemini) bywa chwilowe,
+        a pojedynczy powtórzony request oszczędza utratę weryfikacji.
+
+        Args:
+            signal_id: Sygnał używany tylko w logach.
+            provider_id: Identyfikator przydzielonego dostawcy.
+            client: Klient dostawcy z metodą complete.
+            full_prompt: Kompletny prompt weryfikujący.
+
+        Returns:
+            Tekst odpowiedzi modelu.
+
+        Raises:
+            AIVerificationError: Gdy dostawca nadal zwraca błąd.
+        """
+        try:
+            return client.complete(full_prompt)
+        except AIVerificationError as error:
+            if (
+                error.error_type != "provider_error"
+                or _last_http_status(client) not in TRANSIENT_HTTP_STATUSES
+            ):
+                raise
+            LOGGER.warning(
+                "Sygnał %s: dostawca %s zwrócił przejściowy błąd HTTP %s; "
+                "ponawiam jedno żądanie u tego samego dostawcy.",
+                signal_id,
+                provider_id,
+                _last_http_status(client),
+            )
+            time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
+            return client.complete(full_prompt)
 
     def _start_attempt(
         self,
@@ -2160,8 +2383,15 @@ class AIVerificationWorker:
         status: str,
         error_type: str | None = None,
         error_message: str | None = None,
+        verification_status: str | None = None,
+        http_status: int | None = None,
+        response_parsed: bool | None = None,
     ) -> None:
-        """Aktualizuje status próby i zapisuje ograniczony opis błędu."""
+        """Aktualizuje status próby, kod HTTP i ograniczony opis błędu.
+
+        Pola verification_status, http_status i response_parsed są nadpisywane
+        tylko wtedy, gdy podano ich wartość.
+        """
         connection = mysql.connector.connect(**self._database_settings)
         try:
             cursor = connection.cursor()
@@ -2170,6 +2400,11 @@ class AIVerificationWorker:
                     """
                     UPDATE ai_verification_attempts
                     SET status = %s, error_type = %s, error_message = %s,
+                        verification_status = COALESCE(
+                            %s, verification_status
+                        ),
+                        http_status = COALESCE(%s, http_status),
+                        response_parsed = COALESCE(%s, response_parsed),
                         completed_at_utc = IF(
                             %s IN ('failed', 'succeeded'),
                             UTC_TIMESTAMP(6), completed_at_utc
@@ -2180,6 +2415,9 @@ class AIVerificationWorker:
                         status,
                         error_type,
                         error_message[:4000] if error_message else None,
+                        verification_status,
+                        http_status,
+                        None if response_parsed is None else int(response_parsed),
                         status,
                         attempt_id,
                     ),
@@ -2198,11 +2436,16 @@ class AIVerificationWorker:
         attempt_ids: tuple[int, ...],
         error_type: str,
         error_message: str,
+        verification_status: str = STATUS_PROVIDER_ERROR,
     ) -> None:
         """Oznacza odpowiedzi, których decyzji nie udało się trwale zapisać."""
         for attempt_id in attempt_ids:
             self._update_attempt_status(
-                attempt_id, "failed", error_type, error_message
+                attempt_id,
+                "failed",
+                error_type,
+                error_message,
+                verification_status=verification_status,
             )
 
     def _get_active_prompt(self) -> tuple[int, str] | None:
@@ -2451,6 +2694,8 @@ class AIVerificationWorker:
                             """
                             UPDATE ai_verification_attempts
                             SET status = 'succeeded',
+                                verification_status = 'SUCCESS',
+                                response_parsed = 1, decision_saved = 1,
                                 completed_at_utc = UTC_TIMESTAMP(6),
                                 error_type = NULL, error_message = NULL
                             WHERE id = %s
