@@ -766,6 +766,86 @@ def test_report_endpoint_accepts_average_balance_column_combinations(
     )
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [
+        ["average_saldo_20_minutes_100zl"],
+        ["average_saldo_60_minutes_100zl"],
+        ["average_saldo_20_minutes_100zl", "average_saldo_60_minutes_100zl"],
+        [
+            "deal_20",
+            "average_saldo_20_minutes",
+            "average_saldo_20_minutes_100zl",
+            "transaction_100zl_deal",
+            "average_saldo_60_minutes",
+            "average_saldo_60_minutes_100zl",
+        ],
+    ],
+)
+def test_report_summary_length_matches_the_cpp_client_contract(
+    columns: list[str],
+) -> None:
+    """Podsumowanie ma columns + 3 statusy + po jednej sumie na kolumnę 100 zł.
+
+    Klient C++ (CandleHistoryClient) sprawdza dokładnie taką liczbę pól;
+    niezgodność kończyła się błędem "nieprawidłowe podsumowanie raportu".
+    """
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+    definitions = [app.TRANSACTION_REPORT_COLUMNS[name] for name in columns]
+    extra_sums = sum(1 for d in definitions if d.get("additional_summary"))
+    aggregate_count = (
+        sum(1 for d in definitions if d["summary"] is not None)
+        + extra_sums
+        + 2 * sum(
+            name in {"deal_20", "deal_60", "transaction_100zl_deal"}
+            for name in columns
+        )
+    )
+    cursor.fetchone.return_value = tuple([Decimal("1.5")] * aggregate_count)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        _rows, summary, _next, _pages = repository.fetch_transaction_report_page(
+            date(2026, 11, 1), date(2026, 11, 2), 0, columns, {}
+        )
+
+    assert len(summary) == len(columns) + 3 + extra_sums
+    extra_values = summary[len(columns) + 3:]
+    assert len(extra_values) == extra_sums
+    assert all(value.startswith("Suma: ") for value in extra_values)
+
+
+def test_report_endpoint_returns_every_summary_field_for_value_columns() -> None:
+    """Endpoint koduje wszystkie pola podsumowania, także dodatkowe sumy."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = (
+        [["1.25000", "2.50000"]],
+        ["Średnia: 1", "Średnia: 2", "", "", "", "Suma: 3", "Suma: 4"],
+        False,
+        1,
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(
+        columns=[
+            "average_saldo_20_minutes_100zl",
+            "average_saldo_60_minutes_100zl",
+        ]
+    )
+
+    response = app.filtered_transaction_report(
+        request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+    )
+
+    summary_line = response.body.decode().split("\n")[-1]
+    assert len(summary_line.split("\t")) == 2 + 3 + 2
+
+
 def test_report_endpoint_passes_selected_candle_minute_to_repository() -> None:
     """Przekazuje zwalidowany numer minuty dla dynamicznej kolumny salda."""
     repository = Mock()

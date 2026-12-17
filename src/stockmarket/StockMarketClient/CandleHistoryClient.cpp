@@ -2858,11 +2858,19 @@ bool CandleHistoryClient::fetchTransactionReportPage(
         receivedReport.rows.push_back(std::move(row));
     }
 
+    // Backend: kolumny wartości średniego salda (100 zł) dodają do podsumowania
+    // dodatkowe pole z sumą, więc oczekiwana liczba pól rośnie o ich liczbę.
+    const std::size_t additionalSummaryCount = static_cast<std::size_t>(
+        std::count_if(columns.begin(), columns.end(), [](const auto& column) {
+            return column == "average_saldo_20_minutes_100zl" ||
+                   column == "average_saldo_60_minutes_100zl";
+        }));
     std::string_view summaryText;
     std::vector<std::string> summaryValues;
     if (!readLine(summaryText) ||
         !parseEncodedTsvRow(
-            summaryText, columns.size() + 3, summaryValues) ||
+            summaryText, columns.size() + 3 + additionalSummaryCount,
+            summaryValues) ||
         responsePosition != response.size()) {
         error = "Lokalne API zwróciło nieprawidłowe podsumowanie raportu.";
         return false;
@@ -2873,7 +2881,8 @@ bool CandleHistoryClient::fetchTransactionReportPage(
         std::move(summaryValues[columns.size() + 1]);
     receivedReport.signalStatus60Summary =
         std::move(summaryValues[columns.size() + 2]);
-    summaryValues.resize(columns.size());
+    // Zachowuje puste miejsca po statusach, bo frontend czyta dodatkowe
+    // sumy spod indeksu columns.size() + 3 + n.
     receivedReport.summary = std::move(summaryValues);
 
     report = std::move(receivedReport);
