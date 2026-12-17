@@ -85,7 +85,7 @@ const std::array<ReportColumnDefinition, 30> reportColumns{{
     {"deal_20", L"Najwyższa wartość sygnału (20 min)", 2, true},
     {"saldo_60_aggr_candles", L"Najw. saldo sygn. (60 min)", 2, false},
     {"best_candle_60_minute", L"Która minuta z 60", 1, false},
-    {"deal_60", L"Wartość z 60 minut (100 zł)", 2, false},
+    {"deal_60", L"Najwyższa wartość sygnału (60 min)", 2, false},
     {"ai_name", L"Nazwa AI weryfikującego", 4, true},
     {"mode", L"Mode", 2, true},
     {"ai_decision_status", L"Status według AI", 2, false},
@@ -1184,6 +1184,10 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                 label = L"Najw. wart. sygn. (20 min)";
             } else if (columnKey == "deal_60") {
                 label = L"Najw. wart. sygn. (60 min)";
+            } else if (columnKey == averageSaldo20ValueColumnKey) {
+                label = L"Wart. średni. salda (20 min)";
+            } else if (columnKey == averageSaldo60ValueColumnKey) {
+                label = L"Wart. średni. salda (60 min)";
             } else if (columnKey == signalDatetimeColumnKey) {
                 label = signalDatetimeColumnLabel;
             } else if (
@@ -1277,8 +1281,8 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                     columnKey == averageSaldo20ValueColumnKey;
                 summaryParts.push_back({
                     isTwentyMinuteValue
-                        ? L"Wartość średniego salda (20 min) (suma)"
-                        : L"Wartość średniego salda (60 min) (suma)",
+                        ? L"Wart. średni. salda (20 min) (suma)"
+                        : L"Wart. średni. salda (60 min) (suma)",
                     std::move(extraValue),
                     isTwentyMinuteValue
                         ? summary20MinuteColor
