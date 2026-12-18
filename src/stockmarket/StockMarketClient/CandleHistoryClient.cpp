@@ -534,6 +534,8 @@ bool fetchApiResponse(
  * @param responseBody Otrzymuje treść odpowiedzi serwera.
  * @param error Otrzymuje opis błędu transportu lub odpowiedzi serwera.
  * @param maximumResponseBytes Maksymalny rozmiar akceptowanej odpowiedzi.
+ * @param receiveTimeoutMs Czas oczekiwania na odpowiedź serwera (dłuższy dla eksportów).
+ * @param includeErrorDetails Czy do błędu dołączyć komunikat "detail" z API.
  * @return true, jeśli serwer zwrócił odpowiedź HTTP z kodem sukcesu.
  * @throws std::bad_alloc Gdy nie można przydzielić pamięci na żądanie lub odpowiedź.
  */
@@ -542,7 +544,9 @@ bool postApiResponse(
     const std::string& requestBody,
     std::string& responseBody,
     std::string& error,
-    std::size_t maximumResponseBytes = 4 * 1024 * 1024) {
+    std::size_t maximumResponseBytes = 4 * 1024 * 1024,
+    DWORD receiveTimeoutMs = 10000,
+    bool includeErrorDetails = false) {
     if (requestBody.size() > std::numeric_limits<DWORD>::max()) {
         error = "Dane raportu transakcji są zbyt duże.";
         return false;
@@ -555,7 +559,7 @@ bool postApiResponse(
         error = "Nie udało się rozpocząć żądania raportu transakcji.";
         return false;
     }
-    WinHttpSetTimeouts(session.value, 3000, 3000, 3000, 10000);
+    WinHttpSetTimeouts(session.value, 3000, 3000, 3000, receiveTimeoutMs);
 
     InternetHandle connection{WinHttpConnect(session.value, apiHost, apiPort, 0)};
     if (connection.value == nullptr) {
@@ -597,6 +601,15 @@ bool postApiResponse(
         error = "Lokalne API zwróciło HTTP " +
                 std::to_string(statusCode) +
                 " podczas generowania raportu transakcji.";
+        if (includeErrorDetails) {
+            // Treść błędu (JSON z polem "detail") jest krótka, więc ją ucinamy.
+            std::string details;
+            std::string ignoredError;
+            if (readResponse(request.value, details, ignoredError, 2048) &&
+                !details.empty()) {
+                error += " Szczegóły: " + details;
+            }
+        }
         return false;
     }
     return readResponse(
@@ -2715,6 +2728,182 @@ bool CandleHistoryClient::assignVerificationPrompt(
         return false;
     }
     return true;
+}
+
+/**
+ * Buduje treść JSON żądania eksportu raportu transakcji.
+ * @param config Konfiguracja eksportu.
+ * @return Treść JSON zgodna z modelem TransactionExportRequest w API.
+ * @throws std::bad_alloc Gdy nie można przydzielić pamięci na treść.
+ */
+static std::string buildTransactionExportBody(
+    const TransactionExportConfig& config) {
+    const auto appendStringArray = [](std::string& json,
+                                      const std::vector<std::string>& values) {
+        json.push_back('[');
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            if (index != 0) {
+                json.push_back(',');
+            }
+            appendJsonString(json, values[index]);
+        }
+        json.push_back(']');
+    };
+
+    std::string body = "{\"filters\":{";
+    bool firstFilter = true;
+    for (const auto& [columnName, selectedValues] : config.filters) {
+        if (!firstFilter) {
+            body.push_back(',');
+        }
+        firstFilter = false;
+        appendJsonString(body, columnName);
+        body.push_back(':');
+        appendStringArray(body, selectedValues);
+    }
+    body += "},\"group_by\":";
+    appendStringArray(body, config.groupBy);
+    body += ",\"metrics\":";
+    appendStringArray(body, config.metrics);
+    body += config.includeReasons ? ",\"include_reasons\":true}"
+                                  : ",\"include_reasons\":false}";
+    return body;
+}
+
+/**
+ * Buduje ścieżkę endpointu eksportu z zakresem dat.
+ * @param endpoint Końcówka ścieżki, np. L"count".
+ * @param config Konfiguracja eksportu.
+ * @return Pełna ścieżka żądania.
+ * @throws std::bad_alloc Gdy nie można przydzielić pamięci na ścieżkę.
+ */
+static std::wstring buildTransactionExportPath(
+    const wchar_t* endpoint, const TransactionExportConfig& config) {
+    return std::wstring(L"/api/reports/transactions/export/") + endpoint +
+           L"?start_date=" +
+           std::wstring(config.startDate.begin(), config.startDate.end()) +
+           L"&end_date=" +
+           std::wstring(config.endDate.begin(), config.endDate.end());
+}
+
+/**
+ * Pobiera katalog wymiarów i wartości eksportu z lokalnego API.
+ */
+bool CandleHistoryClient::fetchTransactionExportCatalog(
+    TransactionExportCatalog& catalog,
+    std::string& error) {
+    std::string response;
+    if (!fetchApiResponse(
+            L"/api/reports/transactions/export/catalog", response, error)) {
+        return false;
+    }
+
+    TransactionExportCatalog received;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(response.data() + lineStart,
+                              effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        // Format wiersza: rodzaj, klucz, etykieta (kodowanie %), kolor.
+        std::array<std::string_view, 4> fields{};
+        std::size_t fieldStart = 0;
+        bool validLine = true;
+        for (std::size_t index = 0; index < fields.size(); ++index) {
+            const std::size_t separator = line.find('\t', fieldStart);
+            if (index + 1 < fields.size()) {
+                if (separator == std::string_view::npos) {
+                    validLine = false;
+                    break;
+                }
+                fields[index] = line.substr(fieldStart, separator - fieldStart);
+                fieldStart = separator + 1;
+            } else {
+                fields[index] = line.substr(fieldStart);
+            }
+        }
+
+        TransactionExportOption option;
+        if (!validLine ||
+            !decodePercentEncoded(fields[2], option.label) ||
+            fields[1].empty() ||
+            (fields[0] != "dimension" && fields[0] != "metric")) {
+            error = "Lokalne API zwróciło nieprawidłowy katalog eksportu.";
+            return false;
+        }
+        option.key = std::string(fields[1]);
+        option.color = std::string(fields[3]);
+        (fields[0] == "dimension" ? received.dimensions : received.metrics)
+            .push_back(std::move(option));
+
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+
+    if (received.dimensions.empty() || received.metrics.empty()) {
+        error = "Lokalne API zwróciło pusty katalog eksportu.";
+        return false;
+    }
+    catalog = std::move(received);
+    return true;
+}
+
+/**
+ * Zlicza transakcje i sygnały, które trafią do eksportu.
+ */
+bool CandleHistoryClient::countTransactionExport(
+    const TransactionExportConfig& config,
+    std::size_t& transactionCount,
+    std::size_t& signalCount,
+    std::string& error) {
+    std::string response;
+    if (!postApiResponse(
+            buildTransactionExportPath(L"count", config),
+            buildTransactionExportBody(config), response, error,
+            1024, 30000, true)) {
+        return false;
+    }
+
+    const std::size_t separator = response.find('\t');
+    if (separator == std::string::npos) {
+        error = "Lokalne API zwróciło nieprawidłową liczbę rekordów.";
+        return false;
+    }
+    const char* const begin = response.data();
+    const char* const end = begin + response.size();
+    const auto transactionResult =
+        std::from_chars(begin, begin + separator, transactionCount);
+    const auto signalResult =
+        std::from_chars(begin + separator + 1, end, signalCount);
+    if (transactionResult.ec != std::errc{} || signalResult.ec != std::errc{}) {
+        error = "Lokalne API zwróciło nieprawidłową liczbę rekordów.";
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Pobiera plik PDF lub ZIP z lokalnego API (długi czas oczekiwania).
+ */
+bool CandleHistoryClient::downloadTransactionExport(
+    const TransactionExportConfig& config,
+    bool llmArchive,
+    std::string& content,
+    std::string& error) {
+    constexpr std::size_t maximumExportBytes = 512ull * 1024 * 1024;
+    constexpr DWORD exportReceiveTimeoutMs = 5 * 60 * 1000;
+    content.clear();
+    return postApiResponse(
+        buildTransactionExportPath(llmArchive ? L"llm" : L"pdf", config),
+        buildTransactionExportBody(config), content, error,
+        maximumExportBytes, exportReceiveTimeoutMs, true);
 }
 
 /**

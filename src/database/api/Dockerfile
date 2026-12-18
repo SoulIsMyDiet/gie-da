@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY database/api/requirements.txt ./requirements.txt
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home appuser \
@@ -28,6 +28,13 @@ COPY database/api/market_products.py ./market_products.py
 COPY database/api/sound_alert.py ./sound_alert.py
 COPY database/api/strategy_context_registry.py ./strategy_context_registry.py
 COPY database/api/transaction_tracker.py ./transaction_tracker.py
+COPY database/api/transaction_report_filters.py ./transaction_report_filters.py
+COPY database/api/transaction_report_catalog.py ./transaction_report_catalog.py
+COPY database/api/transaction_report_aggregator.py ./transaction_report_aggregator.py
+COPY database/api/transaction_report_context.py ./transaction_report_context.py
+COPY database/api/transaction_report_llm_export.py ./transaction_report_llm_export.py
+COPY database/api/transaction_report_pdf.py ./transaction_report_pdf.py
+COPY database/api/transaction_report_service.py ./transaction_report_service.py
 COPY algorithms/Chat-gpt6/EURUSD/ ./algorithm/
 COPY algorithms/Grok-45/EURUSD/EURUSDStrategyV2.py ./grok_algorithm/
 COPY algorithms/Claude-sonnet55/EURUSD/ ./claude_eurusd_algorithm/

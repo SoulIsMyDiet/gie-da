@@ -3,6 +3,7 @@
 #include <commctrl.h>
 
 #include "TransactionsPage.h"
+#include "TransactionReportDialog.h"
 #include "ErrorLogger.h"
 #include "../WindowScale.h"
 
@@ -26,6 +27,7 @@ constexpr int firstFilterListId = 1600;
 constexpr int selectedCandleMinuteInputId = 1550;
 constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr int latestTransactionsButtonId = 1552;
+constexpr int reportGeneratorButtonId = 1553;
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
 constexpr char averageSaldo20ColumnKey[] = "average_saldo_20_minutes";
 constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
@@ -56,6 +58,7 @@ constexpr int pageButtonWidth = 24;
 constexpr int pageButtonHeight = 16;
 constexpr int generateButtonWidth = 78;
 constexpr int latestButtonWidth = 170;
+constexpr int reportGeneratorButtonWidth = 110;
 
 struct ReportColumnDefinition {
     const char* key;
@@ -392,7 +395,16 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(
             selectedCandleMinuteConfirmButtonId)),
         instance, nullptr);
+    reportGeneratorButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Generuj raport",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(reportGeneratorButtonId)),
+        instance, nullptr);
+    instance_ = instance;
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
+        reportGeneratorButton_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
         generateButton_ == nullptr || latestTransactionsButton_ == nullptr ||
@@ -596,6 +608,10 @@ bool TransactionsPage::handleCommand(
 
     if (controlId == generateButtonId) {
         generateReport();
+        return true;
+    }
+    if (controlId == reportGeneratorButtonId) {
+        openReportGenerator();
         return true;
     }
     if (controlId == latestTransactionsButtonId) {
@@ -1005,7 +1021,7 @@ void TransactionsPage::positionControls() {
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
-         latestTransactionsButton_,
+         latestTransactionsButton_, reportGeneratorButton_,
          selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_});
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
@@ -1044,6 +1060,12 @@ void TransactionsPage::positionControls() {
         selectedCandleMinuteConfirmButton_,
         minuteInputX + minuteInputWidth + scaledGap, labelY,
         minuteConfirmWidth, generateButtonHeightScaled, TRUE);
+    MoveWindow(
+        reportGeneratorButton_,
+        minuteInputX + minuteInputWidth + scaledGap + minuteConfirmWidth +
+            scaledGap,
+        labelY, WindowScale::size(parent_, reportGeneratorButtonWidth),
+        generateButtonHeightScaled, TRUE);
 
     for (std::size_t index = 0; index < filterButtonCount; ++index) {
         const int column = static_cast<int>(index % filterButtonColumns);
@@ -1637,6 +1659,39 @@ void TransactionsPage::loadCurrentPage() {
     status_.clear();
 }
 
+// Backend: przekazuje do generatora zakres dat i filtry z formularza (wszystkie strony).
+/**
+ * Odczytuje zakres dat i filtry formularza i otwiera okno generatora raportów.
+ * Raport nie zależy od strony tabeli ani od przełącznika najnowszych transakcji.
+ */
+void TransactionsPage::openReportGenerator() {
+    SYSTEMTIME startDate{};
+    SYSTEMTIME endDate{};
+    if (SendMessageW(
+            fromDatePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&startDate)) != GDT_VALID ||
+        SendMessageW(
+            toDatePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&endDate)) != GDT_VALID) {
+        status_ = "Nie udało się odczytać wybranego zakresu dat.";
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+
+    TransactionExportConfig config;
+    config.startDate = formatDate(startDate);
+    config.endDate = formatDate(endDate);
+    if (config.endDate < config.startDate) {
+        status_ = "Data „do” nie może być wcześniejsza niż data „od”.";
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+    config.filters = selectedFilterValues();
+    status_.clear();
+    TransactionReportDialog::show(instance_, parent_, config);
+    InvalidateRect(parent_, nullptr, TRUE);
+}
+
 /**
  * Odczytuje zakres, wybrane kolumny i filtry oraz generuje nowy raport.
  * @param closeFilterLists Czy zamknąć listy opcji po wygenerowaniu raportu.
@@ -1860,7 +1915,8 @@ void TransactionsPage::updateControls() {
     const int visibility = visible_ ? SW_SHOW : SW_HIDE;
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-             generateButton_, latestTransactionsButton_}) {
+             generateButton_, latestTransactionsButton_,
+             reportGeneratorButton_}) {
         if (control != nullptr) {
             ShowWindow(control, visibility);
         }

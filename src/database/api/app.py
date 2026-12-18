@@ -26,6 +26,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from error_file_logging import configure_error_file_logging  # noqa: E402
 from todo_repository import TodoRepository  # noqa: E402
 from algorithm_registry import ALGORITHM_REGISTRY_SEEDS  # noqa: E402
+from transaction_report_filters import (  # noqa: E402
+    TRANSACTION_REPORT_FROM_CLAUSE,
+    build_date_conditions,
+    build_transaction_filter_conditions,
+)
+from transaction_report_catalog import (  # noqa: E402
+    ANALYZED_METRICS,
+    GROUPING_DIMENSIONS,
+    MAX_GROUP_LEVELS,
+)
+from transaction_report_pdf import MissingReportFontError  # noqa: E402
+from transaction_report_service import TransactionExportService  # noqa: E402
 from transaction_start_time import (  # noqa: E402
     DAX40_SIGNAL_PRODUCT_NAMES,
     LEGACY_DAX40_SIGNAL_MAX_ID,
@@ -314,6 +326,78 @@ class TransactionReportRequest(BaseModel):
     )
     # Czy pokazać także transakcje bez wyliczonej wartości sygnału (20 min).
     include_pending_results: bool = Field(default=False, strict=True)
+
+
+class TransactionExportRequest(BaseModel):
+    """Opisuje filtry, grupowanie i wartości eksportu raportu transakcji."""
+
+    filters: dict[str, list[str]] = Field(default_factory=dict)
+    group_by: list[str] = Field(
+        default_factory=list, max_length=MAX_GROUP_LEVELS
+    )
+    metrics: list[str] = Field(
+        default_factory=list, max_length=len(ANALYZED_METRICS)
+    )
+    # Czy dołączyć do paczki LLM uzasadnienia decyzji AI (zwiększa rozmiar).
+    include_reasons: bool = Field(default=False, strict=True)
+
+
+def _prepare_transaction_export(
+    request: Request, export: TransactionExportRequest,
+    start_date: date, end_date: date,
+) -> TransactionExportService:
+    """Sprawdza konfigurację eksportu i zwraca serwis eksportu.
+
+    W odróżnieniu od tabeli filtry nie muszą dotyczyć wybranych kolumn,
+    ale muszą należeć do znanych kolumn raportu.
+
+    :param request: Żądanie z aktywnym repozytorium bazy.
+    :param export: Konfiguracja eksportu.
+    :param start_date: Początek zakresu dat.
+    :param end_date: Koniec zakresu dat.
+    :return: Serwis eksportu gotowy do użycia.
+    :raises HTTPException: Z kodem 422 dla błędnej konfiguracji.
+    """
+    if end_date < start_date:
+        raise HTTPException(
+            status_code=422,
+            detail="Data końcowa nie może być wcześniejsza niż data początkowa.",
+        )
+    for column_name, selected_values in export.filters.items():
+        if column_name not in TRANSACTION_REPORT_COLUMNS and (
+            column_name != "signal_era"
+        ):
+            raise HTTPException(
+                status_code=422, detail="Filtr dotyczy nieznanej kolumny."
+            )
+        if len(selected_values) > 1000 or any(
+            len(value) > 255 for value in selected_values
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Filtr zawiera zbyt wiele lub zbyt długie wartości.",
+            )
+    return request.app.state.repository.transaction_export_service()
+
+
+def _run_transaction_export(action: Any) -> Any:
+    """Wykonuje eksport i zamienia błędy na odpowiedzi HTTP.
+
+    :param action: Funkcja bez argumentów wykonująca eksport.
+    :return: Wynik funkcji eksportu.
+    :raises HTTPException: 422 dla błędnych danych, 503 dla błędu bazy lub czcionki.
+    """
+    try:
+        return action()
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except MissingReportFontError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się wygenerować eksportu z MySQL.",
+        ) from error
 
 
 class PromptContentRequest(BaseModel):
@@ -5360,6 +5444,19 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def transaction_export_service(self) -> TransactionExportService:
+        """Tworzy serwis eksportu współdzielący filtry z tabelą transakcji.
+
+        :return: Serwis eksportu PDF i paczki dla LLM.
+        """
+        return TransactionExportService(
+            self.database_settings,
+            column_definitions=TRANSACTION_REPORT_COLUMNS,
+            static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
+            expression_for=_transaction_report_expression,
+            legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
+        )
+
     def fetch_transaction_report_options(self) -> dict[str, list[str]]:
         """Pobiera aktualne instrumenty, algorytmy i nazwy modeli AI.
 
@@ -5458,154 +5555,23 @@ class MarketDataRepository:
             raise ValueError(
                 "Numer świecy można podać tylko dla kolumny wybranej minuty."
             )
-        conditions = ["s.`datetime` >= %s", "s.`datetime` < %s"]
-        query_values: list[Any] = [start_date, end_exclusive]
-        if not include_pending_results:
-            # Backend: wartość 20 min jest zapisywana jednorazowo po dojrzeniu
-            # okna sygnału; do tego czasu kolumna pozostaje NULL.
-            conditions.append("p.`100zl_deal_20` IS NOT NULL")
-
-        for column_name, selected_values in filters.items():
-            if not selected_values:
-                continue
-            if column_name == "verification_prompt_id":
-                prompt_conditions = []
-                selected_prompt_ids = []
-                for selected_value in selected_values:
-                    if selected_value == "__none__":
-                        prompt_conditions.append("ad.prompt_id IS NULL")
-                    elif selected_value.isdecimal() and int(selected_value) > 0:
-                        selected_prompt_ids.append(int(selected_value))
-                    else:
-                        raise ValueError(
-                            "Nieprawidłowa wartość filtra: "
-                            "verification_prompt_id."
-                        )
-                if selected_prompt_ids:
-                    placeholders = ", ".join(
-                        ["%s"] * len(selected_prompt_ids)
-                    )
-                    prompt_conditions.append(
-                        f"ad.prompt_id IN ({placeholders})"
-                    )
-                    query_values.extend(selected_prompt_ids)
-                if prompt_conditions:
-                    conditions.append(
-                        "(" + " OR ".join(prompt_conditions) + ")"
-                    )
-                continue
-            if column_name == "signal_era":
-                selected_eras = set(selected_values)
-                allowed_eras = {
-                    value
-                    for value, _label in TRANSACTION_REPORT_STATIC_OPTIONS[
-                        "signal_era"
-                    ]
-                }
-                if not selected_eras.issubset(allowed_eras):
-                    raise ValueError(
-                        "Nieprawidłowa wartość filtra: signal_era."
-                    )
-                if not {"new", "legacy"}.issubset(selected_eras):
-                    era_conditions = []
-                    if "new" in selected_eras:
-                        era_conditions.append("s.id > %s")
-                        query_values.append(LEGACY_SIGNAL_MAX_ID)
-                    if "legacy" in selected_eras:
-                        era_conditions.append("s.id <= %s")
-                        query_values.append(LEGACY_SIGNAL_MAX_ID)
-                    if "old_dax40" in selected_eras:
-                        product_placeholders = ", ".join(
-                            ["%s"] * len(DAX40_SIGNAL_PRODUCT_NAMES)
-                        )
-                        era_conditions.append(
-                            "(s.product IN ("
-                            + product_placeholders
-                            + ") AND s.id <= %s)"
-                        )
-                        query_values.extend(DAX40_SIGNAL_PRODUCT_NAMES)
-                        query_values.append(LEGACY_DAX40_SIGNAL_MAX_ID)
-                    if era_conditions:
-                        conditions.append(
-                            "(" + " OR ".join(era_conditions) + ")"
-                        )
-                continue
-            definition = TRANSACTION_REPORT_COLUMNS[column_name]
-            expression = _transaction_report_expression(
-                column_name, definition
+        conditions, query_values = build_date_conditions(
+            start_date, end_exclusive, include_pending_results
+        )
+        filter_conditions, filter_values = (
+            build_transaction_filter_conditions(
+                filters,
+                column_definitions=TRANSACTION_REPORT_COLUMNS,
+                static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
+                expression_for=_transaction_report_expression,
+                legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
             )
-            filter_type = definition["filter"]
-            allowed_options = TRANSACTION_REPORT_STATIC_OPTIONS.get(
-                column_name
-            )
-            if allowed_options is not None:
-                allowed_values = {
-                    value for value, _label in allowed_options
-                }
-                if any(value not in allowed_values for value in selected_values):
-                    raise ValueError(
-                        f"Nieprawidłowa wartość filtra: {column_name}."
-                    )
-
-            if filter_type == "exact":
-                placeholders = ", ".join(["%s"] * len(selected_values))
-                conditions.append(f"{expression} IN ({placeholders})")
-                query_values.extend(selected_values)
-            elif filter_type == "sign":
-                sign_conditions = []
-                if "positive" in selected_values:
-                    sign_conditions.append(f"{expression} >= 0")
-                if "negative" in selected_values:
-                    sign_conditions.append(f"{expression} < 0")
-                if sign_conditions:
-                    conditions.append(
-                        "(" + " OR ".join(sign_conditions) + ")"
-                    )
-            elif filter_type == "range":
-                range_conditions = []
-                for selected_value in selected_values:
-                    if selected_value == "21+":
-                        range_conditions.append(f"{expression} >= %s")
-                        query_values.append(21)
-                    elif selected_value == "0":
-                        range_conditions.append(f"{expression} = %s")
-                        query_values.append(0)
-                    else:
-                        try:
-                            lower_bound, upper_bound = (
-                                int(bound)
-                                for bound in selected_value.split("-", 1)
-                            )
-                        except (TypeError, ValueError) as error:
-                            raise ValueError(
-                                f"Nieprawidłowy zakres filtra: {column_name}."
-                            ) from error
-                        range_conditions.append(
-                            f"{expression} BETWEEN %s AND %s"
-                        )
-                        query_values.extend((lower_bound, upper_bound))
-                if range_conditions:
-                    conditions.append(
-                        "(" + " OR ".join(range_conditions) + ")"
-                    )
+        )
+        conditions.extend(filter_conditions)
+        query_values.extend(filter_values)
 
         where_clause = "WHERE " + " AND ".join(conditions)
-        from_clause = """
-            FROM signals AS s
-            JOIN `transactions` AS t ON t.signal_id = s.id
-            LEFT JOIN signal_potention AS p ON p.signal_id = s.id
-            LEFT JOIN (
-                SELECT current_decision.*
-                FROM ai_decisions AS current_decision
-                JOIN (
-                    SELECT transaction_id, MAX(`version`) AS latest_version
-                    FROM ai_decisions
-                    GROUP BY transaction_id
-                ) AS latest
-                    ON latest.transaction_id = current_decision.transaction_id
-                    AND latest.latest_version = current_decision.`version`
-            ) AS ad ON ad.transaction_id = t.id
-        """
+        from_clause = TRANSACTION_REPORT_FROM_CLAUSE
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
@@ -9724,6 +9690,104 @@ def filtered_transaction_report(
         content="\n".join(report_lines),
         media_type="text/tab-separated-values; charset=utf-8",
     )
+
+
+@app.get("/api/reports/transactions/export/catalog", response_class=Response)
+def transaction_export_catalog() -> Response:
+    """Udostępnia listę wymiarów grupowania i analizowanych wartości.
+
+    :return: TSV z wierszami "dimension|metric", kluczem, etykietą i kolorem.
+    """
+    lines = [
+        "\t".join(("dimension", key, quote(item.label, safe=""), ""))
+        for key, item in GROUPING_DIMENSIONS.items()
+    ]
+    lines.extend(
+        "\t".join(("metric", key, quote(item.label, safe=""), item.color))
+        for key, item in ANALYZED_METRICS.items()
+    )
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.post("/api/reports/transactions/export/count", response_class=Response)
+def transaction_export_count(
+    request: Request,
+    export: TransactionExportRequest,
+    start_date: date,
+    end_date: date,
+) -> Response:
+    """Zlicza rekordy, które trafią do raportu, według filtrów tabeli.
+
+    :param request: Żądanie z aktywnym repozytorium bazy.
+    :param export: Filtry i ustawienia raportu.
+    :param start_date: Początek włącznego zakresu dat sygnału.
+    :param end_date: Koniec włącznego zakresu dat sygnału.
+    :return: Tekst "liczba_transakcji<TAB>liczba_sygnałów".
+    :raises HTTPException: Z kodem 422 dla błędnej konfiguracji lub 503 dla błędu MySQL.
+    """
+    service = _prepare_transaction_export(request, export, start_date, end_date)
+    transaction_count, signal_count = _run_transaction_export(
+        lambda: service.count_records(start_date, end_date, export.filters)
+    )
+    return Response(
+        content=f"{transaction_count}\t{signal_count}",
+        media_type="text/plain; charset=utf-8",
+    )
+
+
+@app.post("/api/reports/transactions/export/pdf", response_class=Response)
+def transaction_export_pdf(
+    request: Request,
+    export: TransactionExportRequest,
+    start_date: date,
+    end_date: date,
+) -> Response:
+    """Generuje raport PDF ze statystykami grup transakcji.
+
+    :param request: Żądanie z aktywnym repozytorium bazy.
+    :param export: Filtry, grupowanie i analizowane wartości.
+    :param start_date: Początek włącznego zakresu dat sygnału.
+    :param end_date: Koniec włącznego zakresu dat sygnału.
+    :return: Plik PDF.
+    :raises HTTPException: Z kodem 422 dla błędnej konfiguracji lub 503 dla błędu bazy.
+    """
+    service = _prepare_transaction_export(request, export, start_date, end_date)
+    content = _run_transaction_export(
+        lambda: service.build_pdf(
+            start_date, end_date, export.filters,
+            export.group_by, export.metrics,
+        )
+    )
+    return Response(content=content, media_type="application/pdf")
+
+
+@app.post("/api/reports/transactions/export/llm", response_class=Response)
+def transaction_export_llm(
+    request: Request,
+    export: TransactionExportRequest,
+    start_date: date,
+    end_date: date,
+) -> Response:
+    """Generuje paczkę ZIP z danymi do analizy przez model LLM.
+
+    :param request: Żądanie z aktywnym repozytorium bazy.
+    :param export: Filtry, grupowanie i analizowane wartości.
+    :param start_date: Początek włącznego zakresu dat sygnału.
+    :param end_date: Koniec włącznego zakresu dat sygnału.
+    :return: Plik ZIP (README, transactions, summary, columns).
+    :raises HTTPException: Z kodem 422 dla błędnej konfiguracji lub 503 dla błędu bazy.
+    """
+    service = _prepare_transaction_export(request, export, start_date, end_date)
+    content = _run_transaction_export(
+        lambda: service.build_llm_archive(
+            start_date, end_date, export.filters,
+            export.group_by, export.metrics, export.include_reasons,
+        )
+    )
+    return Response(content=content, media_type="application/zip")
 
 
 @app.get("/api/candles/gaps", response_class=Response)

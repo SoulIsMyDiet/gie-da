@@ -64,6 +64,7 @@ add_executable(gieda WIN32
     src/pages/reports/CandleGapsPage.cpp
     src/pages/reports/SignalsPage.cpp
     src/pages/reports/TransactionsPage.cpp
+    src/pages/reports/TransactionReportDialog.cpp
     src/pages/reports/PromptRegistryPage.cpp
     src/stockmarket/StockPriceMonitor.cpp
     src/stockmarket/CandlePromptContextBuilder.cpp
@@ -95,6 +96,8 @@ target_include_directories(gieda PRIVATE
 )
 target_link_libraries(gieda PRIVATE
     comctl32
+    comdlg32
+    shell32
     winmm
     winhttp
 )

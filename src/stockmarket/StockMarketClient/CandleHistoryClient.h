@@ -42,6 +42,36 @@ struct CandleReportEntry {
 };
 
 /**
+ * Opisuje jeden wymiar grupowania lub analizowaną wartość eksportu raportu.
+ */
+struct TransactionExportOption {
+    std::string key;
+    std::string label;
+    // Kolor wartości w formacie #RRGGBB; pusty dla wymiarów grupowania.
+    std::string color;
+};
+
+/**
+ * Katalog wymiarów grupowania i analizowanych wartości udostępniany przez API.
+ */
+struct TransactionExportCatalog {
+    std::vector<TransactionExportOption> dimensions;
+    std::vector<TransactionExportOption> metrics;
+};
+
+/**
+ * Konfiguracja eksportu raportu transakcji (PDF lub paczka dla LLM).
+ */
+struct TransactionExportConfig {
+    std::string startDate;
+    std::string endDate;
+    std::map<std::string, std::vector<std::string>> filters;
+    std::vector<std::string> groupBy;
+    std::vector<std::string> metrics;
+    bool includeReasons = false;
+};
+
+/**
  * Przechowuje wartość i polską etykietę opcji filtra raportu transakcji.
  */
 struct TransactionReportFilterOption {
@@ -541,6 +571,47 @@ public:
         int candleMinute,
         bool includePendingResults,
         TransactionReportPage& report,
+        std::string& error);
+
+    /**
+     * Pobiera katalog wymiarów grupowania i analizowanych wartości eksportu.
+     * @param catalog Otrzymuje wymiary i wartości z etykietami oraz kolorami.
+     * @param error Otrzymuje opis błędu transportu lub formatu odpowiedzi.
+     * @return true, jeśli API zwróciło poprawny katalog.
+     * @throws std::bad_alloc Gdy nie można przydzielić pamięci na odpowiedź.
+     */
+    static bool fetchTransactionExportCatalog(
+        TransactionExportCatalog& catalog,
+        std::string& error);
+
+    /**
+     * Zlicza rekordy, które trafią do eksportu (wszystkie strony, bez rekordów w toku).
+     * @param config Zakres dat i filtry raportu.
+     * @param transactionCount Otrzymuje liczbę transakcji.
+     * @param signalCount Otrzymuje liczbę unikalnych sygnałów.
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli API zwróciło poprawne liczności.
+     * @throws std::bad_alloc Gdy nie można przydzielić pamięci na żądanie.
+     */
+    static bool countTransactionExport(
+        const TransactionExportConfig& config,
+        std::size_t& transactionCount,
+        std::size_t& signalCount,
+        std::string& error);
+
+    /**
+     * Pobiera gotowy plik eksportu raportu transakcji.
+     * @param config Konfiguracja raportu.
+     * @param llmArchive true dla paczki ZIP dla LLM, false dla raportu PDF.
+     * @param content Otrzymuje bajty pliku.
+     * @param error Otrzymuje opis błędu wraz ze szczegółami z API.
+     * @return true, jeśli plik pobrano w całości.
+     * @throws std::bad_alloc Gdy nie można przydzielić pamięci na plik.
+     */
+    static bool downloadTransactionExport(
+        const TransactionExportConfig& config,
+        bool llmArchive,
+        std::string& content,
         std::string& error);
 
     /**

@@ -102,6 +102,13 @@ private:
     void generateReport(bool closeFilterLists = true);
 
     /**
+     * Otwiera okno generatora raportów PDF i CSV dla bieżących filtrów.
+     * @return Brak (wyniki są zapisywane do plików wybranych przez użytkownika).
+     * @throws std::bad_alloc Gdy nie można przydzielić pamięci na filtry.
+     */
+    void openReportGenerator();
+
+    /**
      * Pobiera aktualne opcje i pokazuje listę dla wskazanego filtra.
      * @param filterIndex Indeks pola w konfiguracji przycisków raportu.
      * @return true, jeśli pobrano i pokazano listę opcji.
@@ -147,6 +154,8 @@ private:
         POINT point, std::string& signalId) const;
 
     HWND parent_ = nullptr;
+    HINSTANCE instance_ = nullptr;
+    HWND reportGeneratorButton_ = nullptr;
     HWND fromDateLabel_ = nullptr;
     HWND fromDatePicker_ = nullptr;
     HWND toDateLabel_ = nullptr;
