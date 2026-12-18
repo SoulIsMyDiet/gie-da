@@ -118,6 +118,12 @@ zapisane w `signal_potention`, a przycisk salda minuty odczytuje odpowiednie
 Paginacja raportów pokazuje bieżącą i łączną liczbę stron. Kolumna
 `signal_potention.average_spread` nie jest podsumowywana, a
 `transactions.true_spread` ma wiersz podsumowania ze średnią.
+Kolumna „TP / SL / TP-SL” (`tp_sl_distance`) to jedna pozycja z trzema
+odległościami liczonymi z `open_price`, `take_profit_price` i
+`stop_loss_price`: |wejście−TP|, |wejście−SL| i |TP−SL|. Jednostkę wyznacza
+instrument (`transaction_pip_distance.py`): pips dla EUR/USD, USD/MXN (0,0001)
+i USD/JPY (0,01), punkty dla GER30 i ES, a dla XAU/USD i BTC/USD różnica w USD,
+bo nie ma tam jednej konwencji pipsa. Brak ceny lub nieznany instrument daje „-”.
 Kolumna „Prompt weryfikujący” pokazuje historyczne `ai_decisions.prompt_id`,
 a filtr wielokrotnego wyboru przyjmuje również pozycję „Brak promptu”.
 Kolumna ma jedną jednostkę szerokości; w każdym wierszu mieści się

@@ -38,6 +38,11 @@ from transaction_report_catalog import (  # noqa: E402
 )
 from transaction_report_pdf import MissingReportFontError  # noqa: E402
 from transaction_report_service import TransactionExportService  # noqa: E402
+from transaction_pip_distance import (  # noqa: E402
+    TP_SL_DISTANCE_COLUMN_KEY,
+    TP_SL_DISTANCE_RAW_SQL,
+    format_raw_price_distances,
+)
 from transaction_start_time import (  # noqa: E402
     DAX40_SIGNAL_PRODUCT_NAMES,
     LEGACY_DAX40_SIGNAL_MAX_ID,
@@ -233,12 +238,19 @@ TRANSACTION_REPORT_COLUMNS = {
         "weight": 4,
         "filter": "exact",
     },
+    # Jedna kolumna z trzema powiązanymi wartościami; tekst składa Python.
+    TP_SL_DISTANCE_COLUMN_KEY: {
+        "expression": TP_SL_DISTANCE_RAW_SQL,
+        "summary": None,
+        "weight": 8,
+        "filter": "none",
+    },
 }
 
 TRANSACTION_REPORT_STATIC_OPTIONS = {
     "signal_era": [
         ("new", "Nowe"),
-        ("legacy", "Legacy"),
+        ("legacy", "Legacy (12 Data)"),
         ("old_dax40", "Stare DAX 40"),
     ],
     "signal_status": [("long", "Long"), ("short", "Short")],
@@ -423,6 +435,24 @@ def _format_transaction_report_value(value: Any) -> str:
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d %H:%M:%S.%f")
     return str(value)
+
+
+# Backend
+def _format_transaction_report_cell(column_name: str, value: Any) -> str:
+    """Formatuje komórkę tabeli zależnie od kolumny raportu.
+
+    :param column_name: Klucz kolumny raportu.
+    :param value: Wartość zwrócona przez MySQL dla tej kolumny.
+    :return: Tekst komórki; "-" dla brakujących wartości w kolumnach wyliczanych.
+    """
+    if column_name == TP_SL_DISTANCE_COLUMN_KEY:
+        return format_raw_price_distances(value)
+    if value is None and column_name in {
+        "average_saldo_20_minutes_100zl",
+        "average_saldo_60_minutes_100zl",
+    }:
+        return "-"
+    return _format_transaction_report_value(value)
 
 
 def _format_positive_signal_percentage(
@@ -5600,16 +5630,7 @@ class MarketDataRepository:
                 )
                 rows = [
                     [
-                        (
-                            "-"
-                            if value is None
-                            and column_name
-                            in {
-                                "average_saldo_20_minutes_100zl",
-                                "average_saldo_60_minutes_100zl",
-                            }
-                            else _format_transaction_report_value(value)
-                        )
+                        _format_transaction_report_cell(column_name, value)
                         for column_name, value in zip(columns, row[:-1])
                     ]
                     for row in database_rows[:page_size]

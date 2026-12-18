@@ -80,7 +80,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 30> reportColumns{{
+const std::array<ReportColumnDefinition, 31> reportColumns{{
     {"product", L"Instrument", 2, false},
     {"algorithm_name", L"Algorytm", 4, true},
     {"signal_status", L"Status sygnału", 2, false},
@@ -114,6 +114,7 @@ const std::array<ReportColumnDefinition, 30> reportColumns{{
     {averageSaldo60ValueColumnKey,
      L"Wartość średniego salda (60 min)", 2, false, false},
     {selectedCandleBalanceColumnKey, L"Saldo wybranej minuty", 4, false, false},
+    {"tp_sl_distance", L"TP / SL / TP-SL", 8, false, false},
 }};
 
 constexpr std::size_t reportColumnCount = reportColumns.size();
@@ -420,7 +421,7 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
             !isLegacy &&
             reportColumns[index].key == selectedCandleBalanceColumnKey;
         const wchar_t* label = isLegacy
-            ? L"Legacy"
+            ? L"Legacy (12 Data)"
             : reportColumns[index].label;
         const DWORD buttonStyle = isCandleMinuteButton
             ? BS_PUSHBUTTON | BS_MULTILINE

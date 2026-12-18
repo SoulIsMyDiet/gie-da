@@ -995,7 +995,7 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     ) in response_text
     assert "ai_decision_reason_msg" not in response_text
     assert "signal_era\tnew\tNowe" in response_text
-    assert "signal_era\tlegacy\tLegacy" in response_text
+    assert "signal_era\tlegacy\tLegacy%20%2812%20Data%29" in response_text
     assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text
     assert (
         "verification_prompt_id\t__none__\tBrak%20promptu"
