@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote
 from unittest.mock import Mock, patch
 
 import pytest
@@ -20,6 +21,34 @@ os.environ.setdefault("MYSQL_DATABASE", "test")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app  # noqa: E402
+
+
+def test_transaction_export_catalog_uses_consistent_metric_labels() -> None:
+    """Udostępnia nowe etykiety metryk używane w generatorze i raporcie PDF."""
+    catalog_lines = app.transaction_export_catalog().body.decode("utf-8").splitlines()
+    metrics = {
+        key: unquote(label)
+        for kind, key, label, _color in (
+            line.split("\t") for line in catalog_lines
+        )
+        if kind == "metric"
+    }
+
+    assert {
+        "deal_20": "Wartość najwyższego sygnału na interwale 20 min",
+        "deal_60": "Wartość najwyższego sygnału na interwale 60 min",
+        "saldo_20_aggr_candles": "Najwyższe saldo sygnału (20 min)",
+        "saldo_60_aggr_candles": "Najwyższe saldo sygnału (60 min)",
+        "average_saldo_20_minutes_100zl": "Wartość średniego salda (20 min)",
+        "average_saldo_60_minutes_100zl": "Wartość średniego salda (60 min)",
+    } == {key: metrics[key] for key in (
+        "deal_20",
+        "deal_60",
+        "saldo_20_aggr_candles",
+        "saldo_60_aggr_candles",
+        "average_saldo_20_minutes_100zl",
+        "average_saldo_60_minutes_100zl",
+    )}
 
 
 def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
