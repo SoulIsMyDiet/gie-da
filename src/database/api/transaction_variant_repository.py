@@ -162,21 +162,6 @@ def load_existing_variants(
     }
 
 
-def load_missing_candle_times(
-    cursor: Any, symbol: str, since_utc: datetime
-) -> list[datetime]:
-    """Czyta czasy świec oznaczonych jako brakujące (luki) od podanego czasu."""
-    cursor.execute(
-        """
-        SELECT candle_datetime_utc
-        FROM candle_gaps
-        WHERE symbol = %s AND status = 'missing' AND candle_datetime_utc >= %s
-        """,
-        (symbol, since_utc),
-    )
-    return [row[0] for row in cursor.fetchall()]
-
-
 def save_result(
     cursor: Any,
     transaction_id: int,
@@ -245,7 +230,7 @@ def list_transaction_ids_needing_work(
         cursor: Kursor MySQL.
         after_id: Zwracamy tylko identyfikatory większe od tej wartości.
         limit: Maksymalny rozmiar porcji.
-        retry_failed: Czy dołączyć transakcje z wariantami error/candle_gap/no_candles.
+        retry_failed: Czy dołączyć transakcje z wariantami error/no_candles.
 
     Returns:
         Identyfikatory rosnąco.
@@ -258,7 +243,7 @@ def list_transaction_ids_needing_work(
                 AND (
                     v.simulation_status = 'error'
                     OR (v.simulation_status = 'no_data'
-                        AND v.status_reason IN ('candle_gap', 'no_candles'))
+                        AND v.status_reason = 'no_candles')
                 )
         )
         """

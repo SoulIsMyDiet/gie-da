@@ -161,7 +161,7 @@ class TransactionVariantService:
         Args:
             cursor: Kursor MySQL.
             sources: Transakcje źródłowe (nie są modyfikowane).
-            retry_failed: Czy ponawiać warianty ze statusem error/candle_gap.
+            retry_failed: Czy ponawiać warianty ze statusem error/no_candles.
 
         Returns:
             Liczniki przebiegu.
@@ -189,9 +189,9 @@ class TransactionVariantService:
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         for product, items in work.items():
-            candles, gaps = self._load_market_data(cursor, product, items)
+            candles = self._load_market_data(cursor, product, items)
             for source, variant in items:
-                result = simulate_variant(source, variant, candles, gaps)
+                result = simulate_variant(source, variant, candles)
                 repository.save_result(
                     cursor, source.transaction_id, variant, result, now
                 )
@@ -219,8 +219,8 @@ class TransactionVariantService:
         cursor: Any,
         product: str,
         items: Sequence[tuple[SourceTransaction, VariantDefinition]],
-    ) -> tuple[list[MarketCandle], list[datetime]]:
-        """Pobiera raz na instrument świece i luki potrzebne do symulacji."""
+    ) -> list[MarketCandle]:
+        """Pobiera raz na instrument świece potrzebne do symulacji."""
         needing_candles = [
             source
             for source, _variant in items
@@ -228,17 +228,15 @@ class TransactionVariantService:
             and source.opened_at_utc is not None
         ]
         if not needing_candles:
-            return [], []
+            return []
         earliest = min(scan_start_utc(source) for source in needing_candles)
         fetched = TransactionTracker._fetch_historical_candles(
             cursor, product, earliest
         )
-        candles = [
+        return [
             MarketCandle(as_utc_naive(candle.datetime), candle.high, candle.low)
             for candle in fetched
         ]
-        gaps = repository.load_missing_candle_times(cursor, product, earliest)
-        return candles, gaps
 
     def backfill_batch(
         self, cursor: Any, transaction_ids: Sequence[int], retry_failed: bool

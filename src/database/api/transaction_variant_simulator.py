@@ -26,7 +26,7 @@ STATUS_NO_DATA = "no_data"
 STATUS_ERROR = "error"
 
 # Przyczyny braku danych, które mogą zniknąć po uzupełnieniu historii świec.
-RETRIABLE_REASONS = frozenset({"candle_gap", "no_candles"})
+RETRIABLE_REASONS = frozenset({"no_candles"})
 
 
 @dataclass(frozen=True)
@@ -114,15 +114,14 @@ def simulate_variant(
     source: SourceTransaction,
     variant: VariantDefinition,
     candles: Iterable[MarketCandle],
-    missing_candle_times: Iterable[datetime] = (),
 ) -> VariantResult:
     """Symuluje wariant przy użyciu reguł wspólnych z oryginalną transakcją.
 
     Args:
         source: Oryginalna transakcja (cena wejścia, spread, czas otwarcia).
         variant: Definicja wariantu (zmiany odległości TP/SL).
-        candles: Świece M1 instrumentu (UTC); kolejność dowolna.
-        missing_candle_times: Czasy świec oznaczonych jako brakujące (luki).
+        candles: Świece M1 instrumentu (UTC); kolejność dowolna. Tabela
+            candle_gaps jest celowo ignorowana (jak w oryginalnej symulacji).
 
     Returns:
         VariantResult. Gdy wyniku nie da się wiarygodnie policzyć, status to
@@ -170,7 +169,6 @@ def simulate_variant(
         ),
         key=lambda candle: candle.open_utc,
     )
-    gap_times = {as_utc_naive(moment) for moment in missing_candle_times}
     immediate = _opened_immediately(source)
     entry_candle_open = None if immediate else scan_start
 
@@ -181,9 +179,6 @@ def simulate_variant(
         )
         if decision.reason is None or decision.exit_price is None:
             continue
-        # Brakująca świeca przed wyjściem mogła zmienić wynik — nie zgadujemy.
-        if any(scan_start <= gap <= candle_open for gap in gap_times):
-            return result(STATUS_NO_DATA, "candle_gap")
         saldo = calculate_balance(
             source.direction, open_price, decision.exit_price, spread
         )

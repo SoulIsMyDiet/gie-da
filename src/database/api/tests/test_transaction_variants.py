@@ -188,13 +188,12 @@ def test_no_candles_for_closed_source_is_retriable_no_data():
     assert result.is_final is False
 
 
-def test_gap_before_exit_gives_no_data():
-    """Brakująca świeca przed wyjściem uniemożliwia wiarygodny wynik."""
+def test_missing_candle_before_exit_does_not_block_result():
+    """Wpisy z candle_gaps są ignorowane, tak jak w oryginalnej symulacji."""
     candles = [MarketCandle(T0 + timedelta(minutes=2), Decimal("120"), Decimal("100"))]
-    result = simulate_variant(
-        _source(), _variant("safe"), candles, [T0 + timedelta(minutes=1)]
-    )
-    assert result.status_reason == "candle_gap"
+    result = simulate_variant(_source(), _variant("safe"), candles)
+    assert result.simulation_status == "closed"
+    assert result.status_reason is None
 
 
 def test_missing_prices_give_final_no_data():

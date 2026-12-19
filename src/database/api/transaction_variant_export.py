@@ -48,7 +48,7 @@ VARIANT_COLUMNS: tuple[tuple[str, str, str, str], ...] = (
     ("take_profit_distance", _pick("ABS(t.take_profit_price - t.open_price)", "ABS(v.take_profit_price - t.open_price)"), "decimal", "Odległość TP od wejścia (punkty ceny)."),
     ("stop_loss_distance", _pick("ABS(t.stop_loss_price - t.open_price)", "ABS(v.stop_loss_price - t.open_price)"), "decimal", "Odległość SL od wejścia (punkty ceny)."),
     ("simulation_status", _pick("t.transaction_status", "COALESCE(v.simulation_status, 'no_data')"), "text", "awaiting, in progress, closed, canceled, no_data (brak danych/wyniku) lub error. no_data NIE jest zerem."),
-    ("status_reason", _pick("NULL", "v.status_reason"), "text", "Przyczyna braku wyniku (np. candle_gap, no_candles, invalid_levels)."),
+    ("status_reason", _pick("NULL", "v.status_reason"), "text", "Przyczyna braku wyniku (np. no_candles, invalid_levels)."),
     ("exit_reason", _pick("CASE WHEN t.transaction_status = 'closed' THEN CASE WHEN t.transaction_saldo > 0 THEN 'take_profit' WHEN t.transaction_saldo < 0 THEN 'stop_loss' END END", "v.exit_reason"), "text", "take_profit lub stop_loss; dla oryginału wnioskowane ze znaku salda."),
     ("same_candle_conflict", _pick("NULL", "v.same_candle_conflict"), "boolean", "1, gdy jedna świeca M1 objęła TP i SL (przyjęto SL, jak w oryginalnych regułach)."),
     ("time_from_open_to_close", _pick("t.time_from_open_to_close", "v.time_from_open_to_close"), "integer", "Czas od otwarcia do zamknięcia (minuty); puste, gdy niezamknięta."),

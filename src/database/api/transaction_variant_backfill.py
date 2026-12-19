@@ -195,7 +195,7 @@ def run_backfill(
         connection: Otwarte połączenie MySQL (autocommit wyłączony).
         batch_size: Liczba transakcji w jednej porcji.
         pause_seconds: Pauza między porcjami (oddech dla aplikacji).
-        retry_failed: Czy ponawiać warianty error/candle_gap/no_candles.
+        retry_failed: Czy ponawiać warianty error/no_candles.
         service: Serwis wariantów (do podmiany w testach).
 
     Returns:
@@ -264,7 +264,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--retry-failed",
         action="store_true",
-        help="ponów warianty ze statusem error, candle_gap i no_candles",
+        help="ponów warianty ze statusem error i no_candles",
     )
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--pause", type=float, default=DEFAULT_PAUSE_SECONDS)
