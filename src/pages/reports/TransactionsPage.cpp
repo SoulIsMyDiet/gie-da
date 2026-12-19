@@ -132,6 +132,19 @@ bool isAverageSaldoValueColumn(std::string_view columnKey) {
 }
 
 /**
+ * Liczy kolumny wartości średniego salda w aktualnie zastosowanym raporcie.
+ * Tyle samo pól podsumowania zajmują sumy, a po nich procenty ŚREDNIO.
+ * @param columnKeys Klucze kolumn zastosowanych w raporcie.
+ * @return Liczba kolumn wartości średniego salda.
+ */
+std::size_t countAverageSaldoValueColumns(
+    const std::vector<std::string>& columnKeys) {
+    return static_cast<std::size_t>(std::count_if(
+        columnKeys.begin(), columnKeys.end(),
+        [](const std::string& key) { return isAverageSaldoValueColumn(key); }));
+}
+
+/**
  * Konwertuje tekst UTF-8 z API do tekstu Unicode używanego przez Windows.
  * @param text Tekst źródłowy w UTF-8.
  * @param convertedText Otrzymuje tekst Unicode.
@@ -850,12 +863,22 @@ bool TransactionsPage::findSignalIdLink(
         const std::string& columnKey = appliedColumns_[index];
         if (isAverageSaldoValueColumn(columnKey)) {
             const std::size_t summaryIndex =
-                appliedColumns_.size() + 3 + additionalSummaryIndex++;
+                appliedColumns_.size() + 3 + additionalSummaryIndex;
             if (
                 summaryIndex < report_.summary.size() &&
                 !report_.summary[summaryIndex].empty()) {
                 ++summaryPartCount;
             }
+            const std::size_t percentageIndex =
+                appliedColumns_.size() + 3 +
+                countAverageSaldoValueColumns(appliedColumns_) +
+                additionalSummaryIndex;
+            if (
+                percentageIndex < report_.summary.size() &&
+                !report_.summary[percentageIndex].empty()) {
+                ++summaryPartCount;
+            }
+            ++additionalSummaryIndex;
         }
         if (
             (columnKey == "deal_20" &&
@@ -1305,7 +1328,14 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
 
         if (isAverageSaldoValueColumn(columnKey)) {
             const std::size_t summaryIndex =
-                appliedColumns_.size() + 3 + additionalSummaryIndex++;
+                appliedColumns_.size() + 3 + additionalSummaryIndex;
+            const std::size_t averagePercentageIndex =
+                appliedColumns_.size() + 3 +
+                countAverageSaldoValueColumns(appliedColumns_) +
+                additionalSummaryIndex;
+            ++additionalSummaryIndex;
+            const bool isTwentyMinuteValue =
+                columnKey == averageSaldo20ValueColumnKey;
             if (
                 summaryIndex < report_.summary.size() &&
                 !report_.summary[summaryIndex].empty()) {
@@ -1324,13 +1354,42 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
                         ? L""
                         : extraValue.substr(firstValueCharacter);
                 }
-                const bool isTwentyMinuteValue =
-                    columnKey == averageSaldo20ValueColumnKey;
                 summaryParts.push_back({
                     isTwentyMinuteValue
                         ? L"Wart. średni. salda (20 min) (suma)"
                         : L"Wart. średni. salda (60 min) (suma)",
                     std::move(extraValue),
+                    isTwentyMinuteValue
+                        ? summary20MinuteColor
+                        : summary60MinuteColor});
+            }
+
+            // Front: procent dodatnich sygnałów ŚREDNIO (znak średniego salda).
+            if (
+                averagePercentageIndex < report_.summary.size() &&
+                !report_.summary[averagePercentageIndex].empty()) {
+                std::wstring percentageValue;
+                if (!convertUtf8ToWide(
+                        report_.summary[averagePercentageIndex],
+                        percentageValue)) {
+                    percentageValue = L"Nieprawidłowy tekst";
+                }
+                const std::size_t percentPosition =
+                    percentageValue.find(L'%');
+                if (percentPosition != std::wstring::npos) {
+                    percentageValue =
+                        percentageValue.substr(0, percentPosition);
+                    if (!percentageValue.empty() &&
+                        percentageValue.front() == L'+') {
+                        percentageValue.erase(percentageValue.begin());
+                    }
+                    percentageValue += L'%';
+                }
+                summaryParts.push_back({
+                    isTwentyMinuteValue
+                        ? L"Procent dodatnich sygnałów ŚREDNIO (20 min)"
+                        : L"Procent dodatnich sygnałów ŚREDNIO (60 min)",
+                    std::move(percentageValue),
                     isTwentyMinuteValue
                         ? summary20MinuteColor
                         : summary60MinuteColor});
@@ -1342,11 +1401,11 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         COLORREF profitabilityColor = defaultSummaryColor;
         if (columnKey == "deal_20") {
             profitabilitySummary = &report_.signalStatusSummary;
-            profitabilityLabel = L"Procent dodatnich sygnałów (20 min)";
+            profitabilityLabel = L"Procent dodatnich sygnałów MAX (20 min)";
             profitabilityColor = summary20MinuteColor;
         } else if (columnKey == "deal_60") {
             profitabilitySummary = &report_.signalStatus60Summary;
-            profitabilityLabel = L"Procent dodatnich sygnałów (60 min)";
+            profitabilityLabel = L"Procent dodatnich sygnałów MAX (60 min)";
             profitabilityColor = summary60MinuteColor;
         } else if (columnKey == "transaction_100zl_deal") {
             profitabilitySummary = &report_.transactionStatusSummary;

@@ -241,6 +241,77 @@ def test_status_columns_do_not_request_percentages_without_value_columns() -> No
     connection.close.assert_called_once()
 
 
+def test_average_percentage_is_counted_separately_for_both_intervals() -> None:
+    """Procent ŚREDNIO bierze znak średniego salda, a MAX zostaje bez zmian."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("1", "2", "3", "4", 1)]
+    cursor.fetchone.return_value = (
+        Decimal("10"), Decimal("1"), Decimal("20"), Decimal("2"),
+        3, 1, 1, 3,
+        Decimal("5"), Decimal("6"),
+        2, 1,
+        0, 0,
+    )
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        _rows, summary, _next, _pages = repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            [
+                "deal_20",
+                "average_saldo_20_minutes_100zl",
+                "deal_60",
+                "average_saldo_60_minutes_100zl",
+            ],
+            {},
+        )
+
+    summary_query = cursor.execute.call_args_list[1].args[0]
+    assert "p.average_saldo_20_minutes > 0 THEN s.id END" in summary_query
+    assert "p.average_saldo_20_minutes < 0 THEN s.id END" in summary_query
+    assert "p.average_saldo_60_minutes > 0 THEN s.id END" in summary_query
+    assert "p.average_saldo_60_minutes < 0 THEN s.id END" in summary_query
+    assert "p.`100zl_deal_20` > 0 THEN s.id END" in summary_query
+    assert summary[4] == "+75.00% / -25.00%"
+    assert summary[6] == "+25.00% / -75.00%"
+    assert summary[9] == "+66.67% / -33.33%"
+    assert summary[10] == "-"
+
+
+def test_average_percentage_uses_all_filtered_rows_not_only_current_page() -> None:
+    """Podsumowanie nie ma LIMIT/OFFSET i używa tych samych filtrów co tabela."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("EUR/USD", Decimal("1"), 25)] * 11
+    cursor.fetchone.return_value = (Decimal("3"), Decimal("1"), 5, 0)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        _rows, summary, has_next_page, page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                1,
+                ["product", "average_saldo_20_minutes_100zl"],
+                {"product": ["EUR/USD"]},
+            )
+        )
+
+    data_query, data_values = cursor.execute.call_args_list[0].args
+    summary_query, summary_values = cursor.execute.call_args_list[1].args
+    assert "s.product IN (%s)" in summary_query
+    assert "LIMIT" not in summary_query
+    assert summary_values == data_values[:-2]
+    assert summary[-1] == "+100.00% / -0.00%"
+
+
 def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
     """Używa zakresu dat i filtrów parametryzowanych, a podsumowanie liczy dla całości."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
@@ -410,6 +481,10 @@ def test_report_converts_average_balances_and_summarizes_all_filtered_rows() -> 
         Decimal("0.00000"),
         Decimal("0.00000"),
         Decimal("0.00000"),
+        1,
+        1,
+        0,
+        0,
     )
 
     with patch("app.mysql.connector.connect", return_value=connection):
@@ -458,10 +533,26 @@ def test_report_converts_average_balances_and_summarizes_all_filtered_rows() -> 
         "",
         "Suma: 0.00000",
         "Suma: 0.00000",
+        "+50.00% / -50.00%",
+        "-",
     ]
     assert not has_next_page
     assert page_count == 1
     connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "positive, negative, expected",
+    [
+        (2, 1, "+66.67% / -33.33%"),
+        (5, 0, "+100.00% / -0.00%"),
+        (0, 4, "+0.00% / -100.00%"),
+        (0, 0, "-"),
+    ],
+)
+def test_positive_percentage_formula(positive, negative, expected) -> None:
+    """Wzór pomija zera i NULL (nie wchodzą do liczników) oraz daje '-' bez danych."""
+    assert app._format_positive_signal_percentage(positive, negative) == expected
 
 
 def test_report_shows_dash_when_no_average_balance_values_are_available() -> None:
@@ -472,7 +563,7 @@ def test_report_shows_dash_when_no_average_balance_values_are_available() -> Non
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [(None, 1)]
-    cursor.fetchone.return_value = (None, None)
+    cursor.fetchone.return_value = (None, None, 0, 0)
 
     with patch("app.mysql.connector.connect", return_value=connection):
         rows, summary, _, _ = repository.fetch_transaction_report_page(
@@ -484,7 +575,7 @@ def test_report_shows_dash_when_no_average_balance_values_are_available() -> Non
         )
 
     assert rows == [["-"]]
-    assert summary == ["Średnia: -", "", "", "", "Suma: -"]
+    assert summary == ["Średnia: -", "", "", "", "Suma: -", "-"]
 
 
 def test_report_rejects_missing_or_out_of_range_candle_minute() -> None:
@@ -817,7 +908,7 @@ def test_report_endpoint_accepts_average_balance_column_combinations(
 def test_report_summary_length_matches_the_cpp_client_contract(
     columns: list[str],
 ) -> None:
-    """Podsumowanie ma columns + 3 statusy + po jednej sumie na kolumnę 100 zł.
+    """Podsumowanie ma columns + 3 statusy + po sumie i procencie ŚREDNIO na kolumnę 100 zł.
 
     Klient C++ (CandleHistoryClient) sprawdza dokładnie taką liczbę pól;
     niezgodność kończyła się błędem "nieprawidłowe podsumowanie raportu".
@@ -833,6 +924,7 @@ def test_report_summary_length_matches_the_cpp_client_contract(
     aggregate_count = (
         sum(1 for d in definitions if d["summary"] is not None)
         + extra_sums
+        + 2 * extra_sums
         + 2 * sum(
             name in {"deal_20", "deal_60", "transaction_100zl_deal"}
             for name in columns
@@ -845,10 +937,13 @@ def test_report_summary_length_matches_the_cpp_client_contract(
             date(2026, 11, 1), date(2026, 11, 2), 0, columns, {}
         )
 
-    assert len(summary) == len(columns) + 3 + extra_sums
-    extra_values = summary[len(columns) + 3:]
+    assert len(summary) == len(columns) + 3 + 2 * extra_sums
+    extra_values = summary[len(columns) + 3:len(columns) + 3 + extra_sums]
     assert len(extra_values) == extra_sums
     assert all(value.startswith("Suma: ") for value in extra_values)
+    percentage_values = summary[len(columns) + 3 + extra_sums:]
+    assert len(percentage_values) == extra_sums
+    assert all(value.endswith("%") for value in percentage_values)
 
 
 def test_report_endpoint_returns_every_summary_field_for_value_columns() -> None:

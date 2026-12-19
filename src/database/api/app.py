@@ -475,6 +475,33 @@ def _format_positive_signal_percentage(
     return f"+{positive_percent:.2f}% / -{negative_percent:.2f}%"
 
 
+# Backend
+# Kolumny wartości średniego salda i surowe saldo, którego znak decyduje
+# o procencie dodatnich sygnałów ŚREDNIO. Nie używamy tu salda maksymalnego
+# ani wartości przeliczonej na 100 zł (obcięcie mogłoby zamienić mały
+# wynik na zero).
+AVERAGE_SIGNAL_BALANCE_EXPRESSIONS = {
+    "average_saldo_20_minutes_100zl": "p.average_saldo_20_minutes",
+    "average_saldo_60_minutes_100zl": "p.average_saldo_60_minutes",
+}
+
+
+def _signal_sign_count_expressions(balance_expression: str) -> list[str]:
+    """Buduje dwa wyrażenia SQL liczące sygnały dodatnie i ujemne.
+
+    Zera i NULL nie spełniają żadnego warunku, więc nie trafiają do wyniku.
+    Zliczanie po ``s.id`` chroni przed podwojeniem sygnału, który ma kilka
+    transakcji.
+
+    :param balance_expression: Kolumna salda, np. ``p.average_saldo_20_minutes``.
+    :return: Lista [liczba dodatnich, liczba ujemnych].
+    """
+    return [
+        f"COUNT(DISTINCT CASE WHEN {balance_expression} > 0 THEN s.id END)",
+        f"COUNT(DISTINCT CASE WHEN {balance_expression} < 0 THEN s.id END)",
+    ]
+
+
 def _transaction_report_expression(
     column_name: str, definition: dict[str, Any]
 ) -> str:
@@ -5656,7 +5683,7 @@ class MarketDataRepository:
                 ]
                 summary = [
                     ""
-                ] * (len(columns) + 3 + len(additional_aggregate_columns))
+                ] * (len(columns) + 3 + 2 * len(additional_aggregate_columns))
                 profitability_expression_indexes = {}
                 profitability_summary_indexes = {}
                 if "deal_20" in columns:
@@ -5714,6 +5741,30 @@ class MarketDataRepository:
                     )
                     summary_expressions.append(
                         f"{summary_type}({expression})"
+                    )
+                # Procent dodatnich sygnałów ŚREDNIO: osobne sloty po
+                # wszystkich sumach, liczone z samego średniego salda.
+                average_percentage_expression_indexes = []
+                for additional_index, (
+                    column_index,
+                    _summary_type,
+                    _expression,
+                ) in enumerate(additional_aggregate_columns):
+                    average_percentage_expression_indexes.append(
+                        (
+                            len(summary_expressions),
+                            len(columns)
+                            + 3
+                            + len(additional_aggregate_columns)
+                            + additional_index,
+                        )
+                    )
+                    summary_expressions.extend(
+                        _signal_sign_count_expressions(
+                            AVERAGE_SIGNAL_BALANCE_EXPRESSIONS[
+                                columns[column_index]
+                            ]
+                        )
                     )
                 if summary_expressions:
                     cursor.execute(
@@ -5777,6 +5828,19 @@ class MarketDataRepository:
                             summary[summary_index] = (
                                 _format_positive_signal_percentage(
                                     positive_count, negative_count
+                                )
+                            )
+                        for (
+                            expression_index,
+                            summary_index,
+                        ) in average_percentage_expression_indexes:
+                            summary[summary_index] = (
+                                _format_positive_signal_percentage(
+                                    int(aggregate_values[expression_index] or 0),
+                                    int(
+                                        aggregate_values[expression_index + 1]
+                                        or 0
+                                    ),
                                 )
                             )
                 return rows, summary, has_next_page, page_count
