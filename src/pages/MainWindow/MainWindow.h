@@ -13,6 +13,8 @@
 #include "ReportsPage.h"
 #include "SignalsPage.h"
 #include "TransactionsPage.h"
+#include "TransactionDetailsPage.h"
+#include "NavigationHistory.h"
 #include "PromptRegistryPage.h"
 #include "StockPriceMonitor.h"
 #include "TodoManager.hpp"
@@ -81,6 +83,36 @@ private:
     void closeAllViews();
 
     /**
+     * Podłącza obsługę nawigacji (Powrót, linki) do stron szczegółów.
+     */
+    void connectNavigationHandlers();
+
+    /**
+     * Ustala aktualne miejsce w aplikacji do zapamiętania przed przejściem.
+     * @param location Otrzymuje widok (lub pozostaje bez zmian).
+     * @return false, gdy aktualny widok nie należy do ścieżki Powrotu.
+     */
+    bool currentLocation(ViewLocation& location) const;
+
+    /**
+     * Zapamiętuje bieżący widok i otwiera szczegóły sygnału.
+     * @param signalId ID sygnału.
+     */
+    void openSignalDetails(const std::string& signalId);
+
+    /**
+     * Zapamiętuje bieżący widok i otwiera szczegóły transakcji.
+     * @param transactionId ID transakcji.
+     */
+    void openTransactionDetails(const std::string& transactionId);
+
+    /**
+     * Wraca do poprzedniego widoku z historii.
+     * @return false, gdy historia jest pusta lub widoku nie da się odtworzyć.
+     */
+    bool navigateBack();
+
+    /**
      * Otwiera stronę przypisaną do identyfikatora rejestru.
      */
     bool openView(int commandId);
@@ -143,6 +175,8 @@ private:
     CandleGapsPage candleGapsPage_;
     SignalsPage signalsPage_;
     TransactionsPage transactionsPage_;
+    TransactionDetailsPage transactionDetailsPage_;
+    NavigationHistory navigationHistory_;
     PromptRegistryPage algorithmPromptRegistryPage_{
         "algorithm", L"Prompty algorytmów"};
     PromptRegistryPage verificationPromptRegistryPage_{

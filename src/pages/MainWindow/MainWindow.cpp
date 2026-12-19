@@ -206,6 +206,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             candleGapsPage_.positionControls();
             signalsPage_.positionControls();
             transactionsPage_.positionControls();
+            transactionDetailsPage_.positionControls();
             algorithmPromptRegistryPage_.positionControls();
             verificationPromptRegistryPage_.positionControls();
             todoView_.positionControls();
@@ -266,6 +267,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
             }
+            if (transactionDetailsPage_.handleCommand(
+                    LOWORD(wParam), HIWORD(wParam))) {
+                return 0;
+            }
             if (algorithmPromptRegistryPage_.handleCommand(
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
@@ -301,21 +306,29 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
         }
         case WM_LBUTTONUP: {
-            std::string signalId;
+            std::string clickedId;
             const POINT clickPoint{
                 GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (transactionDetailsPage_.handleClick(clickPoint)) {
+                return 0;
+            }
             if (transactionsPage_.handleSignalIdClick(
-                    clickPoint, signalId)) {
-                onNavigationClicked(signalsButtonId);
-                if (!signalsPage_.openDetailsBySignalId(signalId)) {
-                    ErrorLogger::warning(
-                        "Nie można otworzyć szczegółów dla ID sygnału.");
-                }
+                    clickPoint, clickedId)) {
+                openSignalDetails(clickedId);
+                return 0;
+            }
+            if (transactionsPage_.handleTransactionIdClick(
+                    clickPoint, clickedId)) {
+                openTransactionDetails(clickedId);
                 return 0;
             }
             break;
         }
         case WM_MOUSEWHEEL:
+            if (transactionDetailsPage_.handleMouseWheel(
+                    GET_WHEEL_DELTA_WPARAM(wParam))) {
+                return 0;
+            }
             if (todoView_.handleMouseWheel(
                     GET_WHEEL_DELTA_WPARAM(wParam))) {
                 return 0;
@@ -328,7 +341,8 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             if (
                 reinterpret_cast<HWND>(wParam) == handle_ &&
-                transactionsPage_.handleSignalIdSetCursor()) {
+                (transactionsPage_.handleSignalIdSetCursor() ||
+                 transactionDetailsPage_.handleSetCursor())) {
                 return TRUE;
             }
             break;
@@ -421,6 +435,12 @@ bool MainWindow::onCreate() {
             handle_, L"Nie udało się utworzyć widoku transakcji.");
         return false;
     }
+    if (!transactionDetailsPage_.create(instance_, handle_)) {
+        showErrorMessage(
+            handle_, L"Nie udało się utworzyć widoku szczegółów transakcji.");
+        return false;
+    }
+    connectNavigationHandlers();
     if (!algorithmPromptRegistryPage_.create(instance_, handle_) ||
         !verificationPromptRegistryPage_.create(instance_, handle_)) {
         showErrorMessage(
@@ -439,6 +459,7 @@ bool MainWindow::onCreate() {
     candleGapsPage_.positionControls();
     signalsPage_.positionControls();
     transactionsPage_.positionControls();
+    transactionDetailsPage_.positionControls();
     algorithmPromptRegistryPage_.positionControls();
     verificationPromptRegistryPage_.positionControls();
     todoView_.positionControls();
@@ -625,6 +646,9 @@ bool MainWindow::createMainMenu() {
  * Przełącza wybrany widok; ponowne kliknięcie wraca do strony głównej.
  */
 void MainWindow::onNavigationClicked(int commandId) {
+    // Wejście z menu rozpoczyna nową ścieżkę, więc stara historia Powrotu
+    // nie ma już sensu.
+    navigationHistory_.clear();
     const int activeViewId = currentViewId();
     if (activeViewId == commandId) {
         closeAllViews();
@@ -640,6 +664,115 @@ void MainWindow::onNavigationClicked(int commandId) {
 }
 
 /**
+ * Mix: podłącza funkcje nawigacji do stron szczegółów.
+ * Strony nie znają reguł routingu, tylko wywołują te funkcje.
+ */
+void MainWindow::connectNavigationHandlers() {
+    signalsPage_.setBackHandler([this]() { return navigateBack(); });
+    signalsPage_.setOpenTransactionHandler(
+        [this](const std::string& id) { openTransactionDetails(id); });
+    transactionDetailsPage_.setOpenSignalHandler(
+        [this](const std::string& id) { openSignalDetails(id); });
+    transactionDetailsPage_.setOpenTransactionHandler(
+        [this](const std::string& id) { openTransactionDetails(id); });
+    transactionDetailsPage_.setBackHandler([this]() {
+        if (!navigateBack()) {
+            // Pusta historia (np. odtworzony widok): wracamy do listy.
+            closeAllViews();
+            transactionsPage_.open();
+            InvalidateRect(handle_, nullptr, TRUE);
+        }
+        return true;
+    });
+}
+
+/**
+ * Backend: ustala widok, który trzeba będzie odtworzyć przyciskiem Powrót.
+ */
+bool MainWindow::currentLocation(ViewLocation& location) const {
+    const std::string signalDetailsId = signalsPage_.currentDetailsSignalId();
+    if (!signalDetailsId.empty()) {
+        location = {ViewKind::SignalDetails, signalDetailsId};
+        return true;
+    }
+    if (transactionDetailsPage_.isVisible()) {
+        location = {
+            ViewKind::TransactionDetails,
+            transactionDetailsPage_.currentTransactionId()};
+        return true;
+    }
+    if (transactionsPage_.isVisible()) {
+        location = {ViewKind::TransactionsList, std::string()};
+        return true;
+    }
+    if (signalsPage_.isVisible()) {
+        location = {ViewKind::SignalsList, std::string()};
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Mix: przejście do szczegółów sygnału z zapamiętaniem widoku źródłowego.
+ */
+void MainWindow::openSignalDetails(const std::string& signalId) {
+    ViewLocation source;
+    if (currentLocation(source)) {
+        navigationHistory_.push(source);
+    }
+    closeAllViews();
+    if (!signalsPage_.openDetailsExternally(signalId)) {
+        ErrorLogger::warning("Nie można otworzyć szczegółów dla ID sygnału.");
+    }
+    InvalidateRect(handle_, nullptr, TRUE);
+}
+
+/**
+ * Mix: przejście do szczegółów transakcji z zapamiętaniem widoku źródłowego.
+ */
+void MainWindow::openTransactionDetails(const std::string& transactionId) {
+    ViewLocation source;
+    if (currentLocation(source)) {
+        navigationHistory_.push(source);
+    }
+    closeAllViews();
+    transactionDetailsPage_.openTransaction(transactionId);
+    InvalidateRect(handle_, nullptr, TRUE);
+}
+
+/**
+ * Mix: odtwarza poprzedni widok. Listy zachowują filtry, sortowanie i stronę,
+ * bo ponowne otwarcie nie czyści ich stanu.
+ */
+bool MainWindow::navigateBack() {
+    ViewLocation target;
+    if (!navigationHistory_.pop(target)) {
+        return false;
+    }
+    closeAllViews();
+    switch (target.kind) {
+        case ViewKind::SignalsList:
+            signalsPage_.open();
+            break;
+        case ViewKind::TransactionsList:
+            transactionsPage_.open();
+            break;
+        case ViewKind::SignalDetails:
+            if (!signalsPage_.openDetailsExternally(target.id)) {
+                ErrorLogger::warning(
+                    "Nie można odtworzyć szczegółów sygnału po powrocie.");
+                signalsPage_.open();
+            }
+            break;
+        case ViewKind::TransactionDetails:
+            transactionDetailsPage_.openTransaction(target.id);
+            break;
+    }
+    InvalidateRect(handle_, nullptr, TRUE);
+    return true;
+}
+
+/**
  * Zamyka widoki, aby jednocześnie widoczna była najwyżej jedna strona.
  */
 void MainWindow::closeAllViews() {
@@ -649,6 +782,7 @@ void MainWindow::closeAllViews() {
     candleGapsPage_.close();
     signalsPage_.close();
     transactionsPage_.close();
+    transactionDetailsPage_.close();
     algorithmPromptRegistryPage_.close();
     verificationPromptRegistryPage_.close();
     todoView_.close();
@@ -736,6 +870,8 @@ void MainWindow::onPaint() {
         signalsPage_.draw(deviceContext, clientArea);
     } else if (transactionsPage_.isVisible()) {
         transactionsPage_.draw(deviceContext, clientArea);
+    } else if (transactionDetailsPage_.isVisible()) {
+        transactionDetailsPage_.draw(deviceContext, clientArea);
     } else if (algorithmPromptRegistryPage_.isVisible() ||
                verificationPromptRegistryPage_.isVisible()) {
         // Kontrolki potomne rysują rejestr samodzielnie.

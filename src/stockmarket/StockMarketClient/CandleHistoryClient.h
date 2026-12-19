@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "CandlesDataClient.h"
+#include "TransactionDetailsModel.h"
 
 /**
  * Przechowuje zamkniętą świecę i kwotowania BID/ASK pobrane z IBKR.
@@ -739,5 +740,29 @@ public:
     static bool fetchSignalAIVerifications(
         const std::string& signalId,
         std::vector<SignalAIVerification>& verifications,
+        std::string& error);
+
+    /**
+     * Pobiera komplet szczegółów jednej transakcji (jedno żądanie do API).
+     * @param transactionId Liczbowy identyfikator z tabeli transactions (tekst).
+     * @param details Otrzymuje dane transakcji.
+     * @param error Otrzymuje opis błędu (np. brak transakcji, błąd sieci).
+     * @return true, gdy API zwróciło poprawne dane.
+     */
+    static bool fetchTransactionDetails(
+        const std::string& transactionId,
+        TransactionDetails& details,
+        std::string& error);
+
+    /**
+     * Pobiera transakcje powiązane z sygnałem (relacja transactions.signal_id).
+     * @param signalId Liczbowy identyfikator sygnału (tekst).
+     * @param links Otrzymuje listę transakcji; pusta, gdy sygnał ich nie ma.
+     * @param error Otrzymuje opis błędu.
+     * @return true, gdy API zwróciło poprawną odpowiedź.
+     */
+    static bool fetchSignalTransactions(
+        const std::string& signalId,
+        std::vector<SignalTransactionLink>& links,
         std::string& error);
 };

@@ -64,7 +64,17 @@ public:
     bool handleSignalIdClick(POINT point, std::string& signalId) const;
 
     /**
-     * Ustawia kursor dłoni, gdy znajduje się nad linkiem ID sygnału.
+     * Sprawdza kliknięcie w prawidłowe ID transakcji z bieżącej strony.
+     * @param point Pozycja kliknięcia względem okna aplikacji.
+     * @param transactionId Otrzymuje kliknięty identyfikator transakcji.
+     * @return true, jeśli kliknięto aktywny link do transakcji.
+     */
+    bool handleTransactionIdClick(
+        POINT point, std::string& transactionId) const;
+
+    /**
+     * Ustawia kursor dłoni, gdy znajduje się nad linkiem ID sygnału
+     * lub transakcji.
      * @return true, jeśli kursor został zmieniony.
      */
     bool handleSignalIdSetCursor() const;
@@ -145,13 +155,15 @@ private:
     void updateControls();
 
     /**
-     * Znajduje link ID sygnału pod wskazanym punktem okna.
+     * Znajduje link ID (sygnału lub transakcji) pod wskazanym punktem okna.
      * @param point Pozycja względem okna aplikacji.
+     * @param columnKey Klucz kolumny z ID: "signal_id" albo "transaction_id".
      * @param signalId Otrzymuje identyfikator, jeśli punkt wskazuje link.
      * @return true, jeśli punkt znajduje się nad prawidłowym linkiem.
      */
-    bool findSignalIdLink(
-        POINT point, std::string& signalId) const;
+    bool findIdLink(
+        POINT point, const std::string& columnKey,
+        std::string& signalId) const;
 
     HWND parent_ = nullptr;
     HINSTANCE instance_ = nullptr;

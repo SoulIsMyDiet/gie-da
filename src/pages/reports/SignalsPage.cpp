@@ -33,6 +33,8 @@ constexpr int chart20ButtonId = 1416;
 constexpr int chart60ButtonId = 1417;
 constexpr int aiVerificationToggleButtonId = 1418;
 constexpr int aiReasonButtonIdBase = 2000;
+constexpr int transactionLinkButtonIdBase = 2300;
+constexpr std::size_t maxTransactionLinks = 8;
 constexpr int fromDateLabelId = 1800;
 constexpr int toDateLabelId = 1801;
 constexpr int fromDatePickerId = 1802;
@@ -779,6 +781,7 @@ std::wstring formatChartValue(double value, double tickStep) {
  */
 SignalsPage::~SignalsPage() {
     destroyAIReasonControls();
+    destroyTransactionLinkButtons();
     if (buttonFont_ != nullptr) {
         DeleteObject(buttonFont_);
     }
@@ -987,6 +990,8 @@ bool SignalsPage::create(HINSTANCE instance, HWND parent) {
  */
 void SignalsPage::open() {
     destroyAIReasonControls();
+    destroyTransactionLinkButtons();
+    detailsSignalId_.clear();
     visible_ = true;
     detailsVisible_ = false;
     detailsSignalDatetime_.clear();
@@ -1005,7 +1010,9 @@ void SignalsPage::open() {
 void SignalsPage::close() {
     visible_ = false;
     detailsVisible_ = false;
+    detailsSignalId_.clear();
     destroyAIReasonControls();
+    destroyTransactionLinkButtons();
     updateControls();
 }
 
@@ -1014,6 +1021,41 @@ void SignalsPage::close() {
  */
 bool SignalsPage::isVisible() const {
     return visible_;
+}
+
+/**
+ * Pokazuje szczegóły sygnału bez przeładowania listy (zachowuje jej stan).
+ */
+bool SignalsPage::openDetailsExternally(const std::string& signalId) {
+    visible_ = true;
+    if (!openDetailsBySignalId(signalId)) {
+        visible_ = false;
+        updateControls();
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Zwraca ID sygnału z widocznych szczegółów albo pusty tekst.
+ */
+std::string SignalsPage::currentDetailsSignalId() const {
+    return visible_ && detailsVisible_ ? detailsSignalId_ : std::string();
+}
+
+/**
+ * Zapamiętuje funkcję obsługującą przycisk Powrót.
+ */
+void SignalsPage::setBackHandler(std::function<bool()> handler) {
+    backHandler_ = std::move(handler);
+}
+
+/**
+ * Zapamiętuje funkcję otwierającą szczegóły transakcji.
+ */
+void SignalsPage::setOpenTransactionHandler(
+    std::function<void(const std::string&)> handler) {
+    openTransactionHandler_ = std::move(handler);
 }
 
 /**
@@ -1094,7 +1136,14 @@ bool SignalsPage::handleCommand(int controlId, int notificationCode) {
     }
 
     if (controlId == backButtonId) {
+        // Najpierw próbujemy wrócić do widoku, z którego użytkownik przyszedł
+        // (np. Transakcje); bez takiego kontekstu wracamy do listy sygnałów.
+        if (backHandler_ && backHandler_()) {
+            return true;
+        }
         detailsVisible_ = false;
+        detailsSignalId_.clear();
+        destroyTransactionLinkButtons();
         aiVerificationsVisible_ = false;
         detailsStatus_.clear();
         detailsSignalDatetime_.clear();
@@ -1133,6 +1182,19 @@ bool SignalsPage::handleCommand(int controlId, int notificationCode) {
         positionControls();
         updateControls();
         InvalidateRect(parent_, nullptr, TRUE);
+        return true;
+    }
+    if (controlId >= transactionLinkButtonIdBase &&
+        static_cast<std::size_t>(controlId - transactionLinkButtonIdBase) <
+            transactionLinkIds_.size() &&
+        detailsVisible_) {
+        if (openTransactionHandler_) {
+            // Kopia ID, bo obsługa może zniszczyć przyciski tej strony.
+            const std::string transactionId = transactionLinkIds_[
+                static_cast<std::size_t>(
+                    controlId - transactionLinkButtonIdBase)];
+            openTransactionHandler_(transactionId);
+        }
         return true;
     }
     if (controlId == chart20ButtonId || controlId == chart60ButtonId) {
@@ -1288,6 +1350,28 @@ void SignalsPage::positionControls() {
             navigationButtonHeightScaled, TRUE);
     }
 
+    // Front: przyciski przejścia do transakcji sygnału (obok przycisków wykresu).
+    if (!transactionLinkButtons_.empty()) {
+        const int linksLeft =
+            chartButtonsLeft + 3 * (actionButtonWidth + buttonGap);
+        const int availableWidth =
+            std::max(1, clientWidth - linksLeft - sideMargin);
+        const int linkCount = static_cast<int>(transactionLinkButtons_.size());
+        const int linkWidth = std::max(
+            1, std::min(
+                   (actionButtonWidth * 14) / 10,
+                   availableWidth / linkCount - buttonGap));
+        for (int index = 0; index < linkCount; ++index) {
+            MoveWindow(
+                transactionLinkButtons_[static_cast<std::size_t>(index)],
+                linksLeft + index * (linkWidth + buttonGap), actionButtonY,
+                linkWidth, actionButtonHeight, TRUE);
+        }
+    }
+    std::vector<HWND> detailsFontControls = detailsButtons_;
+    detailsFontControls.insert(
+        detailsFontControls.end(),
+        transactionLinkButtons_.begin(), transactionLinkButtons_.end());
     std::vector<HWND> controls{
         previousPageButton_, nextPageButton_, backButton_,
         chart20Button_, chart60Button_};
@@ -1295,7 +1379,7 @@ void SignalsPage::positionControls() {
         parent_, buttonFont_, buttonFontHeight_, 14, controls);
     WindowScale::updateFont(
         parent_, detailsButtonFont_, detailsButtonFontHeight_, 9,
-        detailsButtons_);
+        detailsFontControls);
     std::vector<HWND> aiControls{aiVerificationToggleButton_};
     aiControls.insert(
         aiControls.end(),
@@ -1946,6 +2030,13 @@ void SignalsPage::updateControls() {
                 ? SW_SHOW
                 : SW_HIDE);
     }
+    for (HWND button : transactionLinkButtons_) {
+        ShowWindow(
+            button,
+            visible_ && detailsVisible_ && detailsStatus_.empty()
+                ? SW_SHOW
+                : SW_HIDE);
+    }
     for (HWND button : detailsButtons_) {
         ShowWindow(
             button,
@@ -2097,6 +2188,8 @@ void SignalsPage::openDetails(std::size_t signalIndex) {
  * Czyści poprzedni widok szczegółów przed otwarciem kolejnego sygnału.
  */
 void SignalsPage::resetDetails() {
+    destroyTransactionLinkButtons();
+    detailsSignalId_.clear();
     chartWindowMinutes_ = 20;
     aiVerificationsVisible_ = false;
     if (aiVerificationToggleButton_ != nullptr) {
@@ -2145,7 +2238,67 @@ void SignalsPage::openDetails(const SignalReportEntry& signal) {
         }
     }
     detailsVisible_ = true;
+    detailsSignalId_ = signal.id;
+    if (detailsStatus_.empty()) {
+        createTransactionLinkButtons(signal.id);
+    }
     positionControls();
+}
+
+/**
+ * Pobiera transakcje sygnału (jedno żądanie) i tworzy do nich przyciski.
+ * Błąd pobrania jest tylko logowany: brak linków nie powinien blokować
+ * pozostałych szczegółów sygnału.
+ */
+void SignalsPage::createTransactionLinkButtons(const std::string& signalId) {
+    destroyTransactionLinkButtons();
+    std::vector<SignalTransactionLink> links;
+    std::string error;
+    if (!CandleHistoryClient::fetchSignalTransactions(
+            signalId, links, error)) {
+        ErrorLogger::warning(
+            "Nie udało się pobrać transakcji sygnału: " + error);
+        return;
+    }
+    if (links.size() > maxTransactionLinks) {
+        ErrorLogger::warning(
+            "Sygnał ma więcej transakcji niż można pokazać jako linki.");
+        links.resize(maxTransactionLinks);
+    }
+    for (const SignalTransactionLink& link : links) {
+        const int buttonId = transactionLinkButtonIdBase +
+            static_cast<int>(transactionLinkButtons_.size());
+        std::wstring label;
+        if (!convertUtf8ToWide("Transakcja #" + link.transactionId, label)) {
+            label = L"Transakcja";
+        }
+        HWND button = CreateWindowExW(
+            0, L"BUTTON", label.c_str(),
+            WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            0, 0, 1, 1, parent_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(buttonId)),
+            instance_, nullptr);
+        if (button == nullptr) {
+            ErrorLogger::warning(
+                "Nie udało się utworzyć przycisku transakcji sygnału.");
+            break;
+        }
+        transactionLinkButtons_.push_back(button);
+        transactionLinkIds_.push_back(link.transactionId);
+    }
+}
+
+/**
+ * Usuwa dynamiczne przyciski linków do transakcji.
+ */
+void SignalsPage::destroyTransactionLinkButtons() {
+    for (HWND button : transactionLinkButtons_) {
+        if (button != nullptr) {
+            DestroyWindow(button);
+        }
+    }
+    transactionLinkButtons_.clear();
+    transactionLinkIds_.clear();
 }
 
 /**

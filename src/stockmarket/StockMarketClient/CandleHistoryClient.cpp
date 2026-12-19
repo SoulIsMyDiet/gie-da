@@ -3,6 +3,7 @@
 #include <winhttp.h>
 
 #include "CandleHistoryClient.h"
+#include "TransactionDetailsParser.h"
 
 #include <algorithm>
 #include <array>
@@ -3728,4 +3729,58 @@ bool CandleHistoryClient::fetchSignalAIVerifications(
 
     verifications = std::move(receivedVerifications);
     return true;
+}
+
+/**
+ * Sprawdza, czy tekst jest niepustym identyfikatorem złożonym z cyfr.
+ */
+static bool isNumericIdentifier(const std::string& value) {
+    return !value.empty() && value.size() <= 20 &&
+        std::all_of(value.begin(), value.end(), [](char character) {
+            return character >= '0' && character <= '9';
+        });
+}
+
+/**
+ * Pobiera i parsuje szczegóły transakcji.
+ */
+bool CandleHistoryClient::fetchTransactionDetails(
+    const std::string& transactionId,
+    TransactionDetails& details,
+    std::string& error) {
+    if (!isNumericIdentifier(transactionId)) {
+        error = "Identyfikator transakcji ma nieprawidłowy format.";
+        return false;
+    }
+    std::wstring requestPath = L"/api/transactions/";
+    requestPath.append(transactionId.begin(), transactionId.end());
+    requestPath += L"/details";
+    // Odpowiedź zawiera świece i pełne odpowiedzi AI, więc limit jest większy.
+    constexpr std::size_t detailsResponseLimit = 16 * 1024 * 1024;
+    std::string response;
+    if (!fetchApiResponse(requestPath, response, error, detailsResponseLimit)) {
+        return false;
+    }
+    return TransactionDetailsParser::parseDetails(response, details, error);
+}
+
+/**
+ * Pobiera i parsuje listę transakcji sygnału.
+ */
+bool CandleHistoryClient::fetchSignalTransactions(
+    const std::string& signalId,
+    std::vector<SignalTransactionLink>& links,
+    std::string& error) {
+    if (!isNumericIdentifier(signalId)) {
+        error = "Identyfikator sygnału ma nieprawidłowy format.";
+        return false;
+    }
+    std::wstring requestPath = L"/api/signals/transactions?signal_id=";
+    requestPath.append(signalId.begin(), signalId.end());
+    std::string response;
+    if (!fetchApiResponse(requestPath, response, error)) {
+        return false;
+    }
+    return TransactionDetailsParser::parseSignalTransactions(
+        response, links, error);
 }

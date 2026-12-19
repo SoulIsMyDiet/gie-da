@@ -51,6 +51,13 @@ from transaction_start_time import (  # noqa: E402
     DAX40_SIGNAL_PRODUCT_NAMES,
     LEGACY_DAX40_SIGNAL_MAX_ID,
 )
+from transaction_details_repository import (  # noqa: E402
+    TransactionDetailsRepository,
+)
+from transaction_details_serializer import (  # noqa: E402
+    encode_line,
+    serialize_transaction_details,
+)
 
 # Backend
 TRANSACTION_REPORT_COLUMNS = {
@@ -10488,6 +10495,76 @@ def signal_ai_verifications(
     ]
     return Response(
         content="\n".join(verification_lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+# Backend
+@app.get("/api/transactions/{transaction_id}/details", response_class=Response)
+def transaction_details(request: Request, transaction_id: int) -> Response:
+    """Zwraca komplet danych jednej transakcji w formacie TSV.
+
+    Args:
+        request: Żądanie z dostępem do repozytorium bazy.
+        transaction_id: Identyfikator z tabeli ``transactions`` (dodatni).
+
+    Raises:
+        HTTPException: 422 dla niedodatniego ID, 404 dla nieistniejącej
+            transakcji, 503 gdy baza jest niedostępna.
+    """
+    if transaction_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Identyfikator transakcji musi być dodatni.",
+        )
+    details_repository = TransactionDetailsRepository(
+        request.app.state.repository.database_settings
+    )
+    try:
+        data = details_repository.fetch(transaction_id)
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać szczegółów transakcji.",
+        ) from error
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail="Nie znaleziono wskazanej transakcji."
+        )
+    return Response(
+        content=serialize_transaction_details(data),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+# Backend
+@app.get("/api/signals/transactions", response_class=Response)
+def signal_transactions(
+    request: Request,
+    signal_id: int = Query(ge=1),
+) -> Response:
+    """Zwraca transakcje powiązane z sygnałem (id, weryfikator, tryb, kierunek, status)."""
+    details_repository = TransactionDetailsRepository(
+        request.app.state.repository.database_settings
+    )
+    try:
+        transactions = details_repository.fetch_signal_transactions(signal_id)
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać transakcji sygnału.",
+        ) from error
+    lines = [
+        encode_line(
+            (
+                row["transaction_id"], row["verifier_id"], row["mode"],
+                row["ai_decision_status"], row["transaction_status"],
+            )
+        )
+        for row in transactions
+    ]
+    return Response(
+        content="\n".join(lines),
         media_type="text/tab-separated-values; charset=utf-8",
     )
 

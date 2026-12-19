@@ -845,10 +845,23 @@ bool TransactionsPage::handleCommand(
 bool TransactionsPage::handleSignalIdClick(
     POINT point, std::string& signalId) const {
     std::string clickedSignalId;
-    if (!findSignalIdLink(point, clickedSignalId)) {
+    if (!findIdLink(point, "signal_id", clickedSignalId)) {
         return false;
     }
     signalId = std::move(clickedSignalId);
+    return true;
+}
+
+/**
+ * Sprawdza kliknięcie w komórkę zawierającą klikalne ID transakcji.
+ */
+bool TransactionsPage::handleTransactionIdClick(
+    POINT point, std::string& transactionId) const {
+    std::string clickedTransactionId;
+    if (!findIdLink(point, "transaction_id", clickedTransactionId)) {
+        return false;
+    }
+    transactionId = std::move(clickedTransactionId);
     return true;
 }
 
@@ -864,8 +877,9 @@ bool TransactionsPage::handleSignalIdSetCursor() const {
         !ScreenToClient(parent_, &cursorPosition)) {
         return false;
     }
-    std::string signalId;
-    if (!findSignalIdLink(cursorPosition, signalId)) {
+    std::string linkedId;
+    if (!findIdLink(cursorPosition, "signal_id", linkedId) &&
+        !findIdLink(cursorPosition, "transaction_id", linkedId)) {
         return false;
     }
     HCURSOR handCursor =
@@ -878,10 +892,16 @@ bool TransactionsPage::handleSignalIdSetCursor() const {
 }
 
 /**
- * Wyznacza komórkę ID sygnału pod kursorem na podstawie geometrii tabeli.
+ * Wyznacza komórkę z ID (sygnału lub transakcji) pod kursorem na podstawie
+ * geometrii tabeli.
+ * @param point Punkt w obszarze klienta okna.
+ * @param columnKey Klucz kolumny: "signal_id" albo "transaction_id".
+ * @param signalId Otrzymuje ID z klikniętej komórki.
+ * @return true, gdy punkt leży nad poprawnym ID w wybranej kolumnie.
  */
-bool TransactionsPage::findSignalIdLink(
-    POINT point, std::string& signalId) const {
+bool TransactionsPage::findIdLink(
+    POINT point, const std::string& columnKey,
+    std::string& signalId) const {
     if (
         parent_ == nullptr || !visible_ || !generated_ || !status_.empty() ||
         report_.rows.empty() || appliedColumns_.empty()) {
@@ -889,7 +909,7 @@ bool TransactionsPage::findSignalIdLink(
     }
 
     const auto signalIdColumn = std::find(
-        appliedColumns_.begin(), appliedColumns_.end(), "signal_id");
+        appliedColumns_.begin(), appliedColumns_.end(), columnKey);
     if (signalIdColumn == appliedColumns_.end()) {
         return false;
     }
@@ -915,8 +935,8 @@ bool TransactionsPage::findSignalIdLink(
             !report_.summary[index].empty()) {
             ++summaryPartCount;
         }
-        const std::string& columnKey = appliedColumns_[index];
-        if (isAverageSaldoValueColumn(columnKey)) {
+        const std::string& currentColumnKey = appliedColumns_[index];
+        if (isAverageSaldoValueColumn(currentColumnKey)) {
             const std::size_t summaryIndex =
                 appliedColumns_.size() + 3 + additionalSummaryIndex;
             if (
@@ -936,11 +956,11 @@ bool TransactionsPage::findSignalIdLink(
             ++additionalSummaryIndex;
         }
         if (
-            (columnKey == "deal_20" &&
+            (currentColumnKey == "deal_20" &&
              !report_.signalStatusSummary.empty()) ||
-            (columnKey == "deal_60" &&
+            (currentColumnKey == "deal_60" &&
              !report_.signalStatus60Summary.empty()) ||
-            (columnKey == "transaction_100zl_deal" &&
+            (currentColumnKey == "transaction_100zl_deal" &&
              !report_.transactionStatusSummary.empty())) {
             ++summaryPartCount;
         }
@@ -1609,7 +1629,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             COLORREF valueColor = RGB(0, 0, 0);
             const std::string& columnKey = appliedColumns_[columnIndex];
             const bool signalIdLink =
-                columnKey == "signal_id" && isValidSignalId(value);
+                (columnKey == "signal_id" ||
+                 columnKey == "transaction_id") &&
+                isValidSignalId(value);
             if (signalIdLink) {
                 valueColor = signalIdLinkColor;
             } else if (

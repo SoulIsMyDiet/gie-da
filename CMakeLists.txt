@@ -64,6 +64,14 @@ add_executable(gieda WIN32
     src/pages/reports/CandleGapsPage.cpp
     src/pages/reports/SignalsPage.cpp
     src/pages/reports/TransactionsPage.cpp
+    src/pages/reports/TransactionDetailsPage.cpp
+    src/pages/reports/TransactionDetailsSections.cpp
+    src/pages/reports/TransactionChartRenderer.cpp
+    src/pages/reports/TransactionChartLayout.cpp
+    src/pages/reports/TransactionDetailsFormatter.cpp
+    src/pages/reports/DetailsPainter.cpp
+    src/pages/MainWindow/NavigationHistory.cpp
+    src/stockmarket/StockMarketClient/TransactionDetailsParser.cpp
     src/pages/reports/TransactionReportDialog.cpp
     src/pages/reports/PromptRegistryPage.cpp
     src/stockmarket/StockPriceMonitor.cpp
@@ -162,6 +170,7 @@ if(BUILD_TESTING)
     add_executable(candle_prompt_context_tests
         src/stockmarket/CandlePromptContextBuilder.cpp
         src/stockmarket/StockMarketClient/CandleHistoryClient.cpp
+        src/stockmarket/StockMarketClient/TransactionDetailsParser.cpp
         src/utility/ErrorLogger.cpp
         src/stockmarket/tests/CandlePromptContextBuilderTests.cpp
     )
@@ -192,6 +201,7 @@ if(BUILD_TESTING)
     add_executable(daily_sentence_picker_tests
         src/utility/DailySentencePicker.cpp
         src/stockmarket/StockMarketClient/CandleHistoryClient.cpp
+        src/stockmarket/StockMarketClient/TransactionDetailsParser.cpp
         src/utility/ErrorLogger.cpp
         src/utility/tests/DailySentencePickerTests.cpp
     )
@@ -211,6 +221,31 @@ if(BUILD_TESTING)
     add_test(
         NAME daily_sentence_picker_tests
         COMMAND daily_sentence_picker_tests
+    )
+
+    add_executable(transaction_details_tests
+        src/stockmarket/StockMarketClient/TransactionDetailsParser.cpp
+        src/pages/MainWindow/NavigationHistory.cpp
+        src/pages/reports/TransactionChartLayout.cpp
+        src/pages/reports/TransactionDetailsFormatter.cpp
+        src/pages/reports/tests/TransactionDetailsTests.cpp
+    )
+    set_property(
+        TARGET transaction_details_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(transaction_details_tests PRIVATE
+        src/stockmarket/StockMarketClient
+        src/pages/MainWindow
+        src/pages/reports
+    )
+    target_link_options(transaction_details_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME transaction_details_tests
+        COMMAND transaction_details_tests
     )
 
     add_executable(todo_model_tests

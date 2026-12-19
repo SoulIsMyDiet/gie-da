@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <string>
+#include <functional>
 #include <vector>
 #include <map>
 
@@ -42,6 +43,34 @@ public:
      * @return true, jeśli identyfikator miał poprawny format i obsłużono żądanie.
      */
     bool openDetailsBySignalId(const std::string& signalId);
+
+    /**
+     * Pokazuje widok od razu ze szczegółami sygnału, bez przeładowania listy.
+     * Dzięki temu lista sygnałów (filtry, strona) zachowuje swój stan.
+     * @param signalId Dodatni identyfikator sygnału zapisany jako tekst.
+     * @return true, jeśli identyfikator miał poprawny format.
+     */
+    bool openDetailsExternally(const std::string& signalId);
+
+    /**
+     * Zwraca ID sygnału, którego szczegóły są teraz widoczne.
+     * @return ID sygnału albo pusty tekst, gdy widoczna jest lista.
+     */
+    std::string currentDetailsSignalId() const;
+
+    /**
+     * Ustawia obsługę przycisku Powrót w szczegółach sygnału.
+     * @param handler Zwraca true, gdy sama obsłużyła powrót; false oznacza
+     *        powrót lokalny (do listy sygnałów).
+     */
+    void setBackHandler(std::function<bool()> handler);
+
+    /**
+     * Ustawia obsługę kliknięcia linku do szczegółów transakcji.
+     * @param handler Otrzymuje ID klikniętej transakcji.
+     */
+    void setOpenTransactionHandler(
+        std::function<void(const std::string&)> handler);
 
     /**
      * Obsługuje filtry, generowanie raportu i zmianę strony.
@@ -116,6 +145,18 @@ private:
     void destroyAIReasonControls();
 
     /**
+     * Pobiera transakcje powiązane z sygnałem i tworzy przyciski do ich
+     * szczegółów (maksymalnie maxTransactionLinks).
+     * @param signalId Identyfikator sygnału.
+     */
+    void createTransactionLinkButtons(const std::string& signalId);
+
+    /**
+     * Usuwa przyciski linków do transakcji.
+     */
+    void destroyTransactionLinkButtons();
+
+    /**
      * Rysuje czas, algorytm, wyniki, decyzje AI i wykres wybranego sygnału.
      */
     void drawDetails(HDC deviceContext, RECT& clientArea) const;
@@ -167,6 +208,11 @@ private:
     std::vector<HWND> aiReasonButtons_;
     std::vector<HWND> aiReasonTexts_;
     std::vector<bool> aiReasonExpanded_;
+    std::vector<HWND> transactionLinkButtons_;
+    std::vector<std::string> transactionLinkIds_;
+    std::string detailsSignalId_;
+    std::function<bool()> backHandler_;
+    std::function<void(const std::string&)> openTransactionHandler_;
     std::string detailsStatus_;
     std::string status_;
     HFONT buttonFont_ = nullptr;
