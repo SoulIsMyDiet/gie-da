@@ -212,4 +212,6 @@ private:
     int buttonFontHeight_ = 0;
     HFONT filterButtonFont_ = nullptr;
     int filterButtonFontHeight_ = 0;
+    HFONT variantFont_ = nullptr;
+    int variantFontHeight_ = 0;
 };

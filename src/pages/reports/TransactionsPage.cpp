@@ -30,6 +30,10 @@ constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr int latestTransactionsButtonId = 1552;
 constexpr int reportGeneratorButtonId = 1553;
 constexpr int variantSelectorId = 1710;
+constexpr int variantControlFontHeight = 10;
+constexpr int variantLabelBaseWidth = 72;
+constexpr int variantSelectorMinWidth = 64;
+constexpr int variantSelectorMaxWidth = 100;
 
 // Backend: warianty TP/SL w kolejności selektora (klucz API i etykieta).
 struct VariantOption {
@@ -39,8 +43,8 @@ struct VariantOption {
 constexpr VariantOption variantOptions[] = {
     {"original", L"Oryginalna"},
     {"safe", L"Bezpieczna"},
-    {"moderate_tp", L"Umiarkowana – zmienione TP"},
-    {"moderate_sl", L"Umiarkowana – zmienione SL"},
+    {"moderate_tp", L"Umiark. – TP"},
+    {"moderate_sl", L"Umiark. – SL"},
     {"risky", L"Ryzykowna"},
 };
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
@@ -95,7 +99,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 32> reportColumns{{
+const std::array<ReportColumnDefinition, 31> reportColumns{{
     {"product", L"Instrument", 2, false},
     {"algorithm_name", L"Algorytm", 4, true},
     {"signal_status", L"Status sygnału", 2, false},
@@ -112,7 +116,6 @@ const std::array<ReportColumnDefinition, 32> reportColumns{{
     {"ai_pts", L"Punkty AI", 1, false},
     {"ai_decision", L"Decyzja AI", 2, true},
     {"verification_prompt_version", L"Wersja promptu", 1, false},
-    {"verifier_id", L"Dostawca AI (ID)", 2, false},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
     {"transaction_100zl_deal", L"Wartość transakcji", 2, true},
@@ -340,6 +343,9 @@ TransactionsPage::~TransactionsPage() {
     }
     if (filterButtonFont_ != nullptr) {
         DeleteObject(filterButtonFont_);
+    }
+    if (variantFont_ != nullptr) {
+        DeleteObject(variantFont_);
     }
 }
 
@@ -1121,8 +1127,11 @@ void TransactionsPage::positionControls() {
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
          latestTransactionsButton_, reportGeneratorButton_,
-         selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_,
-         variantLabel_, variantSelector_});
+         selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_});
+    // Front: selektor wariantu używa mniejszej czcionki niż przyciski.
+    WindowScale::updateFont(
+        parent_, variantFont_, variantFontHeight_, variantControlFontHeight,
+        {variantLabel_, variantSelector_});
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
         filterButtonFontHeight, filterButtons_);
@@ -1185,14 +1194,23 @@ void TransactionsPage::positionControls() {
         }
     }
 
+    // Front: szerokość selektora zależy od wolnego miejsca przed lewą strzałką.
+    const int variantLabelWidth =
+        WindowScale::size(parent_, variantLabelBaseWidth);
+    const int variantSelectorX =
+        scaledMargin + variantLabelWidth + scaledGap;
+    const int variantSelectorWidth = std::max(
+        WindowScale::size(parent_, variantSelectorMinWidth),
+        std::min(
+            WindowScale::size(parent_, variantSelectorMaxWidth),
+            paginationGroupX - variantSelectorX - scaledGap));
     MoveWindow(
-        variantLabel_, scaledMargin, paginationY,
-        WindowScale::size(parent_, 100), pageButtonHeightScaled, TRUE);
+        variantLabel_, scaledMargin, paginationY, variantLabelWidth,
+        pageButtonHeightScaled, TRUE);
     // Wysokość pola obejmuje rozwiniętą listę pięciu wariantów.
     MoveWindow(
-        variantSelector_, scaledMargin + WindowScale::size(parent_, 104),
-        paginationY, WindowScale::size(parent_, 210),
-        WindowScale::size(parent_, 160), TRUE);
+        variantSelector_, variantSelectorX, paginationY,
+        variantSelectorWidth, WindowScale::size(parent_, 160), TRUE);
     MoveWindow(
         previousPageButton_, paginationGroupX, paginationY,
         pageButtonWidthScaled, pageButtonHeightScaled, TRUE);
