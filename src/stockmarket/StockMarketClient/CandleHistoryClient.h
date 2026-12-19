@@ -92,9 +92,25 @@ struct PromptRegistryAlgorithm {
 };
 
 /**
+ * Jeden wiersz rejestru promptów weryfikujących: para algorytm + AI oraz
+ * jedna wersja promptu wraz ze znacznikiem, czy jest dla tej pary aktywna.
+ */
+struct VerificationPromptRow {
+    std::uint64_t algorithmId = 0;
+    std::string algorithmName;
+    std::string providerId;
+    std::string providerLabel;
+    std::uint64_t promptId = 0;
+    std::uint64_t versionId = 0;
+    std::string version;
+    bool active = false;
+};
+
+/**
  * Przechowuje listę algorytmów oraz ID promptów dostępnych w rejestrze.
  */
 struct PromptRegistryData {
+    std::vector<VerificationPromptRow> verificationRows;
     std::vector<PromptRegistryAlgorithm> algorithms;
     std::vector<std::string> promptIds;
 };
@@ -536,15 +552,49 @@ public:
         std::string& error);
 
     /**
-     * Zmienia przypisanie promptu wyłącznie dla wskazanego algorytmu.
-     * @param algorithmId ID algorytmu.
-     * @param promptId ID promptu weryfikującego.
-     * @param error Otrzymuje opis błędu żądania lub odpowiedzi.
-     * @return true, jeśli przypisanie zostało zapisane.
+     * Pobiera niezmienną treść jednej wersji promptu weryfikującego.
+     * @param versionId ID rekordu wersji.
+     * @param content Otrzymuje treść UTF-8.
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli treść odczytano.
      */
-    static bool assignVerificationPrompt(
+    static bool fetchVerificationVersionContent(
+        std::uint64_t versionId,
+        std::string& content,
+        std::string& error);
+
+    /**
+     * Tworzy nową wersję promptu weryfikującego (nigdy nie nadpisuje starej).
+     * @param baseVersionId Wersja, z której wywodzi się nowa.
+     * @param content Pełna treść nowej wersji.
+     * @param majorBump true tworzy wersję główną (np. 2.0), false podrzędną (np. 1.1).
+     * @param algorithmId Algorytm pary do przypisania albo 0 bez przypisania.
+     * @param providerId ID dostawcy AI pary (puste bez przypisania).
+     * @param createdVersion Otrzymuje numer utworzonej wersji, np. "1.1".
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli wersję utworzono.
+     */
+    static bool createVerificationPromptVersion(
+        std::uint64_t baseVersionId,
+        const std::string& content,
+        bool majorBump,
         std::uint64_t algorithmId,
-        std::uint64_t promptId,
+        const std::string& providerId,
+        std::string& createdVersion,
+        std::string& error);
+
+    /**
+     * Przypisuje wersję promptu wyłącznie jednej parze algorytm + dostawca AI.
+     * @param algorithmId ID algorytmu.
+     * @param providerId Techniczne ID dostawcy AI.
+     * @param versionId ID rekordu wersji promptu.
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli przypisanie zapisano.
+     */
+    static bool assignVerificationPromptVersion(
+        std::uint64_t algorithmId,
+        const std::string& providerId,
+        std::uint64_t versionId,
         std::string& error);
 
     /**

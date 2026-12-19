@@ -86,7 +86,9 @@ GROUPING_DIMENSIONS: dict[str, GroupingDimension] = {
         GroupingDimension("ai_name", "AI weryfikujące", "ad.ai_name"),
         GroupingDimension("ai_decision", "Decyzja AI", "ad.ai_decision"),
         GroupingDimension(
-            "verification_prompt_id", "Prompt weryfikujący (ID)", "ad.prompt_id"
+            "verification_prompt_version",
+            "Wersja promptu weryfikującego",
+            "CONCAT(pv.major_version, '.', pv.minor_version)",
         ),
         GroupingDimension("mode", "Tryb", "ad.`mode`"),
         GroupingDimension("signal_status", "Kierunek sygnału", "s.`signal`"),

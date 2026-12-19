@@ -184,10 +184,18 @@ TRANSACTION_REPORT_COLUMNS = {
         "weight": 2,
         "filter": "exact",
     },
-    "verification_prompt_id": {
-        "expression": "COALESCE(CAST(ad.prompt_id AS CHAR), '-')",
+    "verification_prompt_version": {
+        "expression": (
+            "COALESCE(CONCAT(pv.major_version, '.', pv.minor_version), '-')"
+        ),
         "summary": None,
         "weight": 1,
+        "filter": "exact",
+    },
+    "verifier_id": {
+        "expression": "t.verifier_id",
+        "summary": None,
+        "weight": 2,
         "filter": "exact",
     },
     "ai_decision_reason_msg": {
@@ -418,10 +426,22 @@ class PromptContentRequest(BaseModel):
     content: str = Field(min_length=1)
 
 
-class VerificationPromptAssignmentRequest(BaseModel):
-    """Wskazuje prompt weryfikujący przypisywany do jednego algorytmu."""
+class VerificationPromptPairAssignmentRequest(BaseModel):
+    """Wskazuje wersję promptu przypisywaną do pary algorytm + dostawca AI."""
 
-    prompt_id: int = Field(ge=1, strict=True)
+    algorithm_id: int = Field(ge=1, strict=True)
+    provider_id: str = Field(min_length=1, max_length=64)
+    prompt_version_id: int = Field(ge=1, strict=True)
+
+
+class VerificationPromptVersionRequest(BaseModel):
+    """Opisuje nową wersję promptu tworzoną na bazie istniejącej."""
+
+    base_version_id: int = Field(ge=1, strict=True)
+    content: str = Field(min_length=1)
+    bump: Literal["minor", "major"]
+    algorithm_id: int | None = Field(default=None, ge=1, strict=True)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def _format_transaction_report_value(value: Any) -> str:
@@ -786,7 +806,17 @@ from prompt_templates import (  # noqa: E402
     INITIAL_SIGNAL_REVIEW_PROMPT,
     PROMPT_TEMPLATE_VERSION,
 )
-from ai_verification import AIVerificationWorker  # noqa: E402
+from ai_verification import (  # noqa: E402
+    AIVerificationError,
+    AIVerificationWorker,
+    load_verifier_routing_config,
+)
+from prompt_versioning import (  # noqa: E402
+    NO_PROMPT_VERSION_FILTER_VALUE,
+    PromptVersion,
+    VersionBump,
+)
+from verification_prompt_store import VerificationPromptStore  # noqa: E402
 from sound_alert import play_alert  # noqa: E402
 from market_data import Candle  # noqa: E402
 from signal_potential_calculator import (  # noqa: E402
@@ -1563,6 +1593,14 @@ class MarketDataRepository:
                 self._initialize_algorithm_prompts(cursor)
                 self._migrate_algorithms(cursor)
                 self._initialize_prompt_version_tables(cursor)
+                VerificationPromptStore.initialize_schema(
+                    cursor,
+                    tuple(
+                        provider_id
+                        for provider_id, _label in
+                        self.configured_verifier_providers()
+                    ),
+                )
                 cursor.execute("DROP TABLE IF EXISTS price_history")
                 cursor.execute(
                     """
@@ -5325,35 +5363,175 @@ class MarketDataRepository:
         finally:
             connection.close()
 
-    def fetch_prompt_registry(
-        self, prompt_type: Literal["algorithm", "verification"]
-    ) -> tuple[list[tuple[Any, ...]], list[int]]:
-        """Pobiera algorytmy i listę promptów wybranego rejestru."""
+    @staticmethod
+    def configured_verifier_providers() -> list[tuple[str, str]]:
+        """Zwraca dostawców AI z konfiguracji weryfikatora (id i nazwa w UI).
+
+        Returns:
+            Lista par (provider_id, nazwa wyświetlana) w kolejności pliku.
+
+        Raises:
+            AIVerificationError: Gdy plik konfiguracji jest nieprawidłowy.
+        """
+        _default, providers, _routes, _rotation = load_verifier_routing_config()
+        return [
+            (provider_id, str(settings.display_name))
+            for provider_id, settings in providers.items()
+        ]
+
+    def fetch_verification_prompt_registry(
+        self,
+    ) -> list[Any]:
+        """Pobiera widok algorytm × dostawca AI × wersja promptu.
+
+        Returns:
+            Wiersze PromptAssignmentRow z flagą aktywnej wersji pary.
+        """
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
-                assignment_column = (
-                    "algorithm.prompt_id"
-                    if prompt_type == "algorithm"
-                    else "algorithm.verification_prompt_id"
+                return VerificationPromptStore.fetch_registry(
+                    cursor, self.configured_verifier_providers()
                 )
-                prompt_table = (
-                    "algorithm_prompts"
-                    if prompt_type == "algorithm"
-                    else "prompts"
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_verification_prompt_version_content(
+        self, version_id: int
+    ) -> str | None:
+        """Pobiera pełną, niezmienną treść konkretnej wersji promptu."""
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                return VerificationPromptStore.fetch_version_content(
+                    cursor, version_id
                 )
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def create_verification_prompt_version(
+        self,
+        base_version_id: int,
+        content: str,
+        bump: VersionBump,
+        algorithm_id: int | None = None,
+        provider_id: str | None = None,
+    ) -> tuple[int, PromptVersion]:
+        """Tworzy nową wersję promptu i opcjonalnie przypisuje ją jednej parze.
+
+        Args:
+            base_version_id: Wersja, z której liczony jest nowy numer.
+            content: Pełna treść nowej wersji.
+            bump: Zmiana podrzędna (minor) albo główna (major).
+            algorithm_id: Algorytm pary do przypisania (opcjonalnie).
+            provider_id: Dostawca pary do przypisania (opcjonalnie).
+
+        Returns:
+            ID nowego rekordu wersji i jej numer.
+
+        Raises:
+            ValueError: Gdy dane są niepoprawne lub para jest niekompletna.
+            LookupError: Gdy wersja bazowa albo algorytm nie istnieją.
+        """
+        if (algorithm_id is None) != (provider_id is None):
+            raise ValueError("Podaj jednocześnie algorytm i dostawcę AI.")
+        if provider_id is not None:
+            self._require_known_provider(provider_id)
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                connection.start_transaction()
+                version_id, version = VerificationPromptStore.create_version(
+                    cursor, base_version_id, content, bump
+                )
+                if algorithm_id is not None and provider_id is not None:
+                    VerificationPromptStore.assign(
+                        cursor, algorithm_id, provider_id, version_id
+                    )
+                connection.commit()
+                return version_id, version
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def assign_verification_prompt_version(
+        self, algorithm_id: int, provider_id: str, version_id: int
+    ) -> None:
+        """Zmienia wersję promptu tylko dla pary algorytm + dostawca AI.
+
+        Raises:
+            ValueError: Gdy dostawca nie występuje w konfiguracji.
+            LookupError: Gdy algorytm lub wersja nie istnieją.
+        """
+        self._require_known_provider(provider_id)
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                connection.start_transaction()
+                VerificationPromptStore.assign(
+                    cursor, algorithm_id, provider_id, version_id
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def _require_known_provider(self, provider_id: str) -> None:
+        """Odrzuca identyfikator, którego nie ma w konfiguracji dostawców.
+
+        Raises:
+            ValueError: Gdy provider_id jest nieznany.
+        """
+        known = {pid for pid, _label in self.configured_verifier_providers()}
+        if provider_id not in known:
+            raise ValueError(f"Nieznany dostawca AI: {provider_id!r}.")
+
+    def fetch_prompt_registry(
+        self, prompt_type: Literal["algorithm", "verification"]
+    ) -> tuple[list[tuple[Any, ...]], list[int]]:
+        """Pobiera algorytmy i listę promptów rejestru promptów algorytmów.
+
+        Rejestr weryfikacji ma osobny model (para algorytm + dostawca +
+        wersja) i jest dostępny przez fetch_verification_prompt_registry.
+
+        Raises:
+            ValueError: Gdy wskazano rejestr weryfikacji.
+        """
+        if prompt_type != "algorithm":
+            raise ValueError(
+                "Rejestr promptów weryfikujących używa wersji i dostawców."
+            )
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
                 cursor.execute(
-                    f"""
+                    """
                     SELECT algorithm.id, algorithm.name, algorithm.provider,
                            algorithm.instrument, algorithm.`type`,
-                           {assignment_column}
+                           algorithm.prompt_id
                     FROM algorithms AS algorithm
                     ORDER BY algorithm.id
                     """
                 )
                 algorithms = cursor.fetchall()
-                cursor.execute(f"SELECT id FROM {prompt_table} ORDER BY id")
+                cursor.execute("SELECT id FROM algorithm_prompts ORDER BY id")
                 prompt_ids = [int(row[0]) for row in cursor.fetchall()]
                 return algorithms, prompt_ids
             finally:
@@ -5366,12 +5544,17 @@ class MarketDataRepository:
         prompt_type: Literal["algorithm", "verification"],
         prompt_id: int,
     ) -> str | None:
-        """Pobiera aktualną treść konkretnego promptu."""
-        table_name = (
-            "algorithm_prompts"
-            if prompt_type == "algorithm"
-            else "prompts"
-        )
+        """Pobiera aktualną treść promptu algorytmu.
+
+        Treść promptów weryfikujących jest dostępna wyłącznie według wersji
+        (fetch_verification_prompt_version_content).
+
+        Raises:
+            ValueError: Gdy wskazano rejestr weryfikacji.
+        """
+        if prompt_type != "algorithm":
+            raise ValueError("Prompt weryfikujący odczytuje się według wersji.")
+        table_name = "algorithm_prompts"
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
@@ -5393,10 +5576,22 @@ class MarketDataRepository:
         prompt_id: int | None,
         content: str,
     ) -> int:
-        """Tworzy prompt albo zapisuje nową, niezmienną wersję istniejącego."""
+        """Tworzy prompt albo zapisuje nową, niezmienną wersję promptu algorytmu.
+
+        Prompt weryfikujący można tu wyłącznie utworzyć (wersja 1.0); jego
+        kolejne wersje powstają przez create_verification_prompt_version.
+
+        Raises:
+            ValueError: Gdy treść jest pusta albo próbowano edytować prompt
+                weryfikujący w miejscu.
+        """
         if not content.strip():
             raise ValueError("Treść promptu nie może być pusta.")
         is_algorithm_prompt = prompt_type == "algorithm"
+        if not is_algorithm_prompt and prompt_id is not None:
+            raise ValueError(
+                "Prompt weryfikujący nie jest edytowany; dodaj nową wersję."
+            )
         prompt_table = (
             "algorithm_prompts" if is_algorithm_prompt else "prompts"
         )
@@ -5448,51 +5643,18 @@ class MarketDataRepository:
                 cursor.execute(
                     f"""
                     INSERT INTO {versions_table}
-                        (prompt_id, version_number, prompt)
-                    VALUES (%s, %s, %s)
+                        (prompt_id, version_number{
+                            "" if is_algorithm_prompt
+                            else ", major_version, minor_version"
+                        }, prompt)
+                    VALUES (%s, %s{
+                        "" if is_algorithm_prompt else ", 1, 0"
+                    }, %s)
                     """,
                     (prompt_id, version_number, content),
                 )
                 connection.commit()
                 return prompt_id
-            except Exception:
-                connection.rollback()
-                raise
-            finally:
-                cursor.close()
-        finally:
-            connection.close()
-
-    def assign_verification_prompt(
-        self, algorithm_id: int, prompt_id: int
-    ) -> None:
-        """Przypisuje prompt weryfikujący pojedynczemu algorytmowi atomowo."""
-        connection = mysql.connector.connect(**self.database_settings)
-        try:
-            cursor = connection.cursor()
-            try:
-                connection.start_transaction()
-                cursor.execute(
-                    "SELECT id FROM prompts WHERE id = %s FOR UPDATE",
-                    (prompt_id,),
-                )
-                if cursor.fetchone() is None:
-                    raise LookupError("Nie znaleziono promptu weryfikującego.")
-                cursor.execute(
-                    "SELECT id FROM algorithms WHERE id = %s FOR UPDATE",
-                    (algorithm_id,),
-                )
-                if cursor.fetchone() is None:
-                    raise LookupError("Nie znaleziono algorytmu.")
-                cursor.execute(
-                    """
-                    UPDATE algorithms
-                    SET verification_prompt_id = %s
-                    WHERE id = %s
-                    """,
-                    (prompt_id, algorithm_id),
-                )
-                connection.commit()
             except Exception:
                 connection.rollback()
                 raise
@@ -5542,9 +5704,6 @@ class MarketDataRepository:
                         FROM ai_decisions AS ad
                         ORDER BY ad.ai_name
                     """,
-                    "verification_prompt_id": """
-                        SELECT id FROM prompts ORDER BY id
-                    """,
                 }
                 options: dict[str, list[str]] = {}
                 for column_name, query in dynamic_options.items():
@@ -5553,6 +5712,17 @@ class MarketDataRepository:
                         str(row[0]) for row in cursor.fetchall()
                         if row[0] is not None
                     ]
+                # Wersje promptów sortowane liczbowo (1.9 przed 1.10).
+                options["verification_prompt_version"] = (
+                    VerificationPromptStore.fetch_version_options(cursor)
+                )
+                cursor.execute(
+                    "SELECT DISTINCT verifier_id FROM `transactions` "
+                    "WHERE verifier_id IS NOT NULL ORDER BY verifier_id"
+                )
+                options["verifier_id"] = [
+                    str(row[0]) for row in cursor.fetchall()
+                ]
                 return options
             finally:
                 cursor.close()
@@ -9465,6 +9635,102 @@ def filtered_candle_report(
     )
 
 
+@app.get("/api/prompts/verification/registry", response_class=Response)
+def verification_prompt_registry(request: Request) -> Response:
+    """Zwraca wiersze algorytm × dostawca AI × wersja promptu.
+
+    Format wiersza (pola zakodowane procentowo, rozdzielone tabulatorem):
+    V, id algorytmu, nazwa algorytmu, id dostawcy, nazwa dostawcy,
+    id promptu, id wersji, numer wersji, aktywna (1/0).
+    """
+    try:
+        rows = request.app.state.repository.fetch_verification_prompt_registry()
+    except (mysql.connector.Error, AIVerificationError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się pobrać rejestru promptów z MySQL.",
+        ) from error
+    lines = []
+    for row in rows:
+        values = (
+            "V",
+            str(row.algorithm_id),
+            row.algorithm_name,
+            row.provider_id,
+            row.provider_label,
+            str(row.prompt_id),
+            str(row.version_id),
+            str(row.version),
+            "1" if row.is_active else "0",
+        )
+        lines.append("\t".join(quote(value, safe="") for value in values))
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get(
+    "/api/prompts/verification/versions/{version_id}",
+    response_class=Response,
+)
+def verification_prompt_version_content(
+    version_id: int, request: Request
+) -> Response:
+    """Zwraca niezmienną treść wskazanej wersji promptu weryfikującego."""
+    if version_id < 1:
+        raise HTTPException(status_code=422, detail="Nieprawidłowe ID wersji.")
+    try:
+        content = (
+            request.app.state.repository
+            .fetch_verification_prompt_version_content(version_id)
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać promptu z MySQL.",
+        ) from error
+    if content is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono wersji.")
+    return Response(
+        content=quote(content, safe=""),
+        media_type="text/plain; charset=utf-8",
+    )
+
+
+@app.post(
+    "/api/prompts/verification/versions",
+    response_class=Response,
+    status_code=201,
+)
+def create_verification_prompt_version(
+    version: VerificationPromptVersionRequest, request: Request
+) -> Response:
+    """Tworzy nową wersję promptu; opcjonalnie przypisuje ją jednej parze."""
+    try:
+        version_id, created = (
+            request.app.state.repository.create_verification_prompt_version(
+                version.base_version_id,
+                version.content,
+                version.bump,
+                version.algorithm_id,
+                version.provider_id,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zapisać nowej wersji promptu.",
+        ) from error
+    return Response(
+        content=f"{version_id}\t{created}", media_type="text/plain"
+    )
+
+
 @app.get("/api/prompts/{prompt_type}/registry", response_class=Response)
 def prompt_registry(
     prompt_type: Literal["algorithm", "verification"],
@@ -9518,6 +9784,8 @@ def prompt_content(
         content = request.app.state.repository.fetch_prompt_content(
             prompt_type, prompt_id
         )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except mysql.connector.Error as error:
         raise HTTPException(
             status_code=503,
@@ -9586,21 +9854,24 @@ def update_prompt(
 
 
 @app.put(
-    "/api/prompts/verification/algorithms/{algorithm_id}/assignment",
+    "/api/prompts/verification/assignments",
     response_class=Response,
 )
-def assign_verification_prompt(
-    algorithm_id: int,
-    assignment: VerificationPromptAssignmentRequest,
+def assign_verification_prompt_version(
+    assignment: VerificationPromptPairAssignmentRequest,
     request: Request,
 ) -> Response:
-    """Zmienia prompt weryfikujący tylko dla wskazanego algorytmu."""
+    """Zmienia wersję promptu wyłącznie dla jednej pary algorytm + dostawca AI."""
     try:
-        request.app.state.repository.assign_verification_prompt(
-            algorithm_id, assignment.prompt_id
+        request.app.state.repository.assign_verification_prompt_version(
+            assignment.algorithm_id,
+            assignment.provider_id,
+            assignment.prompt_version_id,
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except mysql.connector.Error as error:
         raise HTTPException(
             status_code=503,
@@ -9641,8 +9912,8 @@ def transaction_report_options(request: Request) -> Response:
             (value, value if value else "(pusta wartość)")
             for value in values
         ]
-    all_options["verification_prompt_id"].append(
-        ("__none__", "Brak promptu")
+    all_options["verification_prompt_version"].append(
+        (NO_PROMPT_VERSION_FILTER_VALUE, "Brak wersji")
     )
 
     report_lines = []

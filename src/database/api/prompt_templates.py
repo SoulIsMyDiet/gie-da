@@ -43,6 +43,10 @@ Krótki opis działania algorytmu dla kontekstu:
 Historia ostanich 50 swiec M1 oraz 30s swiec M5:
 <historia_świec>"""
 
+# Doprecyzowanie dopisywane do promptu w wersji 1.1 (patrz verification_prompt_store).
+TP_SL_ABSOLUTE_PRICE_CLARIFICATION = """TP I SL JAKO CENY (wersja 1.1)
+take_profit i stop_loss to bezwzględne poziomy cenowe instrumentu, czyli konkretne ceny w tej samej skali i z taką samą precyzją jak open_price oraz ceny w historii świec (price_base + ticki × tick_size). Nie podawaj odległości od ceny wejścia ani liczby ticków, pipsów lub punktów zamiast ceny. LONG: take_profit powyżej open_price, stop_loss poniżej. SHORT: take_profit poniżej open_price, stop_loss powyżej. Jeśli nie da się wiarygodnie wyznaczyć poziomów, wybierz decision NO i napisz to w reason_msg, zamiast podawać przypadkowo duże lub małe wartości; nadal zwróć ceny zbliżone do open_price, w poprawnym układzie dla kierunku."""
+
 ALGORITHM_PROMPT_SEEDS = (
     (
         1,

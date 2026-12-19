@@ -51,6 +51,15 @@ from strategy_context_registry import load_strategy_context_registry  # noqa: E4
 from prompt_templates import INITIAL_SIGNAL_REVIEW_PROMPT  # noqa: E402
 
 
+def _prompts_for_all(prompt_text: str) -> Mock:
+    """Zwraca atrapę przypisań: każdy dostawca ma ten sam prompt (7, 12)."""
+    return Mock(
+        side_effect=lambda _algorithm, provider_ids: {
+            provider_id: (7, 12, prompt_text) for provider_id in provider_ids
+        }
+    )
+
+
 def _valid_response() -> dict[str, object]:
     """Tworzy małą odpowiedź przykładową zgodną ze schematem weryfikatora."""
     variant = {
@@ -499,9 +508,7 @@ def test_http_429_keeps_the_signal_on_its_assigned_provider() -> None:
     worker = AIVerificationWorker(
         repository, router=router, transaction_tracker=Mock()
     )
-    worker._get_prompt_for_algorithm = Mock(
-        return_value=(7, 12, "Sprawdź sygnał.")
-    )
+    worker._get_prompts_for_providers = _prompts_for_all("Sprawdź sygnał.")
     worker._start_attempt = Mock(return_value=22)
     worker._update_attempt_status = Mock()
     worker._mark_failed = Mock()
@@ -942,9 +949,7 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
         router=router,
         transaction_tracker=Mock(),
     )
-    worker._get_prompt_for_algorithm = Mock(
-        return_value=(7, 12, "Sprawdź sygnał.")
-    )
+    worker._get_prompts_for_providers = _prompts_for_all("Sprawdź sygnał.")
     worker._save_success = Mock()
     worker._start_attempt = Mock(side_effect=(11, 12))
     worker._update_attempt_status = Mock()
@@ -1012,9 +1017,7 @@ def test_successful_claude_result_is_saved_when_assigned_provider_fails() -> Non
     worker = AIVerificationWorker(
         repository, router=router, transaction_tracker=Mock()
     )
-    worker._get_prompt_for_algorithm = Mock(
-        return_value=(7, 12, "Sprawdź sygnał.")
-    )
+    worker._get_prompts_for_providers = _prompts_for_all("Sprawdź sygnał.")
     worker._start_attempt = Mock(side_effect=(11, 12))
     worker._update_attempt_status = Mock()
     worker._save_success = Mock()
@@ -1071,10 +1074,12 @@ def test_active_prompt_returns_the_id_of_the_selected_database_record() -> None:
     connection.close.assert_called_once()
 
 
-def test_prompt_lookup_uses_the_assignments_for_one_algorithm() -> None:
-    """Odczytuje konkretny prompt i jego wersję po nazwie algorytmu."""
+def test_prompt_lookup_uses_the_assignments_for_one_algorithm_and_provider() -> None:
+    """Odczytuje prompt i wersję po nazwie algorytmu i id dostawcy."""
     cursor = Mock()
-    cursor.fetchone.return_value = (17, 42, "Prompt przypisany algorytmowi.")
+    cursor.fetchall.return_value = [
+        ("groq", 17, 42, "Prompt przypisany parze."),
+    ]
     connection = Mock()
     connection.cursor.return_value = cursor
     worker = AIVerificationWorker(SimpleNamespace(database_settings={}))
@@ -1083,14 +1088,136 @@ def test_prompt_lookup_uses_the_assignments_for_one_algorithm() -> None:
         "ai_verification.mysql.connector.connect",
         return_value=connection,
     ):
-        prompt = worker._get_prompt_for_algorithm("ChatGPT/BTCUSD")
+        prompts = worker._get_prompts_for_providers(
+            "ChatGPT/BTCUSD", ("groq", "gemini")
+        )
 
-    assert prompt == (17, 42, "Prompt przypisany algorytmowi.")
+    assert prompts == {"groq": (17, 42, "Prompt przypisany parze.")}
     query, parameters = cursor.execute.call_args.args
-    assert "algorithm.verification_prompt_id" in query
-    assert "verification_prompt_versions" in query
-    assert parameters == ("ChatGPT/BTCUSD",)
+    assert "verification_prompt_assignments" in query
+    assert parameters == ("ChatGPT/BTCUSD", "groq", "gemini")
     connection.close.assert_called_once()
+
+
+def test_each_provider_gets_only_its_own_prompt_and_version() -> None:
+    """Dostawcy tego samego algorytmu dostają różne prompty i wersje."""
+    groq_client = Mock(display_name="Groq", model_id="g-model")
+    groq_client.complete.return_value = json.dumps(
+        _valid_response(), ensure_ascii=False
+    )
+    gemini_client = Mock(display_name="Gemini", model_id="m-model")
+    gemini_client.complete.return_value = json.dumps(
+        _valid_response(), ensure_ascii=False
+    )
+    router = Mock()
+    router.clients_for.return_value = (
+        ("groq", groq_client),
+        ("gemini", gemini_client),
+    )
+    repository = SimpleNamespace(
+        database_settings={},
+        fetch_ibkr_spread=Mock(return_value=Decimal("0.0002")),
+    )
+    worker = AIVerificationWorker(
+        repository, router=router, transaction_tracker=Mock()
+    )
+    worker._get_prompts_for_providers = Mock(
+        return_value={
+            "groq": (1, 10, "Prompt 1.0"),
+            "gemini": (1, 11, "Prompt 1.1"),
+        }
+    )
+    worker._save_success = Mock()
+    worker._start_attempt = Mock(side_effect=(11, 12))
+    worker._update_attempt_status = Mock()
+
+    worker._process_job(
+        (
+            1, 2, "USD/MXN", datetime(2026, 11, 17, 13, 0),
+            Decimal("17.102"), "long", "test-strategy",
+            json.dumps({"timestamp": "2026-11-17T12:00:00Z"}),
+            1_800_000_000,
+        )
+    )
+
+    groq_client.complete.assert_called_once_with("Prompt 1.0")
+    gemini_client.complete.assert_called_once_with("Prompt 1.1")
+    results = {
+        result.provider_id: result
+        for result in worker._save_success.call_args.args[6]
+    }
+    assert results["groq"].prompt_version_id == 10
+    assert results["gemini"].prompt_version_id == 11
+    assert results["gemini"].full_prompt == "Prompt 1.1"
+
+
+def test_provider_without_assignment_is_not_called_and_never_borrows_a_prompt() -> None:
+    """Dostawca bez przypisania nie dostaje promptu innego dostawcy."""
+    groq_client = Mock(display_name="Groq", model_id="g-model")
+    gemini_client = Mock(display_name="Gemini", model_id="m-model")
+    gemini_client.complete.return_value = json.dumps(
+        _valid_response(), ensure_ascii=False
+    )
+    router = Mock()
+    router.clients_for.return_value = (
+        ("groq", groq_client),
+        ("gemini", gemini_client),
+    )
+    repository = SimpleNamespace(
+        database_settings={},
+        fetch_ibkr_spread=Mock(return_value=Decimal("0.0002")),
+    )
+    worker = AIVerificationWorker(
+        repository, router=router, transaction_tracker=Mock()
+    )
+    worker._get_prompts_for_providers = Mock(
+        return_value={"gemini": (1, 11, "Prompt 1.1")}
+    )
+    worker._save_success = Mock()
+    worker._start_attempt = Mock(return_value=12)
+    worker._update_attempt_status = Mock()
+
+    worker._process_job(
+        (
+            1, 2, "USD/MXN", datetime(2026, 11, 17, 13, 0),
+            Decimal("17.102"), "long", "test-strategy",
+            json.dumps({"timestamp": "2026-11-17T12:00:00Z"}),
+            1_800_000_000,
+        )
+    )
+
+    groq_client.complete.assert_not_called()
+    assert [r.provider_id for r in worker._save_success.call_args.args[6]] == [
+        "gemini"
+    ]
+
+
+def test_job_is_skipped_when_no_pair_has_a_prompt() -> None:
+    """Brak przypisań dla wszystkich dostawców kończy zadanie jako skipped."""
+    client = Mock()
+    router = Mock()
+    router.clients_for.return_value = (("groq", client),)
+    repository = SimpleNamespace(
+        database_settings={},
+        fetch_ibkr_spread=Mock(return_value=Decimal("0.0002")),
+    )
+    worker = AIVerificationWorker(
+        repository, router=router, transaction_tracker=Mock()
+    )
+    worker._get_prompts_for_providers = Mock(return_value={})
+    worker._mark_skipped = Mock()
+
+    worker._process_job(
+        (
+            1, 2, "USD/MXN", datetime(2026, 11, 17, 13, 0),
+            Decimal("17.102"), "long", "test-strategy",
+            json.dumps({"timestamp": "2026-11-17T12:00:00Z"}),
+            1_800_000_000,
+        )
+    )
+
+    client.complete.assert_not_called()
+    worker._mark_skipped.assert_called_once()
 
 
 def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
@@ -1101,9 +1228,7 @@ def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
         fetch_ibkr_spread=Mock(return_value=None),
     )
     worker = AIVerificationWorker(repository, client=client)
-    worker._get_prompt_for_algorithm = Mock(
-        return_value=(7, 12, "Sprawdź sygnał.")
-    )
+    worker._get_prompts_for_providers = _prompts_for_all("Sprawdź sygnał.")
     worker._mark_failed = Mock()
 
     worker._process_job(
@@ -1121,7 +1246,7 @@ def test_missing_ibkr_quotes_fail_before_requesting_a_model() -> None:
     )
 
     client.complete.assert_not_called()
-    worker._get_prompt_for_algorithm.assert_not_called()
+    worker._get_prompts_for_providers.assert_not_called()
     worker._mark_failed.assert_called_once()
     assert "bid/ask" in worker._mark_failed.call_args.args[1]
 

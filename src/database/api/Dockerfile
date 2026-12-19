@@ -22,6 +22,8 @@ COPY database/api/algorithm_registry.py ./algorithm_registry.py
 COPY database/api/error_file_logging.py ./error_file_logging.py
 COPY database/api/candle_prompt_context.py ./candle_prompt_context.py
 COPY database/api/prompt_templates.py ./prompt_templates.py
+COPY database/api/prompt_versioning.py ./prompt_versioning.py
+COPY database/api/verification_prompt_store.py ./verification_prompt_store.py
 COPY database/api/signal_potential_calculator.py ./signal_potential_calculator.py
 COPY database/api/daily_sentences.py ./daily_sentences.py
 COPY database/api/market_products.py ./market_products.py

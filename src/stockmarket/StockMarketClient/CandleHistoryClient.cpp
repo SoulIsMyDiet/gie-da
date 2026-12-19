@@ -2617,6 +2617,39 @@ bool CandleHistoryClient::fetchPromptRegistry(
                 return false;
             }
             receivedRegistry.algorithms.push_back(std::move(algorithm));
+        } else if (fields[0] == "V" && fields.size() == 9) {
+            VerificationPromptRow row;
+            std::string algorithmIdText;
+            std::string promptIdText;
+            std::string versionIdText;
+            std::string activeText;
+            if (!decodePercentEncoded(fields[1], algorithmIdText) ||
+                !decodePercentEncoded(fields[2], row.algorithmName) ||
+                !decodePercentEncoded(fields[3], row.providerId) ||
+                !decodePercentEncoded(fields[4], row.providerLabel) ||
+                !decodePercentEncoded(fields[5], promptIdText) ||
+                !decodePercentEncoded(fields[6], versionIdText) ||
+                !decodePercentEncoded(fields[7], row.version) ||
+                !decodePercentEncoded(fields[8], activeText)) {
+                error = "Lokalne API zwróciło nieprawidłowy tekst rejestru.";
+                return false;
+            }
+            const auto parseId = [](const std::string& text,
+                                    std::uint64_t& value) {
+                const auto result = std::from_chars(
+                    text.data(), text.data() + text.size(), value);
+                return result.ec == std::errc{} &&
+                    result.ptr == text.data() + text.size() && value != 0;
+            };
+            if (!parseId(algorithmIdText, row.algorithmId) ||
+                !parseId(promptIdText, row.promptId) ||
+                !parseId(versionIdText, row.versionId) ||
+                row.providerId.empty() || row.version.empty()) {
+                error = "Lokalne API zwróciło nieprawidłowe ID w rejestrze.";
+                return false;
+            }
+            row.active = activeText == "1";
+            receivedRegistry.verificationRows.push_back(std::move(row));
         } else if (fields[0] == "P" && fields.size() == 2) {
             std::string promptId;
             if (!decodePercentEncoded(fields[1], promptId) ||
@@ -2704,23 +2737,85 @@ bool CandleHistoryClient::savePromptContent(
     return true;
 }
 
-bool CandleHistoryClient::assignVerificationPrompt(
-    std::uint64_t algorithmId,
-    std::uint64_t promptId,
+bool CandleHistoryClient::fetchVerificationVersionContent(
+    std::uint64_t versionId,
+    std::string& content,
     std::string& error) {
-    if (algorithmId == 0 || promptId == 0) {
-        error = "ID algorytmu i promptu muszą być dodatnie.";
+    if (versionId == 0) {
+        error = "ID wersji promptu musi być dodatnie.";
         return false;
     }
-    const std::wstring requestPath =
-        L"/api/prompts/verification/algorithms/" +
-        std::to_wstring(algorithmId) + L"/assignment";
-    const std::string requestBody =
-        "{\"prompt_id\":" + std::to_string(promptId) + "}";
+    std::string response;
+    if (!fetchApiResponse(
+            L"/api/prompts/verification/versions/" +
+                std::to_wstring(versionId),
+            response, error, 32 * 1024 * 1024)) {
+        return false;
+    }
+    std::string decodedContent;
+    if (!decodePercentEncoded(response, decodedContent)) {
+        error = "Lokalne API zwróciło nieprawidłowe kodowanie promptu.";
+        return false;
+    }
+    content = std::move(decodedContent);
+    return true;
+}
+
+bool CandleHistoryClient::createVerificationPromptVersion(
+    std::uint64_t baseVersionId,
+    const std::string& content,
+    bool majorBump,
+    std::uint64_t algorithmId,
+    const std::string& providerId,
+    std::string& createdVersion,
+    std::string& error) {
+    if (baseVersionId == 0) {
+        error = "ID wersji bazowej musi być dodatnie.";
+        return false;
+    }
+    std::string requestBody =
+        "{\"base_version_id\":" + std::to_string(baseVersionId) +
+        ",\"bump\":\"" + (majorBump ? "major" : "minor") + "\",\"content\":";
+    appendJsonString(requestBody, content);
+    if (algorithmId != 0 && !providerId.empty()) {
+        requestBody += ",\"algorithm_id\":" + std::to_string(algorithmId) +
+            ",\"provider_id\":";
+        appendJsonString(requestBody, providerId);
+    }
+    requestBody.push_back('}');
     std::string response;
     if (!sendApiRequest(
-            requestPath, requestBody, 200, response, error,
-            nullptr, false, true, L"PUT")) {
+            L"/api/prompts/verification/versions", requestBody, 201,
+            response, error, nullptr, false, true, L"POST")) {
+        return false;
+    }
+    const std::size_t separator = response.find('\t');
+    if (separator == std::string::npos || separator + 1 >= response.size()) {
+        error = "Lokalne API zwróciło nieprawidłową odpowiedź o nowej wersji.";
+        return false;
+    }
+    createdVersion = response.substr(separator + 1);
+    return true;
+}
+
+bool CandleHistoryClient::assignVerificationPromptVersion(
+    std::uint64_t algorithmId,
+    const std::string& providerId,
+    std::uint64_t versionId,
+    std::string& error) {
+    if (algorithmId == 0 || versionId == 0 || providerId.empty()) {
+        error = "Para algorytm + dostawca oraz wersja muszą być wskazane.";
+        return false;
+    }
+    std::string requestBody =
+        "{\"algorithm_id\":" + std::to_string(algorithmId) +
+        ",\"provider_id\":";
+    appendJsonString(requestBody, providerId);
+    requestBody += ",\"prompt_version_id\":" + std::to_string(versionId) + "}";
+    std::string response;
+    if (!sendApiRequest(
+            L"/api/prompts/verification/assignments", requestBody, 200,
+            response, error, nullptr, false, true, L"PUT")) {
         return false;
     }
     if (response != "ok") {

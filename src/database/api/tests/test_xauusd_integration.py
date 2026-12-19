@@ -295,9 +295,11 @@ def test_initialize_creates_and_seeds_active_prompt():
                 return_value=0,
             ), \
             patch.object(repository, "_sync_signal_potention_spreads"), \
+            patch.object(app.VerificationPromptStore, "initialize_schema") as init_store, \
             patch.object(repository.signal_potential_calculator, "update_pending"):
         repository.initialize()
 
+    init_store.assert_called_once()
     calls = [call.args for call in cursor.execute.call_args_list]
     assert any("CREATE TABLE IF NOT EXISTS prompts" in call[0] for call in calls)
     assert any(

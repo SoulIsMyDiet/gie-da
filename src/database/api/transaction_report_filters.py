@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from prompt_versioning import NO_PROMPT_VERSION_FILTER_VALUE, PromptVersion
 from transaction_start_time import (
     DAX40_SIGNAL_PRODUCT_NAMES,
     LEGACY_DAX40_SIGNAL_MAX_ID,
@@ -26,6 +27,8 @@ TRANSACTION_REPORT_FROM_CLAUSE = """
                     ON latest.transaction_id = current_decision.transaction_id
                     AND latest.latest_version = current_decision.`version`
             ) AS ad ON ad.transaction_id = t.id
+            LEFT JOIN verification_prompt_versions AS pv
+                ON pv.id = ad.prompt_version_id
         """
 
 
@@ -72,24 +75,28 @@ def build_transaction_filter_conditions(
     for column_name, selected_values in filters.items():
         if not selected_values:
             continue
-        if column_name == "verification_prompt_id":
-            prompt_conditions = []
-            selected_prompt_ids = []
+        if column_name == "verification_prompt_version":
+            # Backend: filtr po wersji faktycznie użytej w ostatniej decyzji AI.
+            version_conditions = []
             for selected_value in selected_values:
-                if selected_value == "__none__":
-                    prompt_conditions.append("ad.prompt_id IS NULL")
-                elif selected_value.isdecimal() and int(selected_value) > 0:
-                    selected_prompt_ids.append(int(selected_value))
-                else:
+                if selected_value == NO_PROMPT_VERSION_FILTER_VALUE:
+                    version_conditions.append("pv.id IS NULL")
+                    continue
+                try:
+                    parsed_version = PromptVersion.parse(selected_value)
+                except ValueError as error:
                     raise ValueError(
-                        "Nieprawidłowa wartość filtra: verification_prompt_id."
-                    )
-            if selected_prompt_ids:
-                placeholders = ", ".join(["%s"] * len(selected_prompt_ids))
-                prompt_conditions.append(f"ad.prompt_id IN ({placeholders})")
-                query_values.extend(selected_prompt_ids)
-            if prompt_conditions:
-                conditions.append("(" + " OR ".join(prompt_conditions) + ")")
+                        "Nieprawidłowa wartość filtra: "
+                        "verification_prompt_version."
+                    ) from error
+                version_conditions.append(
+                    "(pv.major_version = %s AND pv.minor_version = %s)"
+                )
+                query_values.extend(
+                    (parsed_version.major, parsed_version.minor)
+                )
+            if version_conditions:
+                conditions.append("(" + " OR ".join(version_conditions) + ")")
             continue
         if column_name == "signal_era":
             selected_eras = set(selected_values)

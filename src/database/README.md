@@ -128,14 +128,17 @@ odległościami liczonymi z `open_price`, `take_profit_price` i
 instrument (`transaction_pip_distance.py`): pips dla EUR/USD, USD/MXN (0,0001)
 i USD/JPY (0,01), punkty dla GER30 i ES, a dla XAU/USD i BTC/USD różnica w USD,
 bo nie ma tam jednej konwencji pipsa. Brak ceny lub nieznany instrument daje „-”.
-Kolumna „Prompt weryfikujący” pokazuje historyczne `ai_decisions.prompt_id`,
-a filtr wielokrotnego wyboru przyjmuje również pozycję „Brak promptu”.
+Kolumna „Wersja promptu” pokazuje wersję (np. 1.1) z `ai_decisions.prompt_version_id`
+tej samej, najnowszej decyzji, którą widzi raport; kolumna „Dostawca AI (ID)”
+pozwala rozróżnić wersje o tym samym numerze. Filtr działa w SQL, przyjmuje
+wielokrotny wybór wersji oraz pozycję „Brak wersji”.
 Kolumna ma jedną jednostkę szerokości; w każdym wierszu mieści się
 maksymalnie 16 przycisków filtrów.
 
 Widoki „Prompty algorytmów” i „Prompty weryfikacji AI” pobierają rejestry
-z `algorithm_prompts`, `prompts` i `algorithms`. Edycja tworzy nową wersję
-promptu, a dodanie rekordu nie zmienia istniejących przypisań.
+z `algorithm_prompts`, `prompts` i `algorithms`. W widoku weryfikacji wiersz to
+para algorytm + dostawca AI + wersja. Edycja zawsze tworzy nową wersję
+(podrzędną 1.x albo główną 2.0), a przypisanie dotyczy tylko wskazanej pary.
 
 ## Struktura danych
 
@@ -144,7 +147,7 @@ promptu, a dodanie rekordu nie zmienia istniejących przypisań.
 - `candle_gaps`: osobny wiersz dla każdej wykrytej brakującej świecy. `candle_datetime_utc` oznacza oczekiwany początek świecy w UTC, `status` ma wartość `missing` albo `filled`, a pola `detected_at_utc` i `filled_at_utc` zapisują moment wykrycia i uzupełnienia. Klucz `(symbol, candle_datetime_utc)` zapobiega duplikatom.
 - `daily_sentences`: `id`, `sentence` i `created_at_utc`; unikalny indeks treści zapobiega duplikatom. Aplikacja losuje sentencję po stronie C++ i nie odpytuje modelu przy każdym uruchomieniu.
 - `algorithm_prompts`: `id` i `prompt`; API tworzy tabelę oraz dodaje trzy prompty startowe algorytmów, jeśli ich identyfikatory jeszcze nie istnieją. `algorithm_prompt_versions` zachowuje kolejne, niezmienne treści promptu.
-- `algorithms`: rejestr implementacji z unikalną nazwą, providerem, opcjonalnym instrumentem, typem `AI`/`HUMAN`, `prompt_id` i `verification_prompt_id`. Pierwszy klucz obcy wskazuje na `algorithm_prompts.id`, drugi na `prompts.id`; oba blokują usunięcie używanego promptu. Różne algorytmy tego samego providera i instrumentu mogą współistnieć pod różnymi nazwami. Rejestry promptów pozwalają edytować treści i indywidualnie przypisywać prompt weryfikujący do algorytmu.
+- `algorithms`: rejestr implementacji z unikalną nazwą, providerem, opcjonalnym instrumentem, typem `AI`/`HUMAN`, `prompt_id` i `verification_prompt_id`. Pierwszy klucz obcy wskazuje na `algorithm_prompts.id`, drugi na `prompts.id`; oba blokują usunięcie używanego promptu. Różne algorytmy tego samego providera i instrumentu mogą współistnieć pod różnymi nazwami. Rejestry promptów pozwalają edytować treści oraz przypisywać wersje promptu weryfikującego do par algorytm + dostawca AI (tabela `verification_prompt_assignments`, UNIQUE(`algorithm_id`, `provider_id`)); `algorithms.verification_prompt_id` pozostaje kolumną historyczną, a `verification_prompt_versions` ma `major_version` i `minor_version` (UNIQUE z `prompt_id`).
 - `signals`: `id`, `datetime`, `product`, `price`, `signal`, `algorithm_name`, `ai_decision`, `transaction_id`, `candles_count` oraz `signal_parameters`. `datetime` ma typ `DATETIME(6)` i jest zapisywany jako lokalny czas `Europe/Warsaw`; `signal` dopuszcza `long`, `short` lub techniczne `none`; `ai_decision` i `transaction_id` pozostają nullable dla zgodności ze starszymi klientami. Weryfikator zapisuje dwie transakcje dla jednego sygnału w osobnej tabeli `transactions`, dlatego nie używa pojedynczego pola `signals.transaction_id`. `signal_parameters` przechowuje wymagany dokument JSON, a `product` wskazuje na istniejący symbol w `products`.
 - `source_timestamp` przechowuje czas otwarcia świecy M1 w epoce UTC. Unikalny indeks `(product, algorithm_name, source_timestamp, signal)` zapobiega duplikatom tego samego kierunku, a jednocześnie pozwala zapisać LONG i SHORT tej samej strategii dla jednej świecy.
 - `prompts`: `id`, `prompt`, `used_context`, `used_parameters`, `prompt_in_use`, `used_candles` oraz `prompt_template_version`. Kolumna `prompt` ma kodowanie `utf8mb4` i typ `LONGTEXT`. Przy zwykłym restarcie ręczne zmiany promptu pozostają zachowane; jego zamierzone odświeżenie wymaga zwiększenia wersji szablonu.
@@ -168,7 +171,7 @@ docker compose exec price-history-api python daily_sentences.py
 
 Skrypt korzysta z obecnego połączenia Groq/Qwen i zmiennej `GROK_API_KEY`. Wysyła żądania w paczkach do 100 pozycji, z co najmniej 65-sekundową przerwą, zapisuje każdą poprawną paczkę i można go ponownie uruchomić po błędzie — uzupełni wtedy tylko brakujące rekordy. Duplikaty są pomijane. Aplikacja C++ pobiera pulę z lokalnego API i losuje z niej sentencję podczas startu; do codziennego wyświetlania nie są potrzebne kolejne wywołania modelu.
 
-Każdy nowy sygnał LONG lub SHORT jest dopisywany przez trigger MySQL do `ai_verification_jobs`. Wątek API przetwarza go asynchronicznie, więc wywołanie modelu nie blokuje zapisu świecy. Prompt jest wybierany z `algorithms.verification_prompt_id` na podstawie algorytmu, który wygenerował sygnał; dostawca nadal pochodzi z globalnej kolejki round-robin określonej w `src/database/api/ai_verification_config.json`: Groq, Gemini, OpenRouter, Cloudflare. Pozostałe dopasowane do instrumentu weryfikatory, takie jak Claude dla USD/MXN, pozostają niezależne i nie wpływają na tę kolejkę. Przydział dostawcy jest atomowo zapisywany w `ai_verification_jobs`; tabela `ai_verification_rotation` przechowuje następny indeks, a ponowienie używa tego samego dostawcy. Każda poprawna odpowiedź zwraca profile aggressive i moderate; dostawca, rzeczywisty model, ID promptu i jego wersja trafiają do `ai_decisions`, a próby API i błędy są zapisywane osobno w `ai_verification_attempts`. Pełny prompt rzeczywiście wysłany do modelu pozostaje w `prompts_revision`. Decyzja `NO` również tworzy symulowaną transakcję.
+Każdy nowy sygnał LONG lub SHORT jest dopisywany przez trigger MySQL do `ai_verification_jobs`. Wątek API przetwarza go asynchronicznie, więc wywołanie modelu nie blokuje zapisu świecy. Prompt jest wybierany z `verification_prompt_assignments` dla dokładnej pary (algorytm, `provider_id`) przydzielonej do sygnału; dostawca bez przypisania jest pomijany i nigdy nie dostaje promptu innego dostawcy; dostawca nadal pochodzi z globalnej kolejki round-robin określonej w `src/database/api/ai_verification_config.json`: Groq, Gemini, OpenRouter, Cloudflare. Pozostałe dopasowane do instrumentu weryfikatory, takie jak Claude dla USD/MXN, pozostają niezależne i nie wpływają na tę kolejkę. Przydział dostawcy jest atomowo zapisywany w `ai_verification_jobs`; tabela `ai_verification_rotation` przechowuje następny indeks, a ponowienie używa tego samego dostawcy. Każda poprawna odpowiedź zwraca profile aggressive i moderate; dostawca, rzeczywisty model, ID promptu i jego wersja trafiają do `ai_decisions`, a próby API i błędy są zapisywane osobno w `ai_verification_attempts`. Pełny prompt rzeczywiście wysłany do modelu pozostaje w `prompts_revision`. Decyzja `NO` również tworzy symulowaną transakcję.
 
 ### Przypisywanie instrumentów do dodatkowego modelu
 

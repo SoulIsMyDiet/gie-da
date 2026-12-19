@@ -24,7 +24,9 @@ constexpr int addPromptButtonId = 4101;
 constexpr int assignPromptButtonId = 4102;
 constexpr int modalSaveButtonId = 4103;
 constexpr int modalCancelButtonId = 4104;
-constexpr int modalPromptListId = 4105;
+constexpr int modalMinorRadioId = 4106;
+constexpr int modalMajorRadioId = 4107;
+constexpr int modalAssignCheckId = 4108;
 constexpr int modalWindowWidth = 1000;
 constexpr int modalWindowHeight = 700;
 constexpr int modalMargin = 12;
@@ -145,7 +147,7 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         reinterpret_cast<HMENU>(addPromptButtonId), instance_, nullptr);
     if (promptType_ == "verification") {
         assignPromptButton_ = CreateWindowExW(
-            0, L"BUTTON", L"Zmień przypisanie",
+            0, L"BUTTON", L"Przypisz wersję do pary",
             WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
             reinterpret_cast<HMENU>(assignPromptButtonId), instance_,
             nullptr);
@@ -160,11 +162,19 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         return false;
     }
 
-    const std::array<const wchar_t*, 6> headers{{
+    // Front: nagłówki tabeli zależą od rodzaju rejestru.
+    const std::array<const wchar_t*, 6> algorithmHeaders{{
         L"Identyfikator algorytmu", L"Nazwa algorytmu",
         L"Dostawca modelu AI", L"Instrument finansowy",
         L"Typ algorytmu", L"Identyfikator przypisanego promptu",
     }};
+    const std::array<const wchar_t*, 6> verificationHeaders{{
+        L"Identyfikator algorytmu", L"Nazwa algorytmu",
+        L"AI weryfikujące", L"Wersja promptu",
+        L"Aktywna dla pary", L"Rodzina promptu (wewnętrzne ID)",
+    }};
+    const auto& headers = promptType_ == "verification"
+        ? verificationHeaders : algorithmHeaders;
     for (int index = 0; index < static_cast<int>(headers.size()); ++index) {
         LVCOLUMNW column{};
         column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
@@ -226,7 +236,7 @@ bool PromptRegistryPage::handleCommand(
     }
     if (controlId == assignPromptButtonId &&
         promptType_ == "verification") {
-        openPromptAssignment();
+        assignSelectedVersion();
         return true;
     }
     return false;
@@ -240,6 +250,16 @@ bool PromptRegistryPage::handleNotify(const NMHDR* notification) {
         return false;
     }
     const auto* item = reinterpret_cast<const NMITEMACTIVATE*>(notification);
+    if (promptType_ == "verification") {
+        if (item->iItem >= 0 && item->iSubItem == 3 &&
+            static_cast<std::size_t>(item->iItem) <
+                registry_.verificationRows.size()) {
+            openVerificationVersionEditor(
+                registry_.verificationRows[
+                    static_cast<std::size_t>(item->iItem)]);
+        }
+        return true;
+    }
     if (item->iItem < 0 || item->iSubItem != 5 ||
         static_cast<std::size_t>(item->iItem) >=
             registry_.algorithms.size()) {
@@ -319,17 +339,34 @@ void PromptRegistryPage::refreshRegistry() {
     }
     registry_ = std::move(receivedRegistry);
     ListView_DeleteAllItems(algorithmList_);
-    for (std::size_t index = 0; index < registry_.algorithms.size(); ++index) {
-        const PromptRegistryAlgorithm& algorithm =
-            registry_.algorithms[index];
-        const std::array<std::string, 6> fields{{
-            std::to_string(algorithm.id),
-            algorithm.name,
-            algorithm.provider,
-            algorithm.instrument.empty() ? "-" : algorithm.instrument,
-            algorithm.type,
-            algorithm.promptId.empty() ? "-" : algorithm.promptId,
-        }};
+    const bool verificationView = promptType_ == "verification";
+    const std::size_t rowCount = verificationView
+        ? registry_.verificationRows.size() : registry_.algorithms.size();
+    for (std::size_t index = 0; index < rowCount; ++index) {
+        std::array<std::string, 6> fields;
+        if (verificationView) {
+            const VerificationPromptRow& row =
+                registry_.verificationRows[index];
+            fields = {{
+                std::to_string(row.algorithmId),
+                row.algorithmName,
+                row.providerLabel + " (" + row.providerId + ")",
+                row.version,
+                row.active ? "Tak" : "Nie",
+                std::to_string(row.promptId),
+            }};
+        } else {
+            const PromptRegistryAlgorithm& algorithm =
+                registry_.algorithms[index];
+            fields = {{
+                std::to_string(algorithm.id),
+                algorithm.name,
+                algorithm.provider,
+                algorithm.instrument.empty() ? "-" : algorithm.instrument,
+                algorithm.type,
+                algorithm.promptId.empty() ? "-" : algorithm.promptId,
+            }};
+        }
         std::array<std::wstring, 6> wideFields;
         bool converted = true;
         for (std::size_t fieldIndex = 0;
@@ -373,6 +410,7 @@ void PromptRegistryPage::refreshRegistry() {
 void PromptRegistryPage::openPromptEditor(std::uint64_t promptId) {
     modalMode_ = ModalMode::EditPrompt;
     modalPromptId_ = promptId;
+    modalHasBaseVersion_ = false;
     modalInitialContent_.clear();
     if (promptId != 0) {
         std::string error;
@@ -395,42 +433,64 @@ void PromptRegistryPage::openPromptEditor(std::uint64_t promptId) {
     }
 }
 
-void PromptRegistryPage::openPromptAssignment() {
-    const int selectedRow = ListView_GetNextItem(
-        algorithmList_, -1, LVNI_SELECTED);
-    if (selectedRow < 0 ||
-        static_cast<std::size_t>(selectedRow) >= registry_.algorithms.size()) {
-        MessageBoxW(
-            parent_, L"Najpierw zaznacz algorytm.",
-            L"Rejestr promptów", MB_ICONINFORMATION);
+void PromptRegistryPage::openVerificationVersionEditor(
+    const VerificationPromptRow& row) {
+    // Backend: treść wersji jest pobierana z bazy; zapis zawsze tworzy nową wersję.
+    modalInitialContent_.clear();
+    std::string error;
+    if (!CandleHistoryClient::fetchVerificationVersionContent(
+            row.versionId, modalInitialContent_, error)) {
+        showPromptError(parent_, error);
         return;
     }
-    const PromptRegistryAlgorithm& algorithm =
-        registry_.algorithms[static_cast<std::size_t>(selectedRow)];
-    const std::uint64_t algorithmId = algorithm.id;
-    if (registry_.promptIds.empty()) {
-        MessageBoxW(
-            parent_, L"Nie ma dostępnych promptów weryfikujących.",
-            L"Rejestr promptów", MB_ICONINFORMATION);
-        return;
-    }
-    selectedAlgorithmId_ = algorithmId;
-    selectedPromptId_ = 0;
-    parsePositiveId(algorithm.promptId, selectedPromptId_);
-    modalMode_ = ModalMode::SelectPrompt;
-    modalTitle_ = L"Wybierz prompt weryfikujący";
+    modalMode_ = ModalMode::EditPrompt;
+    modalPromptId_ = row.promptId;
+    modalBaseRow_ = row;
+    modalHasBaseVersion_ = true;
+    modalMajorBump_ = false;
+    modalAssignToPair_ = true;
+    std::wstring wideVersion;
+    convertUtf8ToWide(row.version, wideVersion);
+    modalTitle_ = L"Nowa wersja na bazie " + wideVersion +
+        L" (stara wersja pozostaje bez zmian)";
     modalConfirmed_ = false;
     runModalWindow();
     modalMode_ = ModalMode::None;
-    if (modalConfirmed_ && selectedPromptId_ != 0) {
-        std::string error;
-        if (!CandleHistoryClient::assignVerificationPrompt(
-                selectedAlgorithmId_, selectedPromptId_, error)) {
-            showPromptError(parent_, error);
-            return;
-        }
+    modalHasBaseVersion_ = false;
+    modalInitialContent_.clear();
+    if (modalConfirmed_) {
         refreshRegistry();
     }
+}
+
+void PromptRegistryPage::assignSelectedVersion() {
+    // Backend: przypisanie dotyczy wyłącznie pary z zaznaczonego wiersza.
+    const int selectedRow = ListView_GetNextItem(
+        algorithmList_, -1, LVNI_SELECTED);
+    if (selectedRow < 0 ||
+        static_cast<std::size_t>(selectedRow) >=
+            registry_.verificationRows.size()) {
+        MessageBoxW(
+            parent_,
+            L"Zaznacz wiersz z wersją promptu, którą chcesz przypisać.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    const VerificationPromptRow& row =
+        registry_.verificationRows[static_cast<std::size_t>(selectedRow)];
+    if (row.active) {
+        MessageBoxW(
+            parent_, L"Ta wersja jest już aktywna dla wybranej pary.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    std::string error;
+    if (!CandleHistoryClient::assignVerificationPromptVersion(
+            row.algorithmId, row.providerId, row.versionId, error)) {
+        showPromptError(parent_, error);
+        return;
+    }
+    refreshRegistry();
 }
 
 void PromptRegistryPage::runModalWindow() {
@@ -527,48 +587,38 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                     return -1;
                 }
                 SetWindowTextW(page->modalText_, widePrompt.c_str());
-            } else {
-                CreateWindowExW(
-                    0, L"STATIC", L"ID promptu weryfikującego:",
-                    WS_CHILD | WS_VISIBLE | SS_LEFT,
-                    modalMargin, 24, 800, 24, window, nullptr,
-                    page->instance_, nullptr);
-                page->modalPromptList_ = CreateWindowExW(
-                    0, WC_COMBOBOXW, L"",
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP |
-                        CBS_DROPDOWNLIST | WS_VSCROLL,
-                    modalMargin, 56, 400, 300, window,
-                    reinterpret_cast<HMENU>(modalPromptListId),
-                    page->instance_, nullptr);
-                if (page->modalPromptList_ == nullptr) {
-                    return -1;
-                }
-                int selectedIndex = CB_ERR;
-                for (std::size_t index = 0;
-                     index < page->registry_.promptIds.size(); ++index) {
-                    const std::string& promptId =
-                        page->registry_.promptIds[index];
-                    std::wstring wideId;
-                    if (!convertUtf8ToWide(promptId, wideId)) {
+                if (page->modalHasBaseVersion_) {
+                    // Front: wybór rodzaju zmiany wersji i przypisania do pary.
+                    page->modalMinorRadio_ = CreateWindowExW(
+                        0, L"BUTTON", L"Zmiana podrzędna (np. 1.0 → 1.1)",
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                            BS_AUTORADIOBUTTON | WS_GROUP,
+                        modalMargin, 620, 260, 24, window,
+                        reinterpret_cast<HMENU>(modalMinorRadioId),
+                        page->instance_, nullptr);
+                    page->modalMajorRadio_ = CreateWindowExW(
+                        0, L"BUTTON", L"Zmiana główna (np. 1.1 → 2.0)",
+                        WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                        modalMargin + 270, 620, 260, 24, window,
+                        reinterpret_cast<HMENU>(modalMajorRadioId),
+                        page->instance_, nullptr);
+                    page->modalAssignCheck_ = CreateWindowExW(
+                        0, L"BUTTON", L"Przypisz do tej pary",
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                            BS_AUTOCHECKBOX,
+                        modalMargin + 540, 620, 200, 24, window,
+                        reinterpret_cast<HMENU>(modalAssignCheckId),
+                        page->instance_, nullptr);
+                    if (page->modalMinorRadio_ == nullptr ||
+                        page->modalMajorRadio_ == nullptr ||
+                        page->modalAssignCheck_ == nullptr) {
                         return -1;
                     }
-                    const int addedIndex = static_cast<int>(
-                        SendMessageW(
-                            page->modalPromptList_, CB_ADDSTRING, 0,
-                            reinterpret_cast<LPARAM>(wideId.c_str())));
-                    if (addedIndex == CB_ERR || addedIndex == CB_ERRSPACE) {
-                        return -1;
-                    }
-                    if (promptId == std::to_string(page->selectedPromptId_)) {
-                        selectedIndex = addedIndex;
-                    }
+                    SendMessageW(page->modalMinorRadio_, BM_SETCHECK,
+                                 BST_CHECKED, 0);
+                    SendMessageW(page->modalAssignCheck_, BM_SETCHECK,
+                                 BST_CHECKED, 0);
                 }
-                if (selectedIndex == CB_ERR &&
-                    !page->registry_.promptIds.empty()) {
-                    selectedIndex = 0;
-                }
-                SendMessageW(
-                    page->modalPromptList_, CB_SETCURSEL, selectedIndex, 0);
             }
             CreateWindowExW(
                 0, L"BUTTON", L"Zapisz",
@@ -595,12 +645,16 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                     clientArea.right - 2 * modalMargin,
                     buttonTop - 52, SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            if (page->modalPromptList_ != nullptr) {
-                SetWindowPos(
-                    page->modalPromptList_, nullptr,
-                    modalMargin, 56, clientArea.right - 2 * modalMargin,
-                    300, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
+            const auto placeOption = [&](HWND control, int left, int width) {
+                if (control != nullptr) {
+                    SetWindowPos(
+                        control, nullptr, left, buttonTop + 4, width, 24,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            };
+            placeOption(page->modalMinorRadio_, modalMargin, 260);
+            placeOption(page->modalMajorRadio_, modalMargin + 270, 260);
+            placeOption(page->modalAssignCheck_, modalMargin + 540, 200);
             HWND saveButton = GetDlgItem(window, modalSaveButtonId);
             HWND cancelButton = GetDlgItem(window, modalCancelButtonId);
             if (saveButton != nullptr && cancelButton != nullptr) {
@@ -624,45 +678,13 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
             }
             if (LOWORD(wParam) == modalSaveButtonId &&
                 HIWORD(wParam) == BN_CLICKED) {
-                if (page->modalMode_ == ModalMode::SelectPrompt) {
-                    const int selectedIndex = static_cast<int>(
-                        SendMessageW(
-                            page->modalPromptList_, CB_GETCURSEL, 0, 0));
-                    if (selectedIndex == CB_ERR) {
-                        MessageBoxW(
-                            window, L"Wybierz ID promptu.",
-                            L"Rejestr promptów", MB_ICONINFORMATION);
-                        return 0;
-                    }
-                    const int textLength = static_cast<int>(
-                        SendMessageW(
-                            page->modalPromptList_, CB_GETLBTEXTLEN,
-                            selectedIndex, 0));
-                    if (textLength <= 0) {
-                        MessageBoxW(
-                            window, L"Nie udało się odczytać wybranego ID.",
-                            L"Rejestr promptów", MB_ICONERROR);
-                        return 0;
-                    }
-                    std::wstring widePromptId(
-                        static_cast<std::size_t>(textLength) + 1, L'\0');
-                    SendMessageW(
-                        page->modalPromptList_, CB_GETLBTEXT, selectedIndex,
-                        reinterpret_cast<LPARAM>(widePromptId.data()));
-                    widePromptId.resize(static_cast<std::size_t>(textLength));
-                    std::string promptIdText;
-                    std::uint64_t promptId = 0;
-                    if (!convertWideToUtf8(widePromptId, promptIdText) ||
-                        !parsePositiveId(promptIdText, promptId)) {
-                        MessageBoxW(
-                            window, L"Wybrane ID promptu jest nieprawidłowe.",
-                            L"Rejestr promptów", MB_ICONERROR);
-                        return 0;
-                    }
-                    page->selectedPromptId_ = promptId;
-                    page->modalConfirmed_ = true;
-                    page->closeModalWindow();
-                    return 0;
+                if (page->modalHasBaseVersion_) {
+                    page->modalMajorBump_ = SendMessageW(
+                        page->modalMajorRadio_, BM_GETCHECK, 0, 0) ==
+                        BST_CHECKED;
+                    page->modalAssignToPair_ = SendMessageW(
+                        page->modalAssignCheck_, BM_GETCHECK, 0, 0) ==
+                        BST_CHECKED;
                 }
                 const int textLength = GetWindowTextLengthW(page->modalText_);
                 std::wstring widePrompt(
@@ -679,6 +701,24 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                 }
                 std::uint64_t savedPromptId = 0;
                 std::string error;
+                if (page->modalHasBaseVersion_) {
+                    // Backend: edycja zawsze tworzy nowy rekord wersji.
+                    std::string createdVersion;
+                    const bool assign = page->modalAssignToPair_;
+                    if (!CandleHistoryClient::createVerificationPromptVersion(
+                            page->modalBaseRow_.versionId, promptContent,
+                            page->modalMajorBump_,
+                            assign ? page->modalBaseRow_.algorithmId : 0,
+                            assign ? page->modalBaseRow_.providerId
+                                   : std::string(),
+                            createdVersion, error)) {
+                        showPromptError(window, error);
+                        return 0;
+                    }
+                    page->modalConfirmed_ = true;
+                    page->closeModalWindow();
+                    return 0;
+                }
                 if (!CandleHistoryClient::savePromptContent(
                         page->promptType_, page->modalPromptId_,
                         promptContent, savedPromptId, error)) {
@@ -710,7 +750,9 @@ void PromptRegistryPage::closeModalWindow() {
     HWND window = modalWindow_;
     modalWindow_ = nullptr;
     modalText_ = nullptr;
-    modalPromptList_ = nullptr;
+    modalMinorRadio_ = nullptr;
+    modalMajorRadio_ = nullptr;
+    modalAssignCheck_ = nullptr;
     if (window != nullptr && IsWindow(window)) {
         DestroyWindow(window);
     }

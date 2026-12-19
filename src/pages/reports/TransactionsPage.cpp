@@ -80,7 +80,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 31> reportColumns{{
+const std::array<ReportColumnDefinition, 32> reportColumns{{
     {"product", L"Instrument", 2, false},
     {"algorithm_name", L"Algorytm", 4, true},
     {"signal_status", L"Status sygnału", 2, false},
@@ -96,7 +96,8 @@ const std::array<ReportColumnDefinition, 31> reportColumns{{
     {"ai_decision_status", L"Status według AI", 2, false},
     {"ai_pts", L"Punkty AI", 1, false},
     {"ai_decision", L"Decyzja AI", 2, true},
-    {"verification_prompt_id", L"Prompt weryfikujący", 1, false},
+    {"verification_prompt_version", L"Wersja promptu", 1, false},
+    {"verifier_id", L"Dostawca AI (ID)", 2, false},
     {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
     {"transaction_100zl_deal", L"Wartość transakcji", 2, true},

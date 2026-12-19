@@ -13,11 +13,11 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -30,6 +30,7 @@ from strategy_context_registry import (
     StrategyContextError,
     load_strategy_context_registry,
 )
+from verification_prompt_store import VerificationPromptStore
 from signal_potential_calculator import SignalPotentialCalculator
 from transaction_start_time import (
     find_insert_minute_utc,
@@ -1164,7 +1165,76 @@ class VerifierResult:
     response_text: str
     model_id: str | None = None
     attempt_id: int | None = None
+    prompt_id: int | None = None
+    prompt_version_id: int | None = None
+    full_prompt: str | None = None
 
+
+class _PromptContextCache:
+    """Leniwie pobiera kontekst algorytmu i historię świec dokładnie raz.
+
+    Różni dostawcy mogą mieć różne wersje promptu, ale kontekst sygnału jest
+    wspólny, więc nie wykonujemy zbędnych zapytań do bazy.
+    """
+
+    def __init__(
+        self,
+        worker: Any,
+        algorithm_name: str,
+        product: str,
+        signal_close_utc: datetime,
+    ) -> None:
+        """Zapamiętuje dane potrzebne do wyliczenia kontekstu.
+
+        Args:
+            worker: Worker udostępniający repozytorium i rejestr kontekstów.
+            algorithm_name: Nazwa algorytmu generującego sygnał.
+            product: Symbol instrumentu.
+            signal_close_utc: Czas zamknięcia świecy sygnałowej (UTC).
+        """
+        self._worker = worker
+        self._algorithm_name = algorithm_name
+        self._product = product
+        self._signal_close_utc = signal_close_utc
+        self._algorithm_value: str | None = None
+        self._candle_value: str | None = None
+
+    def algorithm_context(self, template: str) -> str:
+        """Zwraca kontekst algorytmu, jeśli szablon go używa.
+
+        Raises:
+            StrategyContextError: Gdy algorytm nie ma kontekstu.
+        """
+        if "<kontekst_algorytmu>" not in template:
+            return ""
+        if self._algorithm_value is None:
+            worker = self._worker
+            if worker._strategy_contexts is None:
+                worker._strategy_contexts = load_strategy_context_registry(
+                    worker._api_directory
+                )
+            try:
+                self._algorithm_value = worker._strategy_contexts[
+                    self._algorithm_name
+                ]
+            except KeyError as error:
+                raise StrategyContextError(
+                    f"Brak kontekstu dla algorytmu {self._algorithm_name!r}."
+                ) from error
+        return self._algorithm_value
+
+    def candle_context(self, template: str) -> str:
+        """Zwraca historię świec w JSON, jeśli szablon jej używa."""
+        if "<historia_świec>" not in template:
+            return ""
+        if self._candle_value is None:
+            history = self._worker._repository.fetch_prompt_candle_history(
+                self._product, MAXIMUM_HISTORY_SIZE, self._signal_close_utc
+            )
+            self._candle_value = CandlePromptContextBuilder.build_json(
+                self._product, history
+            )
+        return self._candle_value
 
 def load_verifier_routing_config(
     config_path: Path | None = None,
@@ -1986,58 +2056,61 @@ class AIVerificationWorker:
                 raise AIVerificationError(
                     "Brak świecy IBKR lub kwotowań bid/ask dla sygnału."
                 )
-            selected_prompt = self._get_prompt_for_algorithm(algorithm_name)
-            if selected_prompt is None:
-                self._mark_skipped(
-                    job_id,
-                    "Algorytm nie ma przypisanego promptu weryfikującego.",
-                )
-                return
-            prompt_id, prompt_version_id, prompt_template = selected_prompt
-
             signal_parameters = _parse_signal_parameters(
                 signal_parameters_value
             )
             signal_close_utc = _signal_datetime_to_utc(
                 signal_datetime, signal_parameters
             )
-            algorithm_context = ""
-            candle_context = ""
-            if "<kontekst_algorytmu>" in prompt_template:
-                if self._strategy_contexts is None:
-                    self._strategy_contexts = load_strategy_context_registry(
-                        self._api_directory
-                    )
-                try:
-                    algorithm_context = self._strategy_contexts[algorithm_name]
-                except KeyError as error:
-                    raise StrategyContextError(
-                        f"Brak kontekstu dla algorytmu {algorithm_name!r}."
-                    ) from error
-            if "<historia_świec>" in prompt_template:
-                candle_history = self._repository.fetch_prompt_candle_history(
-                    product, MAXIMUM_HISTORY_SIZE, signal_close_utc
-                )
-                candle_context = CandlePromptContextBuilder.build_json(
-                    product, candle_history
-                )
-            full_prompt = assemble_verifier_prompt(
-                prompt_template,
-                signal_parameters,
-                algorithm_context,
-                candle_context,
+            configured_clients = self._build_configured_clients(
+                product, assigned_provider_id
             )
-            if self._client is not None:
-                configured_clients = (("injected", self._client),)
-            elif assigned_provider_id is None:
-                configured_clients = self._router.clients_for(product)
-            else:
-                primary_client = self._router.client_for_provider(
-                    assigned_provider_id
+            # Prompt wybierany jest dla rzeczywistej pary algorytm + dostawca.
+            prompts_by_provider = self._get_prompts_for_providers(
+                algorithm_name,
+                tuple(provider_id for provider_id, _client in configured_clients),
+            )
+            missing_providers = [
+                provider_id
+                for provider_id, _client in configured_clients
+                if provider_id not in prompts_by_provider
+            ]
+            for provider_id in missing_providers:
+                LOGGER.warning(
+                    "Sygnał %s: para algorytm=%s + dostawca=%s nie ma "
+                    "przypisanego promptu; pomijam tego dostawcę.",
+                    signal_id,
+                    algorithm_name,
+                    provider_id,
                 )
-                configured_clients = (
-                    (assigned_provider_id, primary_client),
-                ) + self._router.supplemental_clients_for(product)
+            configured_clients = tuple(
+                (provider_id, client)
+                for provider_id, client in configured_clients
+                if provider_id in prompts_by_provider
+            )
+            if not configured_clients:
+                self._mark_skipped(
+                    job_id,
+                    "Para algorytm + dostawca AI nie ma przypisanego "
+                    "promptu weryfikującego.",
+                )
+                return
+
+            prompt_context = _PromptContextCache(
+                self,
+                algorithm_name,
+                product,
+                signal_close_utc,
+            )
+            full_prompts: dict[str, str] = {}
+            for provider_id, (_pid, _vid, template) in prompts_by_provider.items():
+                full_prompts[provider_id] = assemble_verifier_prompt(
+                    template,
+                    signal_parameters,
+                    prompt_context.algorithm_context(template),
+                    prompt_context.candle_context(template),
+                )
+            full_prompt = next(iter(full_prompts.values()))
             for provider_id, client in configured_clients:
                 LOGGER.info(
                     "Przygotowuję weryfikację sygnału %s: dostawca=%s, model=%s.",
@@ -2050,8 +2123,23 @@ class AIVerificationWorker:
                     ),
                 )
             verifier_results = self._request_verifier_results(
-                job_id, signal_id, configured_clients, full_prompt
+                job_id, signal_id, configured_clients, full_prompts
             )
+            # Każdy wynik zapamiętuje prompt i wersję faktycznie wysłane do
+            # jego dostawcy; to trafia do historii decyzji.
+            verifier_results = tuple(
+                replace(
+                    result,
+                    prompt_id=prompts_by_provider[result.provider_id][0],
+                    prompt_version_id=prompts_by_provider[result.provider_id][1],
+                    full_prompt=full_prompts[result.provider_id],
+                )
+                for result in verifier_results
+            )
+            prompt_id, prompt_version_id, _template = prompts_by_provider[
+                verifier_results[0].provider_id
+            ]
+            full_prompt = full_prompts[verifier_results[0].provider_id]
             response_text = json.dumps(
                 {
                     result.ai_name: result.response_text
@@ -2117,9 +2205,25 @@ class AIVerificationWorker:
         job_id: int,
         signal_id: int,
         configured_clients: tuple[tuple[str, Any], ...],
-        full_prompt: str,
+        full_prompt: str | Mapping[str, str],
     ) -> tuple[VerifierResult, ...]:
-        """Odpytuje przypisane modele i rejestruje każdą próbę API."""
+        """Odpytuje przypisane modele i rejestruje każdą próbę API.
+
+        Args:
+            job_id: Zadanie weryfikacji.
+            signal_id: Weryfikowany sygnał.
+            configured_clients: Pary (provider_id, klient).
+            full_prompt: Jeden prompt dla wszystkich albo słownik
+                provider_id -> prompt dla danej pary algorytm + dostawca.
+        """
+        prompts_by_provider = {
+            provider_id: (
+                full_prompt
+                if isinstance(full_prompt, str)
+                else full_prompt[provider_id]
+            )
+            for provider_id, _client in configured_clients
+        }
         if not configured_clients:
             raise AIVerificationError(
                 "Dla sygnału nie skonfigurowano żadnego weryfikatora.",
@@ -2165,7 +2269,7 @@ class AIVerificationWorker:
                         signal_id,
                         provider_id,
                         client,
-                        full_prompt,
+                        prompts_by_provider[provider_id],
                     )
                 ] = (
                     provider_id,
@@ -2484,40 +2588,50 @@ class AIVerificationWorker:
             )
         return prompts[0][0], prompts[0][1]
 
-    def _get_prompt_for_algorithm(
-        self, algorithm_name: str
-    ) -> tuple[int, int, str] | None:
-        """Pobiera bieżącą wersję promptu przypisaną konkretnemu algorytmowi."""
+    def _build_configured_clients(
+        self, product: str, assigned_provider_id: str | None
+    ) -> tuple[tuple[str, Any], ...]:
+        """Zwraca klientów AI dla sygnału bez zmiany rotacji dostawców.
+
+        Args:
+            product: Symbol instrumentu sygnału.
+            assigned_provider_id: Dostawca przydzielony w rotacji albo None.
+
+        Returns:
+            Pary (provider_id, klient).
+        """
+        if self._client is not None:
+            return (("injected", self._client),)
+        if assigned_provider_id is None:
+            return self._router.clients_for(product)
+        primary_client = self._router.client_for_provider(assigned_provider_id)
+        return (
+            (assigned_provider_id, primary_client),
+        ) + self._router.supplemental_clients_for(product)
+
+    def _get_prompts_for_providers(
+        self, algorithm_name: str, provider_ids: tuple[str, ...]
+    ) -> dict[str, tuple[int, int, str]]:
+        """Pobiera prompty przypisane parom algorytm + dostawca sygnału.
+
+        Returns:
+            Słownik provider_id -> (prompt_id, version_id, treść); dostawcy
+            bez przypisania nie występują w wyniku.
+
+        Raises:
+            mysql.connector.Error: Gdy odczyt z MySQL się nie powiedzie.
+        """
         connection = mysql.connector.connect(**self._database_settings)
         try:
             cursor = connection.cursor()
             try:
-                cursor.execute(
-                    """
-                    SELECT prompt.id, prompt_version.id, prompt_version.prompt
-                    FROM algorithms AS algorithm
-                    JOIN prompts AS prompt
-                        ON prompt.id = algorithm.verification_prompt_id
-                    JOIN verification_prompt_versions AS prompt_version
-                        ON prompt_version.prompt_id = prompt.id
-                    WHERE algorithm.name = %s
-                    ORDER BY prompt_version.version_number DESC
-                    LIMIT 1
-                    """,
-                    (algorithm_name,),
+                return VerificationPromptStore.fetch_for_providers(
+                    cursor, algorithm_name, provider_ids
                 )
-                selected_prompt = cursor.fetchone()
             finally:
                 cursor.close()
         finally:
             connection.close()
-        if selected_prompt is None:
-            return None
-        return (
-            int(selected_prompt[0]),
-            int(selected_prompt[1]),
-            str(selected_prompt[2]),
-        )
 
     def _save_success(
         self,
@@ -2662,8 +2776,9 @@ class AIVerificationWorker:
                             """,
                             (
                                 transaction_id,
-                                prompt_id,
-                                prompt_version_id,
+                                verifier_result.prompt_id or prompt_id,
+                                verifier_result.prompt_version_id
+                                or prompt_version_id,
                                 verifier_result.provider_id,
                                 verifier_result.model_id or verifier_result.ai_name,
                                 verifier_result.ai_name,
@@ -2684,7 +2799,7 @@ class AIVerificationWorker:
                             VALUES (%s, %s, %s)
                             """,
                             (
-                                full_prompt,
+                                verifier_result.full_prompt or full_prompt,
                                 cursor.lastrowid,
                                 verifier_result.response_text,
                             ),

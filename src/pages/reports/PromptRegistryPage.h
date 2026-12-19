@@ -68,8 +68,7 @@ public:
 private:
     enum class ModalMode {
         None,
-        EditPrompt,
-        SelectPrompt
+        EditPrompt
     };
 
     /**
@@ -79,13 +78,19 @@ private:
 
     /**
      * Otwiera edytor dla wskazanego promptu albo pustego nowego wpisu.
+     * W rejestrze weryfikacji nowy wpis to nowa rodzina promptów w wersji 1.0.
      */
     void openPromptEditor(std::uint64_t promptId);
 
     /**
-     * Otwiera listę promptów i zapisuje wybór dla zaznaczonego algorytmu.
+     * Otwiera edytor wersji; zapis tworzy nową wersję, nie zmienia starej.
      */
-    void openPromptAssignment();
+    void openVerificationVersionEditor(const VerificationPromptRow& row);
+
+    /**
+     * Przypisuje wersję z zaznaczonego wiersza do jego pary algorytm + AI.
+     */
+    void assignSelectedVersion();
 
     /**
      * Tworzy okno modalne i obsługuje jego pętlę komunikatów.
@@ -111,7 +116,9 @@ private:
     HWND algorithmList_ = nullptr;
     HWND modalWindow_ = nullptr;
     HWND modalText_ = nullptr;
-    HWND modalPromptList_ = nullptr;
+    HWND modalMinorRadio_ = nullptr;
+    HWND modalMajorRadio_ = nullptr;
+    HWND modalAssignCheck_ = nullptr;
     std::string promptType_;
     std::wstring title_;
     std::wstring modalTitle_;
@@ -119,8 +126,10 @@ private:
     PromptRegistryData registry_;
     ModalMode modalMode_ = ModalMode::None;
     std::uint64_t modalPromptId_ = 0;
-    std::uint64_t selectedAlgorithmId_ = 0;
-    std::uint64_t selectedPromptId_ = 0;
+    VerificationPromptRow modalBaseRow_;
+    bool modalHasBaseVersion_ = false;
+    bool modalMajorBump_ = false;
+    bool modalAssignToPair_ = true;
     bool modalConfirmed_ = false;
     bool visible_ = false;
 };

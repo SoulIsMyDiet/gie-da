@@ -47,8 +47,8 @@ def describe_filters(
         if not values:
             continue
         labels_by_value = dict(static_options.get(key, ()))
-        if key == "verification_prompt_id":
-            labels_by_value["__none__"] = "Brak promptu"
+        if key == "verification_prompt_version":
+            labels_by_value["__none__"] = "Brak wersji"
         readable = ", ".join(labels_by_value.get(value, value) for value in values)
         lines.append(f"{FILTER_LABELS.get(key, key)}: {readable}")
     return tuple(lines)

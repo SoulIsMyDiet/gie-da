@@ -526,7 +526,9 @@ def test_failed_provider_call_never_becomes_a_decline_decision() -> None:
     worker = AIVerificationWorker(
         repository, router=router, transaction_tracker=Mock()
     )
-    worker._get_prompt_for_algorithm = Mock(return_value=(7, 12, "Prompt."))
+    worker._get_prompts_for_providers = Mock(
+        side_effect=lambda _algorithm, ids: {i: (7, 12, "Prompt.") for i in ids}
+    )
     worker._start_attempt = Mock(return_value=22)
     worker._update_attempt_status = Mock()
     worker._save_success = Mock()
@@ -595,7 +597,9 @@ def test_database_error_after_response_is_marked_as_db_error() -> None:
     worker = AIVerificationWorker(
         repository, router=Mock(), transaction_tracker=Mock()
     )
-    worker._get_prompt_for_algorithm = Mock(return_value=(7, 12, "Prompt."))
+    worker._get_prompts_for_providers = Mock(
+        side_effect=lambda _algorithm, ids: {i: (7, 12, "Prompt.") for i in ids}
+    )
     worker._request_verifier_results = Mock(return_value=(result,))
     worker._save_success = Mock(side_effect=mysql.connector.Error("awaria"))
     worker._mark_attempts_failed = Mock()

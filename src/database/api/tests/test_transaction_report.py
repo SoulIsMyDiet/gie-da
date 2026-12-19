@@ -88,51 +88,52 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
     connection.close.assert_called_once()
 
 
-def test_report_filters_multiple_verification_prompt_ids_and_missing_prompt() -> None:
-    """Filtruje historyczne decyzje po promptach i uwzględnia brak ID."""
+def test_report_filters_by_prompt_version_with_missing_and_other_filters() -> None:
+    """Filtr wersji działa na historii decyzji, razem z innymi filtrami."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
     repository.database_settings = {}
     connection = Mock()
     cursor = Mock()
     connection.cursor.return_value = cursor
-    cursor.fetchall.return_value = [("1", 1)]
+    cursor.fetchall.return_value = [("1.1", 1)]
 
     with patch("app.mysql.connector.connect", return_value=connection):
         rows, _, _, _ = repository.fetch_transaction_report_page(
             date(2026, 11, 1),
             date(2026, 11, 2),
             0,
-            ["verification_prompt_id"],
-            {"verification_prompt_id": ["1", "3", "__none__"]},
+            ["verification_prompt_version"],
+            {
+                "verification_prompt_version": ["1.1", "1.10", "__none__"],
+                "product": ["EUR/USD"],
+                "verifier_id": ["openrouter"],
+            },
         )
 
     query, values = cursor.execute.call_args.args
-    assert "COALESCE(CAST(ad.prompt_id AS CHAR), '-')" in query
-    assert "ad.prompt_id IS NULL" in query
-    assert "ad.prompt_id IN (%s, %s)" in query
-    assert values == (
-        date(2026, 11, 1),
-        date(2026, 11, 3),
-        1,
-        3,
-        11,
-        0,
-    )
-    assert rows == [["1"]]
+    assert "LEFT JOIN verification_prompt_versions AS pv" in query
+    assert "ON pv.id = ad.prompt_version_id" in query
+    assert "pv.id IS NULL" in query
+    assert query.count("pv.major_version = %s AND pv.minor_version = %s") == 2
+    assert "t.verifier_id IN (%s)" in query
+    # Wersja 1.10 ma minor=10, a nie jest mylona z 1.1.
+    assert (1, 1, 1, 10) == tuple(values[2:6])
+    assert "openrouter" in values and "EUR/USD" in values
+    assert rows == [["1.1"]]
 
 
-def test_report_rejects_unknown_verification_prompt_filter_values() -> None:
-    """Nie interpoluje do SQL wartości innych niż dodatnie ID i brak promptu."""
+def test_report_rejects_invalid_prompt_version_filter_values() -> None:
+    """Do SQL trafiają tylko poprawne wersje liczbowe lub brak wersji."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
     repository.database_settings = {}
 
-    with pytest.raises(ValueError, match="verification_prompt_id"):
+    with pytest.raises(ValueError, match="verification_prompt_version"):
         repository.fetch_transaction_report_page(
             date(2026, 11, 1),
             date(2026, 11, 2),
             0,
-            ["verification_prompt_id"],
-            {"verification_prompt_id": ["not-an-id"]},
+            ["verification_prompt_version"],
+            {"verification_prompt_version": ["1.x"]},
         )
 
 
@@ -752,7 +753,8 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
         [("EUR/USD",)],
         [("Grok 45",)],
         [("Verifier",)],
-        [(1,), (3,)],
+        [(1, 0), (1, 10), (1, 9)],
+        [("groq",)],
     ]
 
     with patch("app.mysql.connector.connect", return_value=connection):
@@ -762,9 +764,10 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
         "product": ["EUR/USD"],
         "algorithm_name": ["Grok 45"],
         "ai_name": ["Verifier"],
-        "verification_prompt_id": ["1", "3"],
+        "verification_prompt_version": ["1.0", "1.10", "1.9"],
+        "verifier_id": ["groq"],
     }
-    assert len(cursor.execute.call_args_list) == 4
+    assert len(cursor.execute.call_args_list) == 5
     assert all(
         "SELECT DISTINCT" in call.args[0]
         for call in cursor.execute.call_args_list[:3]
@@ -1093,7 +1096,7 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     assert "signal_era\tlegacy\tLegacy%20%2812%20Data%29" in response_text
     assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text
     assert (
-        "verification_prompt_id\t__none__\tBrak%20promptu"
+        "verification_prompt_version\t__none__\tBrak%20wersji"
         in response_text
     )
     repository.fetch_transaction_report_options.assert_called_once_with()
