@@ -30,6 +30,15 @@ COPY database/api/market_products.py ./market_products.py
 COPY database/api/sound_alert.py ./sound_alert.py
 COPY database/api/strategy_context_registry.py ./strategy_context_registry.py
 COPY database/api/transaction_tracker.py ./transaction_tracker.py
+COPY database/api/transaction_simulation_rules.py ./transaction_simulation_rules.py
+COPY database/api/transaction_variant_definitions.py ./transaction_variant_definitions.py
+COPY database/api/transaction_variant_levels.py ./transaction_variant_levels.py
+COPY database/api/transaction_variant_simulator.py ./transaction_variant_simulator.py
+COPY database/api/transaction_variant_repository.py ./transaction_variant_repository.py
+COPY database/api/transaction_variant_service.py ./transaction_variant_service.py
+COPY database/api/transaction_variant_backfill.py ./transaction_variant_backfill.py
+COPY database/api/transaction_variant_report_sql.py ./transaction_variant_report_sql.py
+COPY database/api/transaction_variant_export.py ./transaction_variant_export.py
 COPY database/api/transaction_report_filters.py ./transaction_report_filters.py
 COPY database/api/transaction_report_catalog.py ./transaction_report_catalog.py
 COPY database/api/transaction_report_aggregator.py ./transaction_report_aggregator.py

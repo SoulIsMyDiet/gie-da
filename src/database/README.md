@@ -140,6 +140,47 @@ z `algorithm_prompts`, `prompts` i `algorithms`. W widoku weryfikacji wiersz to
 para algorytm + dostawca AI + wersja. Edycja zawsze tworzy nową wersję
 (podrzędną 1.x albo główną 2.0), a przypisanie dotyczy tylko wskazanej pary.
 
+## Alternatywne warianty TP/SL
+
+Każda transakcja ma wariant oryginalny (tabela `transactions`, niezmieniana) oraz
+cztery alternatywne zapisane w tabeli `transaction_variants` (klucz obcy
+`transaction_id` → `transactions.id`, unikalne `(transaction_id, variant_type)`):
+
+| Klucz | Nazwa | Zmiana odległości TP | Zmiana odległości SL |
+|---|---|---|---|
+| `safe` | Bezpieczna | −10% | −10% |
+| `moderate_tp` | Umiarkowana – zmienione TP | +15% | 0% |
+| `moderate_sl` | Umiarkowana – zmienione SL | 0% | +15% |
+| `risky` | Ryzykowna | +10% | +10% |
+
+Procenty dotyczą odległości od ceny wejścia; ceny zaokrąglane są do precyzji
+instrumentu (`transaction_variant_levels.py`). Symulacja korzysta ze wspólnych reguł
+z `transaction_simulation_rules.py` (tych samych, których używa
+`TransactionTracker`); przy TP i SL w jednej świecy obowiązuje dotychczasowy
+priorytet SL (`same_candle_conflict`). Wariant bez wiarygodnych danych dostaje
+status `no_data` z przyczyną (`status_reason`), a nie sztuczny wynik. Wersja reguł
+jest w kolumnie `rules_version`.
+
+- Nowe transakcje dostają warianty automatycznie; błąd tworzenia wariantów jest
+  logowany i zapisywany jako status `error`, ale nie blokuje zapisu transakcji.
+- Historię przelicza jednorazowo skrypt (bezpieczny do ponownego uruchomienia,
+  nie tworzy duplikatów, nie zmienia oryginałów):
+
+```powershell
+cd src\database\api
+python transaction_variant_backfill.py                 # tylko raport (dry-run)
+python transaction_variant_backfill.py --execute       # zapis w małych porcjach
+python transaction_variant_backfill.py --execute --retry-failed
+```
+
+- Widok „Transakcje” ma listę „Wariant TP/SL” nad tabelą; filtry, sortowanie,
+  paginacja i podsumowania działają na wartościach wybranego wariantu
+  (`variant` w `POST /api/reports/transactions/filtered`).
+- Generator raportów: PDF zestawia wybrane warianty (`variants` w żądaniu
+  eksportu), a paczka ZIP dla LLM zawiera zawsze wszystkie warianty w
+  `transaction_variants.csv` (wiersz = transakcja × wariant, z `transaction_id`
+  oryginału) oraz `variant_summary.csv` (wariant × algorytm × instrument).
+
 ## Struktura danych
 
 - `products`: unikalne symbole wewnętrzne produktów (np. `EUR/USD`), mapowane na kontrakty używane przez IBKR.

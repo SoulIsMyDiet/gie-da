@@ -69,6 +69,8 @@ struct TransactionExportConfig {
     std::vector<std::string> groupBy;
     std::vector<std::string> metrics;
     bool includeReasons = false;
+    // Klucze wariantów TP/SL zestawianych w PDF (co najmniej jeden).
+    std::vector<std::string> variants{"original"};
 };
 
 /**
@@ -609,6 +611,8 @@ public:
      * wartości sygnału (20 min).
      * @param report Otrzymuje maksymalnie 10 rekordów, podsumowanie i liczbę stron.
      * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
+     * @param variant Klucz wariantu TP/SL (original, safe, moderate_tp,
+     * moderate_sl, risky), względem którego liczone są wartości i filtry.
      * @return true, jeśli API zwróciło poprawną stronę raportu.
      * @throws std::bad_alloc Gdy nie można przydzielić pamięci na odpowiedź.
      */
@@ -621,7 +625,8 @@ public:
         int candleMinute,
         bool includePendingResults,
         TransactionReportPage& report,
-        std::string& error);
+        std::string& error,
+        const std::string& variant = "original");
 
     /**
      * Pobiera katalog wymiarów grupowania i analizowanych wartości eksportu.

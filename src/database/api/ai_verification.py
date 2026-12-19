@@ -37,6 +37,7 @@ from transaction_start_time import (
     uses_insert_time_anchor,
 )
 from transaction_tracker import TransactionTracker
+from transaction_variant_service import TransactionVariantService
 
 LOGGER = logging.getLogger(__name__)
 DIAGNOSTICS_LOGGER = logging.getLogger("ai_verification.diagnostics")
@@ -2690,6 +2691,8 @@ class AIVerificationWorker:
                             "nie można wyznaczyć początku transakcji."
                         )
                 signal_price = Decimal(str(signal_price_value))
+                # Identyfikatory nowych transakcji; posłużą do utworzenia wariantów TP/SL.
+                created_transaction_ids: list[int] = []
                 for verifier_result in verifier_results:
                     if (
                         not verifier_result.provider_id
@@ -2762,6 +2765,7 @@ class AIVerificationWorker:
                             ),
                         )
                         transaction_id = cursor.lastrowid
+                        created_transaction_ids.append(transaction_id)
                         cursor.execute(
                             """
                             INSERT INTO ai_decisions
@@ -2828,6 +2832,10 @@ class AIVerificationWorker:
                     self._transaction_tracker.process_historical_candles(
                         cursor, product, signal_close_utc
                     )
+                # Backend: warianty nie mogą zablokować zapisu oryginalnej transakcji.
+                TransactionVariantService().sync_new_transactions_safely(
+                    cursor, created_transaction_ids
+                )
                 cursor.execute(
                     """
                     UPDATE ai_verification_jobs

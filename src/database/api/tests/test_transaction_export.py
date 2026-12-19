@@ -64,6 +64,8 @@ class FakeCursor:
         :return: Wiersze zgodne z formatem agregatora.
         """
         sql = self.queries[-1]
+        if "AS expanded GROUP BY" in sql:
+            return []
         if "FROM (SELECT" in sql:
             grouped = "AS per_signal GROUP BY g0" in sql
         else:
@@ -89,6 +91,8 @@ class FakeCursor:
         if self._raw_sent:
             return []
         self._raw_sent = True
+        if "CROSS JOIN" in self.queries[-1]:
+            return []
         columns = llm_export.selected_raw_columns(False)
         return [tuple(None for _ in columns)]
 
@@ -119,7 +123,8 @@ def test_llm_archive_keeps_null_as_empty_and_counts_only_present_values() -> Non
 
     archive = zipfile.ZipFile(io.BytesIO(content))
     assert sorted(archive.namelist()) == [
-        "README.md", "columns.csv", "summary.csv", "transactions.csv",
+        "README.md", "columns.csv", "summary.csv", "transaction_variants.csv",
+        "transactions.csv", "variant_summary.csv",
     ]
     raw = list(csv.reader(io.StringIO(
         archive.read("transactions.csv").decode("utf-8"))))

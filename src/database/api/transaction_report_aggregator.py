@@ -31,6 +31,8 @@ class FilteredSelection:
 
     where_clause: str
     values: tuple[Any, ...]
+    # Klauzula FROM: dla wariantu alternatywnego zawiera tabelę pochodną z jego wynikami.
+    from_clause: str = TRANSACTION_REPORT_FROM_CLAUSE
 
 
 @dataclass
@@ -267,7 +269,7 @@ class TransactionReportAggregator:
             group_by = f"GROUP BY {ordinals}"
         self._cursor.execute(
             f"SELECT {', '.join(select_parts)} "
-            f"{TRANSACTION_REPORT_FROM_CLAUSE} "
+            f"{self._selection.from_clause} "
             f"{self._selection.where_clause} {group_by}",
             self._selection.values,
         )
@@ -308,7 +310,7 @@ class TransactionReportAggregator:
         self._cursor.execute(
             f"SELECT {', '.join(outer_parts)} FROM ("
             f"SELECT {', '.join(inner_parts)} "
-            f"{TRANSACTION_REPORT_FROM_CLAUSE} "
+            f"{self._selection.from_clause} "
             f"{self._selection.where_clause} GROUP BY {inner_ordinals}"
             f") AS per_signal {outer_group_by}",
             self._selection.values,

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,6 +29,20 @@ constexpr int selectedCandleMinuteInputId = 1550;
 constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr int latestTransactionsButtonId = 1552;
 constexpr int reportGeneratorButtonId = 1553;
+constexpr int variantSelectorId = 1710;
+
+// Backend: warianty TP/SL w kolejności selektora (klucz API i etykieta).
+struct VariantOption {
+    const char* key;
+    const wchar_t* label;
+};
+constexpr VariantOption variantOptions[] = {
+    {"original", L"Oryginalna"},
+    {"safe", L"Bezpieczna"},
+    {"moderate_tp", L"Umiarkowana – zmienione TP"},
+    {"moderate_sl", L"Umiarkowana – zmienione SL"},
+    {"risky", L"Ryzykowna"},
+};
 constexpr char signalDatetimeColumnKey[] = "signal_datetime";
 constexpr char averageSaldo20ColumnKey[] = "average_saldo_20_minutes";
 constexpr char averageSaldo60ColumnKey[] = "average_saldo_60_minutes";
@@ -418,6 +433,26 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
             static_cast<INT_PTR>(reportGeneratorButtonId)),
         instance, nullptr);
     instance_ = instance;
+    // Front: lista rozwijana wyboru wariantu TP/SL (bez kolejnych przycisków kolumn).
+    variantLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Wariant TP/SL:",
+        WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    variantSelector_ = CreateWindowExW(
+        0, L"COMBOBOX", L"",
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(variantSelectorId)),
+        instance, nullptr);
+    if (variantLabel_ == nullptr || variantSelector_ == nullptr) {
+        return false;
+    }
+    for (const VariantOption& option : variantOptions) {
+        SendMessageW(
+            variantSelector_, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(option.label));
+    }
+    SendMessageW(variantSelector_, CB_SETCURSEL, 0, 0);
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         reportGeneratorButton_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
@@ -555,6 +590,25 @@ bool TransactionsPage::handleCommand(
             generateReport(false);
             return true;
         }
+    }
+
+    if (notificationCode == CBN_SELCHANGE && controlId == variantSelectorId) {
+        // Backend: zmiana wariantu przeładowuje stronę raportu z tymi samymi filtrami.
+        const LRESULT selected =
+            SendMessageW(variantSelector_, CB_GETCURSEL, 0, 0);
+        if (selected == CB_ERR || selected < 0 ||
+            static_cast<std::size_t>(selected) >=
+                std::size(variantOptions)) {
+            return true;
+        }
+        selectedVariant_ = variantOptions[selected].key;
+        if (generated_) {
+            currentPage_ = 0;
+            loadCurrentPage();
+            updateControls();
+            InvalidateRect(parent_, nullptr, TRUE);
+        }
+        return true;
     }
 
     if (notificationCode != BN_CLICKED) {
@@ -1047,7 +1101,8 @@ void TransactionsPage::positionControls() {
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
          latestTransactionsButton_, reportGeneratorButton_,
-         selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_});
+         selectedCandleMinuteInput_, selectedCandleMinuteConfirmButton_,
+         variantLabel_, variantSelector_});
     WindowScale::updateFont(
         parent_, filterButtonFont_, filterButtonFontHeight_,
         filterButtonFontHeight, filterButtons_);
@@ -1110,6 +1165,14 @@ void TransactionsPage::positionControls() {
         }
     }
 
+    MoveWindow(
+        variantLabel_, scaledMargin, paginationY,
+        WindowScale::size(parent_, 100), pageButtonHeightScaled, TRUE);
+    // Wysokość pola obejmuje rozwiniętą listę pięciu wariantów.
+    MoveWindow(
+        variantSelector_, scaledMargin + WindowScale::size(parent_, 104),
+        paginationY, WindowScale::size(parent_, 210),
+        WindowScale::size(parent_, 160), TRUE);
     MoveWindow(
         previousPageButton_, paginationGroupX, paginationY,
         pageButtonWidthScaled, pageButtonHeightScaled, TRUE);
@@ -1707,7 +1770,7 @@ void TransactionsPage::loadCurrentPage() {
             appliedStartDate_, appliedEndDate_, currentPage_,
             appliedColumns_, appliedFilters_,
             selectedCandleMinute_.value_or(0), showLatestTransactions_,
-            receivedReport, error)) {
+            receivedReport, error, selectedVariant_)) {
         report_ = {};
         hasNextPage_ = false;
         ErrorLogger::error(error);
@@ -1748,6 +1811,7 @@ void TransactionsPage::openReportGenerator() {
         return;
     }
     config.filters = selectedFilterValues();
+    config.variants = {selectedVariant_};
     status_.clear();
     TransactionReportDialog::show(instance_, parent_, config);
     InvalidateRect(parent_, nullptr, TRUE);
@@ -1977,7 +2041,7 @@ void TransactionsPage::updateControls() {
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
              generateButton_, latestTransactionsButton_,
-             reportGeneratorButton_}) {
+             reportGeneratorButton_, variantLabel_, variantSelector_}) {
         if (control != nullptr) {
             ShowWindow(control, visibility);
         }

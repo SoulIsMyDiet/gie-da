@@ -10,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,22 @@ constexpr int pdfButtonId = 130;
 constexpr int llmButtonId = 131;
 constexpr int closeButtonId = 132;
 constexpr int clientWidth = 560;
-constexpr int clientHeight = 500;
+constexpr int clientHeight = 566;
+constexpr int variantCheckBaseId = 140;
+
+// Backend: warianty TP/SL dostępne w raporcie (klucz API i etykieta).
+struct VariantOption {
+    const char* key;
+    const wchar_t* label;
+};
+constexpr VariantOption variantOptions[] = {
+    {"original", L"Oryginalna"},
+    {"safe", L"Bezpieczna"},
+    {"moderate_tp", L"Umiarkowana – zmienione TP"},
+    {"moderate_sl", L"Umiarkowana – zmienione SL"},
+    {"risky", L"Ryzykowna"},
+};
+constexpr std::size_t variantCount = std::size(variantOptions);
 constexpr int metricItemHeight = 20;
 constexpr int maximumGroupLevels = 3;
 
@@ -376,21 +392,41 @@ bool TransactionReportDialog::createControls() {
         }
     }
 
+    // Front: wybór wariantów TP/SL zestawianych w PDF (CSV zawiera wszystkie).
+    make(L"STATIC",
+         L"Warianty TP/SL w raporcie PDF (CSV dla LLM zawsze zawiera wszystkie):",
+         SS_LEFT, 0, 12, 344, 536, 18, -1);
+    for (std::size_t index = 0; index < variantCount; ++index) {
+        const int column = static_cast<int>(index % 3);
+        const int row = static_cast<int>(index / 3);
+        variantChecks_[index] = make(
+            L"BUTTON", variantOptions[index].label,
+            BS_AUTOCHECKBOX | WS_TABSTOP, 0, 12 + column * 180,
+            364 + row * 22, 178, 20, variantCheckBaseId + static_cast<int>(index));
+        const bool preselected = std::find(
+            baseConfig_.variants.begin(), baseConfig_.variants.end(),
+            variantOptions[index].key) != baseConfig_.variants.end();
+        if (variantChecks_[index] != nullptr) {
+            SendMessageW(variantChecks_[index], BM_SETCHECK,
+                         preselected ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+    }
+
     reasonsCheckbox_ = make(
         L"BUTTON", L"Dołącz uzasadnienia decyzji AI do paczki dla LLM (większy plik)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, 0, 12, 346, 536, 20, reasonsCheckboxId);
+        BS_AUTOCHECKBOX | WS_TABSTOP, 0, 12, 412, 536, 20, reasonsCheckboxId);
     summaryLabel_ = make(
-        L"STATIC", L"", SS_LEFT, 0, 12, 374, 536, 52, summaryLabelId);
+        L"STATIC", L"", SS_LEFT, 0, 12, 438, 536, 52, summaryLabelId);
     statusLabel_ = make(
-        L"STATIC", L"", SS_LEFT, 0, 12, 430, 536, 34, statusLabelId);
+        L"STATIC", L"", SS_LEFT, 0, 12, 494, 536, 34, statusLabelId);
     pdfButton_ = make(
         L"BUTTON", L"Eksport PDF", BS_PUSHBUTTON | WS_TABSTOP, 0,
-        12, 466, 160, 28, pdfButtonId);
+        12, 530, 160, 28, pdfButtonId);
     llmButton_ = make(
         L"BUTTON", L"Eksport CSV dla LLM (ZIP)", BS_PUSHBUTTON | WS_TABSTOP, 0,
-        180, 466, 210, 28, llmButtonId);
+        180, 530, 210, 28, llmButtonId);
     make(L"BUTTON", L"Zamknij", BS_PUSHBUTTON | WS_TABSTOP, 0,
-         468, 466, 80, 28, closeButtonId);
+         468, 530, 80, 28, closeButtonId);
 
     if (std::find(created.begin(), created.end(), nullptr) != created.end()) {
         return false;
@@ -470,6 +506,17 @@ bool TransactionReportDialog::collectConfig(
     }
     config.includeReasons =
         SendMessageW(reasonsCheckbox_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    config.variants.clear();
+    for (std::size_t index = 0; index < variantCount; ++index) {
+        if (SendMessageW(variantChecks_[index], BM_GETCHECK, 0, 0) ==
+            BST_CHECKED) {
+            config.variants.push_back(variantOptions[index].key);
+        }
+    }
+    if (config.variants.empty()) {
+        error = "Wybierz co najmniej jeden wariant TP/SL.";
+        return false;
+    }
     return true;
 }
 

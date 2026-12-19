@@ -25,7 +25,11 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from transaction_report_aggregator import GroupSummary, MetricStatistics
+from transaction_report_aggregator import (
+    GroupSummary,
+    MetricStatistics,
+    _natural_sort_key,
+)
 from transaction_report_catalog import (
     ANALYZED_METRICS,
     COLOR_ACCEPT,
@@ -50,6 +54,7 @@ FONT_CANDIDATES = (
 HEADER_BACKGROUND = colors.Color(230 / 255, 235 / 255, 242 / 255)
 MISSING_VALUE_TEXT = "—"
 SUMMARY_COLUMN_WIDTHS_MM = (62, 14, 22, 30, 30, 26, 26, 50)
+VARIANT_COLUMN_WIDTHS_MM = (52, 36, 12, 18, 24, 24, 20, 20, 38, 18)
 
 
 class MissingReportFontError(RuntimeError):
@@ -124,15 +129,41 @@ class NumberedCanvas(canvas.Canvas):
 class TransactionReportPdfBuilder:
     """Składa dokument PDF z nagłówkiem konfiguracji i sekcjami grup."""
 
-    def __init__(self, context: ReportContext, summaries: list[GroupSummary]) -> None:
+    def __init__(
+        self,
+        context: ReportContext,
+        summaries: list[GroupSummary],
+        variant_summaries: list[tuple[str, list[GroupSummary]]] | None = None,
+    ) -> None:
         """Zapamiętuje konfigurację i policzone podsumowania.
 
         :param context: Zakres, filtry, grupowanie i wartości raportu.
         :param summaries: Podsumowania poziomów 0..N z agregatora.
+        :param variant_summaries: Opcjonalnie pary (nazwa wariantu, podsumowania)
+            do porównania wielu wariantów TP/SL; gdy podano co najmniej dwa
+            warianty, raport zestawia je obok siebie w obrębie każdej grupy.
         """
         self._context = context
         self._summaries = summaries
+        self._variants = variant_summaries or []
+        self._variant_maps = {
+            label: {item.keys: item for item in items}
+            for label, items in self._variants
+        }
+        if len(self._variants) > 1:
+            self._summaries = self._merge_group_lists()
         self._styles = self._create_styles()
+
+    def _merge_group_lists(self) -> list[GroupSummary]:
+        """Łączy grupy wszystkich wariantów, bo filtry mogą dać różne zbiory grup.
+
+        :return: Lista grup (po jednej na ścieżkę) w naturalnej kolejności.
+        """
+        merged: dict[tuple[str, ...], GroupSummary] = {}
+        for _label, items in self._variants:
+            for item in items:
+                merged.setdefault(item.keys, item)
+        return sorted(merged.values(), key=lambda item: _natural_sort_key(item.keys))
 
     @staticmethod
     def _create_styles() -> dict[str, ParagraphStyle]:
@@ -216,6 +247,11 @@ class TransactionReportPdfBuilder:
         """
         context = self._context
         overall = self._summaries[0]
+        variant_rows: list[tuple[str, str]] = []
+        if self._variants:
+            variant_rows.append(
+                ("Warianty TP/SL", escape(", ".join(label for label, _ in self._variants)))
+            )
         metrics = ", ".join(
             ANALYZED_METRICS[key].label for key in context.metric_keys
         ) or "brak"
@@ -233,6 +269,7 @@ class TransactionReportPdfBuilder:
                 f"{context.end_date.strftime('%d.%m.%Y')}",
             ),
             ("Filtry", filters),
+            *variant_rows,
             ("Grupowanie", escape(grouping)),
             ("Analizowane wartości", escape(metrics)),
             (
@@ -295,11 +332,100 @@ class TransactionReportPdfBuilder:
             f"unikalnych sygnałów: <b>{group.signal_count}</b>",
             self._styles["note"],
         )
-        blocks: list = [heading, counts]
-        if group.statistics:
+        blocks: list = [heading] if len(self._variants) > 1 else [heading, counts]
+        if len(self._variants) > 1:
+            blocks.append(self._build_variant_comparison_table(group))
+        elif group.statistics:
             blocks.append(self._build_statistics_table(group))
         blocks.append(Spacer(1, 3 * mm))
         return [KeepTogether(blocks)]
+
+    def _build_variant_comparison_table(self, group: GroupSummary) -> Table:
+        """Zestawia wybrane warianty TP/SL jednej grupy w jednej tabeli.
+
+        Każdy wariant ma wiersz z liczbą transakcji i sygnałów, a następnie
+        wiersze wybranych wartości (średnia, suma, zyskowne/stratne, % dodatnich).
+        Wariant bez rekordów w grupie jest pokazany jako brak danych, a nie zera.
+
+        :param group: Grupa (ścieżka kluczy) do zestawienia.
+        :return: Tabela porównawcza.
+        """
+        header = ["Wartość", "Wariant", "N", "Brak danych", "Średnia", "Suma",
+                  "Min", "Max", "Dodatnie / zero / ujemne", "% dodatnich"]
+        rows = [[Paragraph(f"<b>{title}</b>", self._styles["cell"]) for title in header]]
+        per_variant = [
+            (label, self._variant_maps[label].get(group.keys))
+            for label, _items in self._variants
+        ]
+        for label, summary in per_variant:
+            transactions = "brak" if summary is None else str(summary.transaction_count)
+            signals = "" if summary is None else f" / sygnałów: {summary.signal_count}"
+            rows.append(
+                [Paragraph("<b>Liczba transakcji</b>", self._styles["cell"]),
+                 Paragraph(escape(label), self._styles["cell"]),
+                 Paragraph(f"{transactions}{signals}", self._styles["cell"])]
+                + [""] * 7
+            )
+        span_commands = [
+            ("SPAN", (2, row_index), (-1, row_index))
+            for row_index in range(1, len(per_variant) + 1)
+        ]
+        for metric_key in self._context.metric_keys:
+            for label, summary in per_variant:
+                stats = None if summary is None else summary.statistics.get(metric_key)
+                rows.append(self._variant_metric_row(metric_key, label, stats))
+        table = Table(
+            rows, colWidths=[width * mm for width in VARIANT_COLUMN_WIDTHS_MM],
+            repeatRows=1,
+        )
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), HEADER_BACKGROUND),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            *span_commands,
+        ]))
+        return table
+
+    def _variant_metric_row(
+        self, metric_key: str, variant_label: str, stats: MetricStatistics | None
+    ) -> list:
+        """Tworzy wiersz jednej wartości dla jednego wariantu.
+
+        :param metric_key: Klucz analizowanej wartości.
+        :param variant_label: Nazwa wariantu.
+        :param stats: Statystyki lub None, gdy wariant nie ma rekordów w grupie.
+        :return: Komórki wiersza.
+        """
+        metric = ANALYZED_METRICS[metric_key]
+        label_cell = Paragraph(
+            f'<font color="{metric.color}"><b>{escape(metric.label)}</b></font>',
+            self._styles["cell"],
+        )
+        variant_cell = Paragraph(escape(variant_label), self._styles["cell"])
+        if stats is None:
+            return [label_cell, variant_cell] + [
+                Paragraph(MISSING_VALUE_TEXT, self._styles["right"])
+            ] * 8
+        decided = stats.positive_count + stats.negative_count + stats.zero_count
+        percent = (
+            f"{Decimal(stats.positive_count) * 100 / Decimal(decided):.1f}%"
+            if decided else MISSING_VALUE_TEXT
+        )
+        return [
+            label_cell,
+            variant_cell,
+            Paragraph(str(stats.value_count), self._styles["right"]),
+            Paragraph(str(stats.null_count), self._styles["right"]),
+            Paragraph(format_number(stats.mean), self._styles["right"]),
+            Paragraph(format_number(stats.total), self._styles["right"]),
+            Paragraph(format_number(stats.minimum), self._styles["right"]),
+            Paragraph(format_number(stats.maximum), self._styles["right"]),
+            Paragraph(
+                f"{stats.positive_count} / {stats.zero_count} / {stats.negative_count}",
+                self._styles["right"],
+            ),
+            Paragraph(percent, self._styles["right"]),
+        ]
 
     def _group_title(self, group: GroupSummary) -> str:
         """Tworzy tytuł sekcji z kolorem decyzji AI (accept/decline).

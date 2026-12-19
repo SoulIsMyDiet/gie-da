@@ -207,6 +207,16 @@ ANALYZED_METRICS: dict[str, AnalyzedMetric] = {
             "true_spread", "Spread transakcji", "t.true_spread",
             LEVEL_TRANSACTION, COLOR_NEUTRAL, "punkty ceny instrumentu",
         ),
+        AnalyzedMetric(
+            "take_profit_distance", "Odległość TP od wejścia",
+            "ABS(t.take_profit_price - t.open_price)",
+            LEVEL_TRANSACTION, COLOR_NEUTRAL, "punkty ceny instrumentu",
+        ),
+        AnalyzedMetric(
+            "stop_loss_distance", "Odległość SL od wejścia",
+            "ABS(t.stop_loss_price - t.open_price)",
+            LEVEL_TRANSACTION, COLOR_NEUTRAL, "punkty ceny instrumentu",
+        ),
     )
 }
 

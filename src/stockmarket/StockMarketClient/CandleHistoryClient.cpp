@@ -2860,6 +2860,8 @@ static std::string buildTransactionExportBody(
     appendStringArray(body, config.groupBy);
     body += ",\"metrics\":";
     appendStringArray(body, config.metrics);
+    body += ",\"variants\":";
+    appendStringArray(body, config.variants);
     body += config.includeReasons ? ",\"include_reasons\":true}"
                                   : ",\"include_reasons\":false}";
     return body;
@@ -3013,7 +3015,8 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     int candleMinute,
     bool includePendingResults,
     TransactionReportPage& report,
-    std::string& error) {
+    std::string& error,
+    const std::string& variant) {
     if (page > 1000000) {
         error = "Numer strony raportu transakcji jest poza dozwolonym zakresem.";
         return false;
@@ -3066,6 +3069,8 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     if (includePendingResults) {
         requestBody += ",\"include_pending_results\":true";
     }
+    requestBody += ",\"variant\":";
+    appendJsonString(requestBody, variant);
     requestBody += "}";
 
     const std::wstring requestPath =

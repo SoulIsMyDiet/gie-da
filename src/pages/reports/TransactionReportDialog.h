@@ -113,6 +113,7 @@ private:
     HWND groupCombos_[3]{};
     HWND metricList_ = nullptr;
     HWND reasonsCheckbox_ = nullptr;
+    HWND variantChecks_[5]{};
     HWND summaryLabel_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND pdfButton_ = nullptr;

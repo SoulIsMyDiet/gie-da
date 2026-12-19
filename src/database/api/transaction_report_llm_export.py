@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Iterator
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from transaction_report_aggregator import (
     FilteredSelection,
@@ -169,7 +170,7 @@ def iterate_raw_rows(
     """
     select_list = ", ".join(column.expression for column in columns)
     cursor.execute(
-        f"SELECT {select_list} {TRANSACTION_REPORT_FROM_CLAUSE} "
+        f"SELECT {select_list} {selection.from_clause} "
         f"{selection.where_clause} ORDER BY s.`datetime`, s.id, t.id",
         selection.values,
     )
@@ -312,12 +313,29 @@ Liczba unikalnych sygnałów: {total_signals}
 """
 
 
+@dataclass(frozen=True)
+class ExtraCsvTable:
+    """Dodatkowy plik CSV dołączany do paczki (np. warianty TP/SL).
+
+    :param name: Nazwa pliku w archiwum.
+    :param header: Nagłówek kolumn.
+    :param rows: Funkcja zwracająca strumień wierszy dla kursora i filtrów.
+    """
+
+    name: str
+    header: list[str]
+    rows: Callable[[Any, FilteredSelection], Iterator[list[str]]]
+
+
 def build_llm_export_archive(
     cursor: Any,
     selection: FilteredSelection,
     context: ReportContext,
     summaries: list[GroupSummary],
     include_reasons: bool,
+    extra_tables: Sequence[ExtraCsvTable] = (),
+    extra_description_rows: Iterable[list[str]] = (),
+    extra_readme: str = "",
 ) -> bytes:
     """Buduje archiwum ZIP z surowymi danymi, statystykami i opisem.
 
@@ -326,6 +344,9 @@ def build_llm_export_archive(
     :param context: Konfiguracja raportu.
     :param summaries: Podsumowania policzone przez agregator (poziomy 0..N).
     :param include_reasons: Czy dołączyć uzasadnienia decyzji AI.
+    :param extra_tables: Dodatkowe pliki CSV (np. warianty TP/SL).
+    :param extra_description_rows: Wiersze słownika kolumn dla dodatkowych plików.
+    :param extra_readme: Dodatkowa sekcja README opisująca dodatkowe pliki.
     :return: Zawartość pliku ZIP.
     :raises ExportTooLargeError: Gdy liczba transakcji przekracza limit eksportu.
     """
@@ -338,12 +359,13 @@ def build_llm_export_archive(
     raw_columns = selected_raw_columns(include_reasons)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        readme = _build_readme(
+            context, raw_columns,
+            overall.transaction_count, overall.signal_count,
+        )
         archive.writestr(
             "README.md",
-            _build_readme(
-                context, raw_columns,
-                overall.transaction_count, overall.signal_count,
-            ).encode("utf-8"),
+            (readme + ("\n" + extra_readme if extra_readme else "")).encode("utf-8"),
         )
         _write_csv(
             archive, "transactions.csv", [c.name for c in raw_columns],
@@ -359,9 +381,14 @@ def build_llm_export_archive(
             archive, "summary.csv", summary_header,
             _summary_rows(summaries, context),
         )
+        for table in extra_tables:
+            _write_csv(archive, table.name, table.header, table.rows(cursor, selection))
         _write_csv(
             archive, "columns.csv",
             ["file", "column", "type", "data_level", "description"],
-            _columns_description_rows(raw_columns, context),
+            itertools.chain(
+                _columns_description_rows(raw_columns, context),
+                extra_description_rows,
+            ),
         )
     return buffer.getvalue()

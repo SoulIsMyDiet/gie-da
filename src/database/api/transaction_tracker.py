@@ -5,13 +5,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal
 from typing import Any, Protocol, Sequence
 
-from signal_potential_calculator import SignalPotentialCalculator
+from transaction_simulation_rules import (
+    BALANCE_QUANTUM,  # noqa: F401  (zachowane dla zgodności importów)
+    calculate_balance,
+    calculate_deal_value,
+    exit_levels_touched,
+)
 from transaction_start_time import market_candle_exists
-
-BALANCE_QUANTUM = Decimal("0.0000000001")
 
 
 class CandleLike(Protocol):
@@ -431,15 +434,7 @@ class TransactionTracker:
             saldo = _calculate_balance(
                 direction, open_price, exit_price, spread
             )
-            deal_value = (
-                SignalPotentialCalculator.DEPOSIT_PLN
-                * SignalPotentialCalculator.LEVERAGE
-                * saldo
-                / open_price
-            ).quantize(
-                SignalPotentialCalculator.BALANCE_DECIMAL_PLACES,
-                rounding=ROUND_DOWN,
-            )
+            deal_value = calculate_deal_value(saldo, open_price)
             elapsed_candles = (
                 0
                 if opened_on_current_candle
@@ -539,11 +534,9 @@ def _exit_levels_touched(
     take_profit: Decimal,
 ) -> tuple[bool, bool]:
     """Sprawdza SL i TP, zwracając oba trafienia do konserwatywnego rozstrzygnięcia."""
-    if direction == "long":
-        return candle.low <= stop_loss, candle.high >= take_profit
-    if direction == "short":
-        return candle.high >= stop_loss, candle.low <= take_profit
-    raise ValueError("Kierunek transakcji musi mieć wartość long albo short.")
+    return exit_levels_touched(
+        direction, candle.high, candle.low, stop_loss, take_profit
+    )
 
 
 def _entry_level_reached(
@@ -568,11 +561,5 @@ def _calculate_balance(
     exit_price: Decimal,
     spread: Decimal,
 ) -> Decimal:
-    """Liczy wynik po odjęciu spreadu dla zamkniętej pozycji."""
-    if direction == "long":
-        balance = exit_price - open_price - spread
-    elif direction == "short":
-        balance = open_price - exit_price - spread
-    else:
-        raise ValueError("Kierunek transakcji musi mieć wartość long albo short.")
-    return balance.quantize(BALANCE_QUANTUM, rounding=ROUND_DOWN)
+    """Liczy wynik po odjęciu spreadu (reguły wspólne z wariantami TP/SL)."""
+    return calculate_balance(direction, open_price, exit_price, spread)

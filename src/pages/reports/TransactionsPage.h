@@ -166,6 +166,11 @@ private:
     HWND nextPageButton_ = nullptr;
     HWND selectedCandleMinuteInput_ = nullptr;
     HWND selectedCandleMinuteConfirmButton_ = nullptr;
+    // Front: selektor wariantu TP/SL nad tabelą (lewa strona wiersza stronicowania).
+    HWND variantLabel_ = nullptr;
+    HWND variantSelector_ = nullptr;
+    // Backend: klucz wariantu TP/SL przekazywany do API (domyślnie oryginał).
+    std::string selectedVariant_ = "original";
     std::vector<HWND> filterButtons_;
     std::vector<HWND> filterLists_;
     std::vector<bool> openFilterLists_;

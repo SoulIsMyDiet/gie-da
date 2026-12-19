@@ -26,8 +26,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from error_file_logging import configure_error_file_logging  # noqa: E402
 from todo_repository import TodoRepository  # noqa: E402
 from algorithm_registry import ALGORITHM_REGISTRY_SEEDS  # noqa: E402
+from transaction_variant_report_sql import build_report_from_clause  # noqa: E402
+from transaction_variant_definitions import (  # noqa: E402
+    ORIGINAL_VARIANT,
+    validate_variant_key,
+)
 from transaction_report_filters import (  # noqa: E402
-    TRANSACTION_REPORT_FROM_CLAUSE,
     build_date_conditions,
     build_transaction_filter_conditions,
 )
@@ -329,7 +333,15 @@ TRANSACTION_REPORT_STATIC_OPTIONS = {
         ("in progress", "In progress"),
         ("closed", "Closed"),
         ("canceled", "Canceled"),
+        ("no_data", "Brak danych"),
+        ("error", "Błąd obliczeń"),
     ],
+}
+
+# Front: czytelne nazwy statusów wariantów pokazywane w tabeli zamiast kodów.
+VARIANT_STATUS_DISPLAY_NAMES = {
+    "no_data": "Brak danych",
+    "error": "Błąd obliczeń",
 }
 
 # Backend: identyfikatory do tej granicy włącznie oznaczają sygnały legacy.
@@ -346,10 +358,15 @@ class TransactionReportRequest(BaseModel):
     )
     # Czy pokazać także transakcje bez wyliczonej wartości sygnału (20 min).
     include_pending_results: bool = Field(default=False, strict=True)
+    # Wariant TP/SL pokazywany w tabeli (domyślnie oryginalna transakcja).
+    variant: str = Field(default=ORIGINAL_VARIANT, max_length=32)
 
 
 class TransactionExportRequest(BaseModel):
     """Opisuje filtry, grupowanie i wartości eksportu raportu transakcji."""
+
+    # Warianty porównywane w raporcie PDF; paczka dla LLM zawsze ma wszystkie.
+    variants: list[str] = Field(default_factory=lambda: [ORIGINAL_VARIANT], max_length=5)
 
     filters: dict[str, list[str]] = Field(default_factory=dict)
     group_by: list[str] = Field(
@@ -397,6 +414,16 @@ def _prepare_transaction_export(
                 status_code=422,
                 detail="Filtr zawiera zbyt wiele lub zbyt długie wartości.",
             )
+    for variant_key in export.variants:
+        try:
+            validate_variant_key(variant_key)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    if not export.variants or len(set(export.variants)) != len(export.variants):
+        raise HTTPException(
+            status_code=422,
+            detail="Lista wariantów raportu musi być niepusta i bez powtórzeń.",
+        )
     return request.app.state.repository.transaction_export_service()
 
 
@@ -467,6 +494,8 @@ def _format_transaction_report_cell(column_name: str, value: Any) -> str:
     """
     if column_name == TP_SL_DISTANCE_COLUMN_KEY:
         return format_raw_price_distances(value)
+    if column_name == "transaction_status" and value in VARIANT_STATUS_DISPLAY_NAMES:
+        return VARIANT_STATUS_DISPLAY_NAMES[value]
     if value is None and column_name in {
         "average_saldo_20_minutes_100zl",
         "average_saldo_60_minutes_100zl",
@@ -826,6 +855,8 @@ from signal_potential_calculator import (  # noqa: E402
 )
 from signal_serializer import Signal  # noqa: E402
 from transaction_tracker import TransactionTracker  # noqa: E402
+from transaction_variant_service import TransactionVariantService  # noqa: E402
+import transaction_variant_repository  # noqa: E402
 from daily_sentences import (  # noqa: E402
     create_daily_sentences_table,
     fetch_daily_sentences,
@@ -2663,6 +2694,7 @@ class MarketDataRepository:
         )
         MarketDataRepository._migrate_ai_decisions_prompt_id(cursor)
         MarketDataRepository._migrate_ai_decisions_prompt_version_id(cursor)
+        transaction_variant_repository.ensure_schema(cursor)
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS prompts_revision (
@@ -3513,6 +3545,9 @@ class MarketDataRepository:
                 cursor, {candle.symbol}
             )
             TransactionTracker().process_candles(cursor, [candle])
+            TransactionVariantService().sync_open_variants_safely(
+                cursor, [candle.symbol]
+            )
             connection.commit()
             return True, signal_save_count
         except (mysql.connector.Error, ValueError):
@@ -3748,6 +3783,9 @@ class MarketDataRepository:
                 cursor, product_symbols
             )
             TransactionTracker().process_candles(cursor, open_candles)
+            TransactionVariantService().sync_open_variants_safely(
+                cursor, sorted({candle.symbol for candle in open_candles})
+            )
             connection.commit()
             return len(candle_values)
         except (mysql.connector.Error, ValueError):
@@ -5738,6 +5776,7 @@ class MarketDataRepository:
         filters: dict[str, list[str]],
         candle_minute: int | None = None,
         include_pending_results: bool = False,
+        variant: str = ORIGINAL_VARIANT,
     ) -> tuple[list[list[str]], list[str], bool, int]:
         """Pobiera stronę transakcji i podsumowanie wszystkich dopasowanych rekordów.
 
@@ -5750,6 +5789,7 @@ class MarketDataRepository:
         :param include_pending_results: Gdy False, pomija transakcje, dla których
             wartość sygnału (20 min) nie została jeszcze wyliczona (NULL);
             zero jest prawidłową, wyliczoną wartością i zostaje pokazane.
+        :param variant: Wariant TP/SL, z którego pochodzą wartości zależne od TP/SL.
         :return: Wiersze, podsumowanie, informacja o kolejnej stronie i liczba stron.
         :raises ValueError: Gdy filtr zawiera nieprawidłowy zakres.
         :raises mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
@@ -5798,7 +5838,7 @@ class MarketDataRepository:
         query_values.extend(filter_values)
 
         where_clause = "WHERE " + " AND ".join(conditions)
-        from_clause = TRANSACTION_REPORT_FROM_CLAUSE
+        from_clause = build_report_from_clause(variant)
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
@@ -10020,6 +10060,7 @@ def filtered_transaction_report(
                 report.filters,
                 report.candle_minute,
                 include_pending_results=report.include_pending_results,
+                variant=report.variant,
             )
         )
     except ValueError as error:
@@ -10114,7 +10155,7 @@ def transaction_export_pdf(
     content = _run_transaction_export(
         lambda: service.build_pdf(
             start_date, end_date, export.filters,
-            export.group_by, export.metrics,
+            export.group_by, export.metrics, export.variants,
         )
     )
     return Response(content=content, media_type="application/pdf")

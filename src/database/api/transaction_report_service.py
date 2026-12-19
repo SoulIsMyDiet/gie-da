@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 import mysql.connector
 
@@ -19,8 +19,32 @@ from transaction_report_filters import (
     build_date_conditions,
     build_transaction_filter_conditions,
 )
-from transaction_report_llm_export import build_llm_export_archive
+from transaction_report_llm_export import ExtraCsvTable, build_llm_export_archive
 from transaction_report_pdf import TransactionReportPdfBuilder
+from transaction_variant_definitions import ORIGINAL_VARIANT, VARIANT_LABELS
+from transaction_variant_export import (
+    SUMMARY_COLUMNS,
+    VARIANT_COLUMNS,
+    VARIANT_README_SECTION,
+    iterate_variant_rows,
+    iterate_variant_summary_rows,
+    variant_description_rows,
+)
+from transaction_variant_report_sql import build_report_from_clause
+
+# Backend: dodatkowe pliki CSV z wariantami TP/SL (zawsze wszystkie warianty).
+VARIANT_EXTRA_TABLES = (
+    ExtraCsvTable(
+        "transaction_variants.csv",
+        [name for name, _expression, _type, _description in VARIANT_COLUMNS],
+        iterate_variant_rows,
+    ),
+    ExtraCsvTable(
+        "variant_summary.csv",
+        [name for name, _description in SUMMARY_COLUMNS],
+        iterate_variant_summary_rows,
+    ),
+)
 
 
 class NoRecordsError(ValueError):
@@ -79,14 +103,16 @@ class TransactionExportService:
     def build_pdf(
         self, start_date: date, end_date: date, filters: dict[str, list[str]],
         group_keys: list[str], metric_keys: list[str],
+        variants: Sequence[str] | None = None,
     ) -> bytes:
-        """Tworzy raport PDF ze statystykami grup.
+        """Tworzy raport PDF ze statystykami grup, opcjonalnie dla kilku wariantów TP/SL.
 
         :param start_date: Początek zakresu dat sygnału (włącznie).
         :param end_date: Koniec zakresu dat sygnału (włącznie).
         :param filters: Filtry użytkownika.
         :param group_keys: Wymiary grupowania (do trzech poziomów).
         :param metric_keys: Analizowane wartości (co najmniej jedna).
+        :param variants: Warianty TP/SL do zestawienia (domyślnie tylko oryginalna).
         :return: Zawartość pliku PDF.
         :raises ValueError: Gdy konfiguracja jest nieprawidłowa.
         :raises NoRecordsError: Gdy filtry nie dopasowały żadnych transakcji.
@@ -94,11 +120,21 @@ class TransactionExportService:
         """
         if not metric_keys:
             raise ValueError("Raport PDF wymaga co najmniej jednej wartości.")
+        variants = list(variants) if variants else [ORIGINAL_VARIANT]
         context = self._context(start_date, end_date, filters, group_keys, metric_keys)
-        selection = self._selection(start_date, end_date, filters)
+        variant_summaries: list[tuple[str, list[GroupSummary]]] = []
         with self._snapshot_cursor() as cursor:
-            summaries = self._aggregate(cursor, selection, group_keys, metric_keys)
-        return TransactionReportPdfBuilder(context, summaries).build()
+            for variant in variants:
+                selection = self._selection(start_date, end_date, filters, variant)
+                summaries = TransactionReportAggregator(cursor, selection).aggregate(
+                    group_keys, metric_keys
+                )
+                variant_summaries.append((VARIANT_LABELS[variant], summaries))
+        if all(items[0].transaction_count == 0 for _label, items in variant_summaries):
+            raise NoRecordsError("Żadna transakcja nie spełnia wybranych filtrów.")
+        return TransactionReportPdfBuilder(
+            context, variant_summaries[0][1], variant_summaries
+        ).build()
 
     def build_llm_archive(
         self, start_date: date, end_date: date, filters: dict[str, list[str]],
@@ -122,7 +158,10 @@ class TransactionExportService:
         with self._snapshot_cursor() as cursor:
             summaries = self._aggregate(cursor, selection, group_keys, metric_keys)
             return build_llm_export_archive(
-                cursor, selection, context, summaries, include_reasons
+                cursor, selection, context, summaries, include_reasons,
+                extra_tables=VARIANT_EXTRA_TABLES,
+                extra_description_rows=variant_description_rows(),
+                extra_readme=VARIANT_README_SECTION,
             )
 
     @staticmethod
@@ -170,13 +209,15 @@ class TransactionExportService:
         )
 
     def _selection(
-        self, start_date: date, end_date: date, filters: dict[str, list[str]]
+        self, start_date: date, end_date: date, filters: dict[str, list[str]],
+        variant: str = ORIGINAL_VARIANT,
     ) -> FilteredSelection:
         """Buduje warunki SQL wspólne z tabelą; rekordy "w toku" są pomijane.
 
         :param start_date: Początek zakresu dat (włącznie).
         :param end_date: Koniec zakresu dat (włącznie).
         :param filters: Filtry użytkownika.
+        :param variant: Wariant TP/SL, względem którego liczone są filtry i wartości.
         :return: Klauzula WHERE z parametrami.
         :raises ValueError: Gdy filtr zawiera nieprawidłową wartość.
         """
@@ -192,7 +233,10 @@ class TransactionExportService:
         )
         conditions.extend(filter_conditions)
         values.extend(filter_values)
-        return FilteredSelection("WHERE " + " AND ".join(conditions), tuple(values))
+        return FilteredSelection(
+            "WHERE " + " AND ".join(conditions), tuple(values),
+            build_report_from_clause(variant),
+        )
 
     @contextmanager
     def _snapshot_cursor(self) -> Iterator[Any]:

@@ -812,6 +812,7 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
         {"product": ["EUR/USD"]},
         None,
         include_pending_results=False,
+        variant="original",
     )
 
 
@@ -840,6 +841,7 @@ def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
         {"signal_era": ["legacy"]},
         None,
         include_pending_results=False,
+        variant="original",
     )
 
 
@@ -889,6 +891,7 @@ def test_report_endpoint_accepts_average_balance_column_combinations(
         {},
         None,
         include_pending_results=False,
+        variant="original",
     )
 
 
@@ -1006,6 +1009,7 @@ def test_report_endpoint_passes_selected_candle_minute_to_repository() -> None:
         {},
         15,
         include_pending_results=False,
+        variant="original",
     )
 
 
