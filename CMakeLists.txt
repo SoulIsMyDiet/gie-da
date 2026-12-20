@@ -67,6 +67,7 @@ add_executable(gieda WIN32
     src/pages/reports/TransactionDetailsPage.cpp
     src/pages/reports/TransactionDetailsSections.cpp
     src/pages/reports/TransactionChartRenderer.cpp
+    src/pages/reports/TransactionChartModal.cpp
     src/pages/reports/TransactionChartLayout.cpp
     src/pages/reports/TransactionDetailsFormatter.cpp
     src/pages/reports/DetailsPainter.cpp

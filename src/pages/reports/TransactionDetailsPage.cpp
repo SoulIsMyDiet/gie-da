@@ -6,6 +6,7 @@
 #include "../WindowScale.h"
 #include "DetailsPainter.h"
 #include "ErrorLogger.h"
+#include "TransactionChartModal.h"
 #include "TransactionDetailsSections.h"
 
 namespace {
@@ -13,6 +14,9 @@ namespace {
 constexpr int backButtonId = 2200;
 constexpr int backButtonWidth = 90;
 constexpr int backButtonHeight = 24;
+constexpr int chartButtonId = 2201;
+constexpr int chartButtonWidth = 170;
+constexpr int buttonGap = 12;
 constexpr int bottomRowHeight = 36;
 constexpr int contentMargin = 12;
 
@@ -48,7 +52,17 @@ bool TransactionDetailsPage::create(HINSTANCE instance, HWND parent) {
         ErrorLogger::error("Nie udało się utworzyć przycisku Powrót.");
         return false;
     }
+    chartButton_ = CreateWindowExW(
+        0, L"BUTTON", L"Pokaż wykres transakcji", WS_CHILD | BS_PUSHBUTTON,
+        0, 0, 10, 10, parent,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(chartButtonId)),
+        instance, nullptr);
+    if (chartButton_ == nullptr) {
+        ErrorLogger::error("Nie udało się utworzyć przycisku wykresu.");
+        return false;
+    }
     ShowWindow(backButton_, SW_HIDE);
+    ShowWindow(chartButton_, SW_HIDE);
     return true;
 }
 
@@ -94,6 +108,9 @@ void TransactionDetailsPage::close() {
     if (backButton_ != nullptr) {
         ShowWindow(backButton_, SW_HIDE);
     }
+    if (chartButton_ != nullptr) {
+        ShowWindow(chartButton_, SW_HIDE);
+    }
 }
 
 bool TransactionDetailsPage::isVisible() const {
@@ -105,6 +122,14 @@ std::string TransactionDetailsPage::currentTransactionId() const {
 }
 
 bool TransactionDetailsPage::handleCommand(int controlId, int notificationCode) {
+    if (visible_ && controlId == chartButtonId &&
+        notificationCode == BN_CLICKED) {
+        // Backend: wykres dotyczy aktualnie wyświetlanej transakcji.
+        if (loaded_) {
+            TransactionChartModal::show(instance_, parent_, details_);
+        }
+        return true;
+    }
     if (!visible_ || controlId != backButtonId || notificationCode != BN_CLICKED) {
         return false;
     }
@@ -166,26 +191,32 @@ bool TransactionDetailsPage::handleMouseWheel(int wheelDelta) {
 }
 
 void TransactionDetailsPage::positionControls() {
-    if (backButton_ == nullptr || parent_ == nullptr) {
+    if (backButton_ == nullptr || chartButton_ == nullptr ||
+        parent_ == nullptr) {
         return;
     }
     if (!visible_) {
         ShowWindow(backButton_, SW_HIDE);
+        ShowWindow(chartButton_, SW_HIDE);
         return;
     }
     RECT client{};
     GetClientRect(parent_, &client);
     const int width = WindowScale::size(parent_, backButtonWidth);
+    const int chartWidth = WindowScale::size(parent_, chartButtonWidth);
+    const int gap = WindowScale::size(parent_, buttonGap);
     const int height = WindowScale::size(parent_, backButtonHeight);
     const int bottomRow = WindowScale::size(parent_, bottomRowHeight);
-    MoveWindow(
-        backButton_, (client.right - width) / 2,
-        client.bottom - bottomRow + (bottomRow - height) / 2, width, height,
-        TRUE);
-    std::vector<HWND> controls{backButton_};
+    // Oba przyciski stoją obok siebie, wyśrodkowane w dolnym wierszu.
+    const int startX = (client.right - (width + gap + chartWidth)) / 2;
+    const int rowY = client.bottom - bottomRow + (bottomRow - height) / 2;
+    MoveWindow(backButton_, startX, rowY, width, height, TRUE);
+    MoveWindow(chartButton_, startX + width + gap, rowY, chartWidth, height, TRUE);
+    std::vector<HWND> controls{backButton_, chartButton_};
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 9, controls);
     ShowWindow(backButton_, SW_SHOW);
+    ShowWindow(chartButton_, loaded_ ? SW_SHOW : SW_HIDE);
 }
 
 RECT TransactionDetailsPage::viewportArea(const RECT& clientArea) const {
@@ -257,7 +288,6 @@ void TransactionDetailsPage::draw(HDC deviceContext, RECT& clientArea) const {
             const int startY = painter.contentY();
 
             painter.setColumn(0, leftWidth);
-            drawChart(painter, details_, 250);
             drawPotential(painter, details_);
             const int leftEndY = painter.contentY();
 
@@ -270,7 +300,6 @@ void TransactionDetailsPage::draw(HDC deviceContext, RECT& clientArea) const {
             painter.resetColumn();
         } else {
             drawHeader(painter, details_);
-            drawChart(painter, details_);
             drawParameters(painter, details_);
             drawSignal(painter, details_, expanded_);
             drawPotential(painter, details_);

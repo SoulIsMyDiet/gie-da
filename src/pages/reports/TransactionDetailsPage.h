@@ -24,7 +24,8 @@ struct TransactionDetailsHitRegion {
 /**
  * Mix: widok szczegółów pojedynczej transakcji (karta analityczna).
  *
- * Sekcje: nagłówek, wykres, parametry TP/SL, sygnał źródłowy, weryfikacja AI,
+ * Wykres otwiera osobne okno modalne (przycisk obok Powrotu).
+ * Sekcje: nagłówek, parametry TP/SL, sygnał źródłowy, weryfikacja AI,
  * potencjał sygnału, warianty TP/SL oraz dane techniczne (domyślnie zwinięte).
  * Dane pobiera jednym żądaniem API, a nawigację (Powrót, przejście do
  * sygnału lub innej transakcji) deleguje do funkcji ustawionych przez
@@ -127,6 +128,7 @@ private:
     HINSTANCE instance_ = nullptr;
     HWND parent_ = nullptr;
     HWND backButton_ = nullptr;
+    HWND chartButton_ = nullptr;
     HFONT buttonFont_ = nullptr;
     int buttonFontHeight_ = 0;
     bool visible_ = false;
