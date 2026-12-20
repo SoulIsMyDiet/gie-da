@@ -135,7 +135,8 @@ def test_create_version_rejects_empty_content_and_missing_base() -> None:
 def test_assignment_targets_only_one_pair() -> None:
     """Przypisanie zapisuje wyłącznie wskazaną parę algorytm + dostawca."""
     cursor = Mock()
-    cursor.fetchone.side_effect = [(81,), (12,)]
+    # algorytm, rodzina wersji, rodzina bieżącego przypisania pary
+    cursor.fetchone.side_effect = [(81,), (5,), (5,)]
 
     VerificationPromptStore.assign(cursor, 81, "openrouter", 12)
 
@@ -169,30 +170,93 @@ def test_repository_rejects_unknown_provider_id() -> None:
             repository.assign_verification_prompt_version(1, "Groq", 1)
 
 
-def test_registry_lists_every_pair_and_marks_only_assigned_version() -> None:
-    """Widok pokazuje wersje według pary i aktywną tylko dla tej pary."""
+def test_registry_has_one_row_per_pair_with_assigned_version_or_none() -> None:
+    """Jeden wiersz na parę; wersja przypisana albo None (brak przypisania)."""
     cursor = Mock()
     cursor.fetchall.side_effect = [
         [(1, "Alg/A"), (2, "Alg/B")],
-        [(10, 1, 1, 0), (11, 1, 1, 1)],
-        [(1, "groq", 10), (1, "gemini", 11), (2, "groq", 11)],
+        [(1, "groq", 10, 1, 1, 0), (1, "gemini", 11, 1, 1, 1),
+         (2, "groq", 11, 1, 1, 1)],
     ]
 
     rows = VerificationPromptStore.fetch_registry(
         cursor, [("groq", "Groq"), ("gemini", "Gemini")]
     )
 
-    active = {
-        (row.algorithm_id, row.provider_id): str(row.version)
-        for row in rows
-        if row.is_active
+    assert len(rows) == 2 * 2
+    assert len({(r.algorithm_id, r.provider_id) for r in rows}) == 4
+    versions = {
+        (r.algorithm_id, r.provider_id): None if r.version is None else str(r.version)
+        for r in rows
     }
-    assert active == {(1, "groq"): "1.0", (1, "gemini"): "1.1", (2, "groq"): "1.1"}
-    assert len(rows) == 2 * 2 * 2
+    assert versions == {
+        (1, "groq"): "1.0", (1, "gemini"): "1.1",
+        (2, "groq"): "1.1", (2, "gemini"): None,
+    }
+
+
+def test_pair_versions_lists_family_newest_first_and_marks_current() -> None:
+    """Lista wyboru zawiera starszą i najnowszą wersję rodziny pary."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [(1,), (5,), (10,)]
+    cursor.fetchall.return_value = [(11, 1, 1), (10, 1, 0)]
+    choices = VerificationPromptStore.fetch_pair_versions(cursor, 1, "groq")
+    assert [str(v.version) for v in choices.versions] == ["1.1", "1.0"]
+    assert choices.current_version_id == 10
+    assert cursor.execute.call_args_list[2].args[1] == (5,)
+
+
+def test_pair_versions_unknown_algorithm_is_rejected() -> None:
+    """Nieistniejący algorytm kończy się LookupError."""
+    cursor = Mock()
+    cursor.fetchone.return_value = None
+    with pytest.raises(LookupError):
+        VerificationPromptStore.fetch_pair_versions(cursor, 1, "groq")
+
+
+def test_assign_allows_older_and_newest_version_of_same_family() -> None:
+    """Można wybrać zarówno starszą, jak i najnowszą wersję tej samej rodziny."""
+    for version_id in (10, 11):
+        cursor = Mock()
+        cursor.fetchone.side_effect = [(1,), (5,), (5,)]
+        VerificationPromptStore.assign(cursor, 1, "groq", version_id)
+        assert cursor.execute.call_args_list[-1].args[1] == (1, "groq", version_id)
+
+
+def test_assign_rejects_version_from_another_family() -> None:
+    """Wersja z innej rodziny (innej pary) jest odrzucana i nic nie zapisuje."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [(1,), (99,), (5,)]
+    with pytest.raises(ValueError):
+        VerificationPromptStore.assign(cursor, 1, "groq", 500)
     assert not any(
-        row.is_active for row in rows
-        if (row.algorithm_id, row.provider_id) == (2, "gemini")
+        "INSERT" in str(call.args[0]) for call in cursor.execute.call_args_list
     )
+
+
+def test_assign_never_touches_historical_ai_decisions() -> None:
+    """Zmiana przypisania nie modyfikuje ai_decisions ani treści wersji."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [(1,), (5,), (5,)]
+    VerificationPromptStore.assign(cursor, 1, "groq", 10)
+    sql = " ".join(_statements(cursor))
+    assert "ai_decisions" not in sql
+    assert "UPDATE verification_prompt_versions" not in sql
+
+
+def test_assignment_route_is_declared_before_generic_prompt_update() -> None:
+    """Przyczyna HTTP 422: stała trasa musi poprzedzać /{prompt_type}/{prompt_id}."""
+    paths = [
+        (route.path, tuple(sorted(route.methods or ())))
+        for route in app.app.routes
+        if hasattr(route, "methods")
+    ]
+    specific = paths.index(("/api/prompts/verification/assignments", ("PUT",)))
+    generic = paths.index(("/api/prompts/{prompt_type}/{prompt_id}", ("PUT",)))
+    assert specific < generic
+    pair_get = paths.index(("/api/prompts/verification/pair-versions", ("GET",)))
+    generic_get = paths.index(("/api/prompts/{prompt_type}/{prompt_id}", ("GET",)))
+    assert pair_get < generic_get
 
 
 def test_fetch_for_providers_returns_prompt_per_real_provider_id() -> None:
@@ -246,7 +310,8 @@ def _fix_cursor(
         base,
         (2,),
         (1,),
-        (12,),
+        (5,),
+        (5,),
     ]
     return cursor
 

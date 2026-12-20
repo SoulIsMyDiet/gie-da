@@ -30,16 +30,26 @@ class PromptVersionRecord:
 
 @dataclass(frozen=True)
 class PromptAssignmentRow:
-    """Opisuje jeden wiersz widoku: para algorytm + dostawca oraz wersja."""
+    """Opisuje jeden wiersz widoku: para algorytm + dostawca i jej wersja.
+
+    Pola wersji są puste (None), gdy para nie ma jeszcze przypisania.
+    """
 
     algorithm_id: int
     algorithm_name: str
     provider_id: str
     provider_label: str
-    version_id: int
-    prompt_id: int
-    version: PromptVersion
-    is_active: bool
+    version_id: int | None
+    prompt_id: int | None
+    version: PromptVersion | None
+
+
+@dataclass(frozen=True)
+class PairVersionChoices:
+    """Wersje dostępne dla jednej pary oraz aktualnie przypisana wersja."""
+
+    current_version_id: int | None
+    versions: list[PromptVersionRecord]
 
 
 class VerificationPromptStore:
@@ -376,8 +386,13 @@ class VerificationPromptStore:
     ) -> None:
         """Przypisuje wersję wyłącznie wskazanej parze algorytm + dostawca.
 
+        Dozwolone są tylko wersje z rodziny promptu tej pary (rodzina
+        aktualnie przypisanej wersji albo, gdy brak przypisania, rodzina
+        domyślna algorytmu).
+
         Raises:
             LookupError: Gdy algorytm lub wersja nie istnieją.
+            ValueError: Gdy wersja nie należy do rodziny promptu tej pary.
         """
         cursor.execute(
             "SELECT id FROM algorithms WHERE id = %s FOR UPDATE",
@@ -386,11 +401,19 @@ class VerificationPromptStore:
         if cursor.fetchone() is None:
             raise LookupError("Nie znaleziono algorytmu.")
         cursor.execute(
-            "SELECT id FROM verification_prompt_versions WHERE id = %s",
+            "SELECT prompt_id FROM verification_prompt_versions WHERE id = %s",
             (version_id,),
         )
-        if cursor.fetchone() is None:
+        version_row = cursor.fetchone()
+        if version_row is None:
             raise LookupError("Nie znaleziono wersji promptu.")
+        allowed_prompt_id = VerificationPromptStore._pair_prompt_id(
+            cursor, algorithm_id, provider_id
+        )
+        if allowed_prompt_id is None or int(version_row[0]) != allowed_prompt_id:
+            raise ValueError(
+                "Wybrana wersja nie należy do promptu tej pary algorytm + AI."
+            )
         cursor.execute(
             """
             INSERT INTO verification_prompt_assignments
@@ -401,6 +424,76 @@ class VerificationPromptStore:
                 assigned_at_utc = UTC_TIMESTAMP(6)
             """,
             (algorithm_id, provider_id, version_id),
+        )
+
+    @staticmethod
+    def _pair_prompt_id(
+        cursor: Any, algorithm_id: int, provider_id: str
+    ) -> int | None:
+        """Zwraca rodzinę promptu pary albo None, gdy nie da się jej ustalić."""
+        cursor.execute(
+            """
+            SELECT version.prompt_id
+            FROM verification_prompt_assignments AS assignment
+            JOIN verification_prompt_versions AS version
+                ON version.id = assignment.prompt_version_id
+            WHERE assignment.algorithm_id = %s AND assignment.provider_id = %s
+            """,
+            (algorithm_id, provider_id),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return int(row[0])
+        cursor.execute(
+            "SELECT verification_prompt_id FROM algorithms WHERE id = %s",
+            (algorithm_id,),
+        )
+        row = cursor.fetchone()
+        return None if row is None or row[0] is None else int(row[0])
+
+    @staticmethod
+    def fetch_pair_versions(
+        cursor: Any, algorithm_id: int, provider_id: str
+    ) -> PairVersionChoices:
+        """Zwraca wersje dostępne dla pary (od najnowszej) i bieżące przypisanie.
+
+        Raises:
+            LookupError: Gdy algorytm nie istnieje.
+        """
+        cursor.execute(
+            "SELECT id FROM algorithms WHERE id = %s", (algorithm_id,)
+        )
+        if cursor.fetchone() is None:
+            raise LookupError("Nie znaleziono algorytmu.")
+        prompt_id = VerificationPromptStore._pair_prompt_id(
+            cursor, algorithm_id, provider_id
+        )
+        if prompt_id is None:
+            return PairVersionChoices(None, [])
+        cursor.execute(
+            """
+            SELECT id, major_version, minor_version
+            FROM verification_prompt_versions WHERE prompt_id = %s
+            ORDER BY major_version DESC, minor_version DESC
+            """,
+            (prompt_id,),
+        )
+        versions = [
+            PromptVersionRecord(
+                int(row[0]), prompt_id, PromptVersion(int(row[1]), int(row[2]))
+            )
+            for row in cursor.fetchall()
+        ]
+        cursor.execute(
+            """
+            SELECT prompt_version_id FROM verification_prompt_assignments
+            WHERE algorithm_id = %s AND provider_id = %s
+            """,
+            (algorithm_id, provider_id),
+        )
+        current = cursor.fetchone()
+        return PairVersionChoices(
+            None if current is None else int(current[0]), versions
         )
 
     @staticmethod
@@ -417,57 +510,51 @@ class VerificationPromptStore:
     def fetch_registry(
         cursor: Any, providers: Iterable[tuple[str, str]]
     ) -> list[PromptAssignmentRow]:
-        """Buduje widok: algorytm × dostawca × wersja wraz ze znacznikiem aktywności.
+        """Buduje widok: jeden wiersz na parę algorytm × dostawca.
+
+        Wiersz zawiera wyłącznie aktualnie przypisaną wersję (albo brak).
 
         Args:
             cursor: Kursor połączenia MySQL.
             providers: Pary (provider_id, nazwa wyświetlana).
 
         Returns:
-            Wiersze posortowane po algorytmie, dostawcy i wersji (liczbowo).
+            Wiersze posortowane po algorytmie i dostawcy (kolejność konfiguracji).
         """
         provider_list = list(providers)
         cursor.execute("SELECT id, name FROM algorithms ORDER BY id")
         algorithms = cursor.fetchall()
         cursor.execute(
             """
-            SELECT id, prompt_id, major_version, minor_version
-            FROM verification_prompt_versions
-            ORDER BY prompt_id, major_version, minor_version
-            """
-        )
-        versions = [
-            PromptVersionRecord(
-                int(row[0]), int(row[1]), PromptVersion(int(row[2]), int(row[3]))
-            )
-            for row in cursor.fetchall()
-        ]
-        cursor.execute(
-            """
-            SELECT algorithm_id, provider_id, prompt_version_id
-            FROM verification_prompt_assignments
+            SELECT assignment.algorithm_id, assignment.provider_id,
+                   version.id, version.prompt_id,
+                   version.major_version, version.minor_version
+            FROM verification_prompt_assignments AS assignment
+            JOIN verification_prompt_versions AS version
+                ON version.id = assignment.prompt_version_id
             """
         )
         assigned = {
-            (int(row[0]), str(row[1])): int(row[2]) for row in cursor.fetchall()
+            (int(row[0]), str(row[1])): (
+                int(row[2]), int(row[3]), PromptVersion(int(row[4]), int(row[5]))
+            )
+            for row in cursor.fetchall()
         }
         rows: list[PromptAssignmentRow] = []
         for algorithm_id, algorithm_name in algorithms:
             for provider_id, provider_label in provider_list:
-                active_id = assigned.get((int(algorithm_id), provider_id))
-                for record in versions:
-                    rows.append(
-                        PromptAssignmentRow(
-                            int(algorithm_id),
-                            str(algorithm_name),
-                            provider_id,
-                            provider_label,
-                            record.version_id,
-                            record.prompt_id,
-                            record.version,
-                            record.version_id == active_id,
-                        )
+                current = assigned.get((int(algorithm_id), provider_id))
+                rows.append(
+                    PromptAssignmentRow(
+                        int(algorithm_id),
+                        str(algorithm_name),
+                        provider_id,
+                        provider_label,
+                        None if current is None else current[0],
+                        None if current is None else current[1],
+                        None if current is None else current[2],
                     )
+                )
         return rows
 
     @staticmethod

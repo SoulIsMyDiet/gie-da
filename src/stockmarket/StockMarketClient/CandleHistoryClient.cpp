@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -423,7 +424,7 @@ bool sendApiRequest(
         connection.value, method, path.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0)};
     if (request.value == nullptr) {
-        error = "Nie udało się utworzyć żądania zapisu świec.";
+        error = "Nie udało się utworzyć żądania do lokalnego API.";
         return false;
     }
 
@@ -434,7 +435,7 @@ bool sendApiRequest(
             static_cast<DWORD>(requestBody.size()),
             static_cast<DWORD>(requestBody.size()), 0) ||
         !WinHttpReceiveResponse(request.value, nullptr)) {
-        error = "Lokalne API nie odpowiedziało na żądanie zapisu świec.";
+        error = "Lokalne API nie odpowiedziało na żądanie.";
         return false;
     }
 
@@ -455,7 +456,7 @@ bool sendApiRequest(
         statusCode == 503 && allowServiceUnavailable;
     if (statusCode != expectedStatus && !serviceUnavailableAllowed) {
         error = "Lokalne API zwróciło HTTP " +
-                std::to_string(statusCode) + " podczas zapisu świec.";
+                std::to_string(statusCode) + " podczas obsługi żądania.";
         if (includeErrorResponse) {
             std::string responseReadError;
             if (!readResponse(
@@ -2642,14 +2643,17 @@ bool CandleHistoryClient::fetchPromptRegistry(
                 return result.ec == std::errc{} &&
                     result.ptr == text.data() + text.size() && value != 0;
             };
+            // Pusta wersja oznacza parę bez przypisania ("Brak przypisania").
+            row.assigned = activeText == "1";
             if (!parseId(algorithmIdText, row.algorithmId) ||
-                !parseId(promptIdText, row.promptId) ||
-                !parseId(versionIdText, row.versionId) ||
-                row.providerId.empty() || row.version.empty()) {
+                row.providerId.empty() ||
+                (row.assigned &&
+                 (!parseId(promptIdText, row.promptId) ||
+                  !parseId(versionIdText, row.versionId) ||
+                  row.version.empty()))) {
                 error = "Lokalne API zwróciło nieprawidłowe ID w rejestrze.";
                 return false;
             }
-            row.active = activeText == "1";
             receivedRegistry.verificationRows.push_back(std::move(row));
         } else if (fields[0] == "P" && fields.size() == 2) {
             std::string promptId;
@@ -2796,6 +2800,86 @@ bool CandleHistoryClient::createVerificationPromptVersion(
         return false;
     }
     createdVersion = response.substr(separator + 1);
+    return true;
+}
+
+bool CandleHistoryClient::fetchVerificationPairVersions(
+    std::uint64_t algorithmId,
+    const std::string& providerId,
+    std::vector<VerificationPromptVersionChoice>& choices,
+    std::string& error) {
+    const bool safeProvider = !providerId.empty() &&
+        std::all_of(providerId.begin(), providerId.end(), [](char character) {
+            return std::isalnum(static_cast<unsigned char>(character)) != 0 ||
+                character == '_' || character == '-' || character == '.';
+        });
+    if (algorithmId == 0 || !safeProvider) {
+        error = "Para algorytm + dostawca musi być wskazana poprawnie.";
+        return false;
+    }
+    const std::string query =
+        "/api/prompts/verification/pair-versions?algorithm_id=" +
+        std::to_string(algorithmId) + "&provider_id=" + providerId;
+    std::string response;
+    if (!fetchApiResponse(
+            std::wstring(query.begin(), query.end()), response, error,
+            1024 * 1024)) {
+        return false;
+    }
+    std::vector<VerificationPromptVersionChoice> received;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(response.data() + lineStart,
+                              effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (!line.empty()) {
+            std::vector<std::string_view> fields;
+            std::size_t fieldStart = 0;
+            for (;;) {
+                const std::size_t separator = line.find('\t', fieldStart);
+                fields.push_back(line.substr(
+                    fieldStart,
+                    separator == std::string_view::npos
+                        ? line.size() - fieldStart
+                        : separator - fieldStart));
+                if (separator == std::string_view::npos) {
+                    break;
+                }
+                fieldStart = separator + 1;
+            }
+            VerificationPromptVersionChoice choice;
+            std::string idText;
+            std::string currentText;
+            if (fields[0] != "W" || fields.size() != 4 ||
+                !decodePercentEncoded(fields[1], idText) ||
+                !decodePercentEncoded(fields[2], choice.version) ||
+                !decodePercentEncoded(fields[3], currentText)) {
+                error = "Lokalne API zwróciło nieprawidłową listę wersji.";
+                return false;
+            }
+            const auto idResult = std::from_chars(
+                idText.data(), idText.data() + idText.size(),
+                choice.versionId);
+            if (idResult.ec != std::errc{} ||
+                idResult.ptr != idText.data() + idText.size() ||
+                choice.versionId == 0 || choice.version.empty()) {
+                error = "Lokalne API zwróciło nieprawidłowe ID wersji.";
+                return false;
+            }
+            choice.current = currentText == "1";
+            received.push_back(std::move(choice));
+        }
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+    choices = std::move(received);
     return true;
 }
 

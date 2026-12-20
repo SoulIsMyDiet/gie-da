@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "CandleHistoryClient.h"
 
@@ -68,7 +69,8 @@ public:
 private:
     enum class ModalMode {
         None,
-        EditPrompt
+        EditPrompt,
+        AssignVersion
     };
 
     /**
@@ -88,7 +90,9 @@ private:
     void openVerificationVersionEditor(const VerificationPromptRow& row);
 
     /**
-     * Przypisuje wersję z zaznaczonego wiersza do jego pary algorytm + AI.
+     * Otwiera okno wyboru wersji promptu dla zaznaczonej pary algorytm + AI.
+     * Lista zawiera wyłącznie wersje tej pary; po zatwierdzeniu wybrana
+     * wersja jest przypisywana, a tabela odświeżana.
      */
     void assignSelectedVersion();
 
@@ -119,6 +123,8 @@ private:
     HWND modalMinorRadio_ = nullptr;
     HWND modalMajorRadio_ = nullptr;
     HWND modalAssignCheck_ = nullptr;
+    HWND modalVersionList_ = nullptr;
+    std::vector<VerificationPromptVersionChoice> modalChoices_;
     std::string promptType_;
     std::wstring title_;
     std::wstring modalTitle_;

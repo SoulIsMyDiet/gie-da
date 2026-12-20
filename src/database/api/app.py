@@ -5444,6 +5444,28 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def fetch_verification_prompt_pair_versions(
+        self, algorithm_id: int, provider_id: str
+    ) -> Any:
+        """Pobiera wersje dostępne dla jednej pary algorytm + dostawca AI.
+
+        Raises:
+            ValueError: Gdy dostawca nie występuje w konfiguracji.
+            LookupError: Gdy algorytm nie istnieje.
+        """
+        self._require_known_provider(provider_id)
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                return VerificationPromptStore.fetch_pair_versions(
+                    cursor, algorithm_id, provider_id
+                )
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     def fetch_verification_prompt_version_content(
         self, version_id: int
     ) -> str | None:
@@ -9684,11 +9706,12 @@ def filtered_candle_report(
 
 @app.get("/api/prompts/verification/registry", response_class=Response)
 def verification_prompt_registry(request: Request) -> Response:
-    """Zwraca wiersze algorytm × dostawca AI × wersja promptu.
+    """Zwraca wiersze algorytm × dostawca AI z aktualnie przypisaną wersją.
 
     Format wiersza (pola zakodowane procentowo, rozdzielone tabulatorem):
     V, id algorytmu, nazwa algorytmu, id dostawcy, nazwa dostawcy,
-    id promptu, id wersji, numer wersji, aktywna (1/0).
+    id promptu, id wersji, numer wersji, przypisana (1/0).
+    Dla pary bez przypisania pola id promptu, id wersji i numer są puste.
     """
     try:
         rows = request.app.state.repository.fetch_verification_prompt_registry()
@@ -9699,22 +9722,98 @@ def verification_prompt_registry(request: Request) -> Response:
         ) from error
     lines = []
     for row in rows:
+        assigned = row.version_id is not None
         values = (
             "V",
             str(row.algorithm_id),
             row.algorithm_name,
             row.provider_id,
             row.provider_label,
-            str(row.prompt_id),
-            str(row.version_id),
-            str(row.version),
-            "1" if row.is_active else "0",
+            str(row.prompt_id) if assigned else "",
+            str(row.version_id) if assigned else "",
+            str(row.version) if assigned else "",
+            "1" if assigned else "0",
         )
         lines.append("\t".join(quote(value, safe="") for value in values))
     return Response(
         content="\n".join(lines),
         media_type="text/tab-separated-values; charset=utf-8",
     )
+
+
+@app.get("/api/prompts/verification/pair-versions", response_class=Response)
+def verification_prompt_pair_versions(
+    algorithm_id: int, provider_id: str, request: Request
+) -> Response:
+    """Zwraca wersje promptu dostępne wyłącznie dla wskazanej pary.
+
+    Wiersz: W, id wersji, numer wersji, bieżąca (1/0); od najnowszej.
+    Ta trasa musi być zadeklarowana przed trasami z {prompt_type}/{prompt_id}.
+    """
+    if algorithm_id < 1:
+        raise HTTPException(status_code=422, detail="Nieprawidłowe ID algorytmu.")
+    try:
+        choices = (
+            request.app.state.repository
+            .fetch_verification_prompt_pair_versions(algorithm_id, provider_id)
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (mysql.connector.Error, AIVerificationError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się pobrać wersji promptu z MySQL.",
+        ) from error
+    lines = [
+        "\t".join(
+            quote(value, safe="")
+            for value in (
+                "W",
+                str(record.version_id),
+                str(record.version),
+                "1" if record.version_id == choices.current_version_id else "0",
+            )
+        )
+        for record in choices.versions
+    ]
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.put(
+    "/api/prompts/verification/assignments",
+    response_class=Response,
+)
+def assign_verification_prompt_version(
+    assignment: VerificationPromptPairAssignmentRequest,
+    request: Request,
+) -> Response:
+    """Zmienia wersję promptu wyłącznie dla jednej pary algorytm + dostawca AI.
+
+    Trasa jest deklarowana przed PUT /api/prompts/{prompt_type}/{prompt_id};
+    w przeciwnym razie FastAPI dopasowałby ją do tamtej i zwrócił HTTP 422
+    (segment "assignments" nie jest liczbą, a w treści brak pola "content").
+    """
+    try:
+        request.app.state.repository.assign_verification_prompt_version(
+            assignment.algorithm_id,
+            assignment.provider_id,
+            assignment.prompt_version_id,
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zmienić przypisania promptu.",
+        ) from error
+    return Response(content="ok", media_type="text/plain")
 
 
 @app.get(
@@ -9898,33 +9997,6 @@ def update_prompt(
             detail="Nie udało się zapisać nowej wersji promptu.",
         ) from error
     return Response(content=str(saved_prompt_id), media_type="text/plain")
-
-
-@app.put(
-    "/api/prompts/verification/assignments",
-    response_class=Response,
-)
-def assign_verification_prompt_version(
-    assignment: VerificationPromptPairAssignmentRequest,
-    request: Request,
-) -> Response:
-    """Zmienia wersję promptu wyłącznie dla jednej pary algorytm + dostawca AI."""
-    try:
-        request.app.state.repository.assign_verification_prompt_version(
-            assignment.algorithm_id,
-            assignment.provider_id,
-            assignment.prompt_version_id,
-        )
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except mysql.connector.Error as error:
-        raise HTTPException(
-            status_code=503,
-            detail="Nie udało się zmienić przypisania promptu.",
-        ) from error
-    return Response(content="ok", media_type="text/plain")
 
 
 @app.get("/api/reports/transactions/options", response_class=Response)

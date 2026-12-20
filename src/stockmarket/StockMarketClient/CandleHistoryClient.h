@@ -95,8 +95,8 @@ struct PromptRegistryAlgorithm {
 };
 
 /**
- * Jeden wiersz rejestru promptów weryfikujących: para algorytm + AI oraz
- * jedna wersja promptu wraz ze znacznikiem, czy jest dla tej pary aktywna.
+ * Jeden wiersz rejestru promptów weryfikujących: para algorytm + AI wraz
+ * z aktualnie przypisaną wersją promptu (brak przypisania: assigned == false).
  */
 struct VerificationPromptRow {
     std::uint64_t algorithmId = 0;
@@ -106,7 +106,16 @@ struct VerificationPromptRow {
     std::uint64_t promptId = 0;
     std::uint64_t versionId = 0;
     std::string version;
-    bool active = false;
+    bool assigned = false;
+};
+
+/**
+ * Wersja promptu dostępna do wyboru dla jednej pary algorytm + AI.
+ */
+struct VerificationPromptVersionChoice {
+    std::uint64_t versionId = 0;
+    std::string version;
+    bool current = false;
 };
 
 /**
@@ -584,6 +593,20 @@ public:
         std::uint64_t algorithmId,
         const std::string& providerId,
         std::string& createdVersion,
+        std::string& error);
+
+    /**
+     * Pobiera wersje promptu dostępne wyłącznie dla jednej pary algorytm + AI.
+     * @param algorithmId ID algorytmu.
+     * @param providerId Techniczne ID dostawcy AI.
+     * @param choices Otrzymuje wersje od najnowszej.
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli lista została pobrana.
+     */
+    static bool fetchVerificationPairVersions(
+        std::uint64_t algorithmId,
+        const std::string& providerId,
+        std::vector<VerificationPromptVersionChoice>& choices,
         std::string& error);
 
     /**
