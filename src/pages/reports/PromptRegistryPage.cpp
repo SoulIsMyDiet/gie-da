@@ -192,8 +192,10 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
             return false;
         }
     }
+    // Front: podwójne buforowanie usuwa migotanie i zacinanie przy przewijaniu.
     ListView_SetExtendedListViewStyle(
-        algorithmList_, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+        algorithmList_,
+        LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     positionControls();
     return true;
 }
