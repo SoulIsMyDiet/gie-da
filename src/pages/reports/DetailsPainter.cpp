@@ -38,12 +38,29 @@ int DetailsPainter::scaled(int baseSize) const {
 }
 
 int DetailsPainter::left() const {
-    return viewport_.left + scaled(12);
+    return viewport_.left + scaled(12) + columnOffset_;
 }
 
 int DetailsPainter::width() const {
+    if (columnWidth_ > 0) {
+        return columnWidth_;
+    }
     return std::max(1, static_cast<int>(viewport_.right - viewport_.left) -
                            2 * scaled(12));
+}
+
+void DetailsPainter::setContentY(int pixels) {
+    contentY_ = std::max(0, pixels);
+}
+
+void DetailsPainter::setColumn(int offsetX, int columnWidth) {
+    columnOffset_ = std::max(0, offsetX);
+    columnWidth_ = std::max(1, columnWidth);
+}
+
+void DetailsPainter::resetColumn() {
+    columnOffset_ = 0;
+    columnWidth_ = 0;
 }
 
 int DetailsPainter::lineHeight() const {

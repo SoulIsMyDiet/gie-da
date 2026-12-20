@@ -247,12 +247,35 @@ void TransactionDetailsPage::draw(HDC deviceContext, RECT& clientArea) const {
         painter.wrappedText(wide, RGB(200, 0, 0), 0, 2000);
     } else {
         using namespace TransactionDetailsSections;
-        drawHeader(painter, details_);
-        drawChart(painter, details_);
-        drawParameters(painter, details_);
-        drawSignal(painter, details_, expanded_);
+        // Mix: na szerokim oknie wykres i statystyki są w lewej kolumnie,
+        // a dane transakcji w prawej; na wąskim sekcje układają się pod sobą.
+        const int gap = painter.scaled(16);
+        const bool twoColumns = painter.width() >= painter.scaled(900);
+        if (twoColumns) {
+            const int leftWidth = (painter.width() - gap) * 40 / 100;
+            const int rightWidth = painter.width() - gap - leftWidth;
+            const int startY = painter.contentY();
+
+            painter.setColumn(0, leftWidth);
+            drawChart(painter, details_, 250);
+            drawPotential(painter, details_);
+            const int leftEndY = painter.contentY();
+
+            painter.setContentY(startY);
+            painter.setColumn(leftWidth + gap, rightWidth);
+            drawHeader(painter, details_);
+            drawParameters(painter, details_);
+            drawSignal(painter, details_, expanded_);
+            painter.setContentY(std::max(leftEndY, painter.contentY()));
+            painter.resetColumn();
+        } else {
+            drawHeader(painter, details_);
+            drawChart(painter, details_);
+            drawParameters(painter, details_);
+            drawSignal(painter, details_, expanded_);
+            drawPotential(painter, details_);
+        }
         drawAIVerification(painter, details_, expanded_);
-        drawPotential(painter, details_);
         drawVariants(painter, details_);
         drawTechnical(painter, details_, expanded_);
     }

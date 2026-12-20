@@ -111,6 +111,19 @@ void drawHeader(DetailsPainter& painter, const TransactionDetails& details) {
     }
 
     painter.grid(
+        {{L"Wynik transakcji (saldo)", resultCell(result)},
+         {L"Wartość na 100 zł", resultCell(details.value("deal_100zl"))},
+         {L"Cena wejścia", plainCell(details.value("open_price"), true)},
+         {L"Cena zamknięcia (wyliczona)", plainCell(closePrice, true)},
+         {L"Take Profit", {widen(orMissing(details.value("take_profit"))),
+                            details.has("take_profit") ? positiveColor
+                                                       : mutedColor, true}},
+         {L"Stop Loss", {widen(orMissing(details.value("stop_loss"))),
+                          details.has("stop_loss") ? negativeColor
+                                                   : mutedColor, true}}},
+        painter.scaled(130));
+    painter.skip(painter.scaled(4));
+    painter.grid(
         {{L"Instrument", plainCell(details.value("product"), true)},
          {L"Kierunek",
           plainCell(Fmt::directionLabel(details.value("direction")), true)},
@@ -122,25 +135,15 @@ void drawHeader(DetailsPainter& painter, const TransactionDetails& details) {
          {L"Zakończenie", plainCell(details.value("closed_text"))},
          {L"Przyczyna zakończenia",
           plainCell(Fmt::exitReasonLabel(details.value("derived_exit_reason")))}},
-        painter.scaled(150));
-    painter.skip(painter.scaled(4));
-    painter.grid(
-        {{L"Wynik transakcji (saldo)", resultCell(result)},
-         {L"Wartość na 100 zł", resultCell(details.value("deal_100zl"))},
-         {L"Cena wejścia", plainCell(details.value("open_price"), true)},
-         {L"Cena zamknięcia (wyliczona)", plainCell(closePrice, true)},
-         {L"Take Profit", {widen(orMissing(details.value("take_profit"))),
-                            details.has("take_profit") ? positiveColor
-                                                       : mutedColor, true}},
-         {L"Stop Loss", {widen(orMissing(details.value("stop_loss"))),
-                          details.has("stop_loss") ? negativeColor
-                                                   : mutedColor, true}}},
-        painter.scaled(150));
+        painter.scaled(130));
 }
 
-void drawChart(DetailsPainter& painter, const TransactionDetails& details) {
+void drawChart(
+    DetailsPainter& painter, const TransactionDetails& details,
+    int chartHeight) {
     painter.sectionTitle(L"Wykres przebiegu transakcji");
-    TransactionChartRenderer::draw(painter, details, painter.scaled(300));
+    TransactionChartRenderer::draw(
+        painter, details, painter.scaled(chartHeight));
     painter.skip(painter.scaled(3));
 
     std::size_t withBidAsk = 0;
@@ -182,7 +185,7 @@ void drawParameters(
          {L"Czas do TP/SL", plainCell(candles(details.value("time_to_close_candles")))},
          {L"Tryb", plainCell(details.value("mode"))},
          {L"Weryfikator", plainCell(details.value("verifier_id"))}},
-        painter.scaled(170));
+        painter.scaled(130));
     if (unit.empty()) {
         painter.textLine(
             {L"Brak przelicznika jednostek dla tego instrumentu – odległości "
@@ -207,7 +210,7 @@ void drawSignal(
          {L"Cena zamknięcia świecy sygnału", plainCell(details.value("signal_close_text"))},
          {L"Liczba świec sygnału", plainCell(details.value("signal_candles_count"))},
          {L"Decyzja AI zapisana przy sygnale", plainCell(details.value("signal_ai_decision"))}},
-        painter.scaled(170));
+        painter.scaled(130));
 
     if (details.has("signal_parameters") &&
         drawToggle(painter, expanded, "params", L"Parametry wskaźników (JSON)")) {

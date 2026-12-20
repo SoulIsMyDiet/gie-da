@@ -17,8 +17,13 @@ namespace TransactionDetailsSections {
 /** A. Nagłówek: identyfikatory, czasy, status i najważniejsze wartości. */
 void drawHeader(DetailsPainter& painter, const TransactionDetails& details);
 
-/** B. Wykres przebiegu transakcji. */
-void drawChart(DetailsPainter& painter, const TransactionDetails& details);
+/**
+ * B. Wykres przebiegu transakcji.
+ * @param chartHeight Wysokość wykresu w pikselach bazowych (przed skalowaniem).
+ */
+void drawChart(
+    DetailsPainter& painter, const TransactionDetails& details,
+    int chartHeight = 300);
 
 /** C. Parametry transakcji i TP/SL. */
 void drawParameters(

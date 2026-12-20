@@ -71,6 +71,19 @@ public:
     /** Przesuwa pozycję w dół o podaną liczbę pikseli. */
     void skip(int pixels);
 
+    /** Ustawia bezwzględną pozycję pionową (względem początku zawartości). */
+    void setContentY(int pixels);
+
+    /**
+     * Zawęża rysowanie do kolumny (układ dwukolumnowy).
+     * @param offsetX Przesunięcie lewego brzegu kolumny względem zawartości.
+     * @param columnWidth Szerokość kolumny w pikselach (> 0).
+     */
+    void setColumn(int offsetX, int columnWidth);
+
+    /** Przywraca pełną szerokość zawartości. */
+    void resetColumn();
+
     /** @return Skalowany odstęp bazowy (piksele). */
     int scaled(int baseSize) const;
 
@@ -139,4 +152,6 @@ private:
     std::vector<TransactionDetailsHitRegion>& hits_;
     int contentY_ = 0;
     int lineHeight_ = 0;
+    int columnOffset_ = 0;
+    int columnWidth_ = 0;  // 0 = pełna szerokość
 };
