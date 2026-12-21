@@ -151,6 +151,26 @@ def pending_proposals(request: Request) -> dict:
         raise _database_error("odczytać propozycji") from error
 
 
+@router.get("/proposals/pending/table", response_class=Response)
+def pending_proposals_table(request: Request) -> Response:
+    """Zwraca niepokazane propozycje w TSV wraz z kwotą domyślną filtra."""
+    try:
+        proposals = request.app.state.real_trade_proposals.list_unpresented()
+        amounts = {
+            row["id"]: row["default_amount_pln"]
+            for row in request.app.state.real_trade_filters.list_filters()
+        }
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać propozycji") from error
+    return Response(
+        content="\n".join(
+            encode_proposal_row(row, amounts.get(row["filter_id"]))
+            for row in proposals
+        ),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
 @router.get("/proposals/{proposal_id}")
 def get_proposal(proposal_id: int, request: Request) -> dict:
     """Zwraca jedną propozycję albo 404."""

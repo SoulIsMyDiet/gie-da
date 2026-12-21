@@ -3,6 +3,7 @@
 
 #include "RealTradeFilterEditorDialog.h"
 #include "TextConversion.h"
+#include "AmountParser.h"
 #include "../WindowScale.h"
 
 #include <algorithm>
@@ -70,38 +71,6 @@ HWND createChild(
             reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
     }
     return control;
-}
-
-/**
- * Sprawdza kwotę w PLN (maks. 2 miejsca po przecinku, od 0,01 do 1 000 000).
- * @param text Tekst z pola, z przecinkiem lub kropką.
- * @param normalized Otrzymuje kwotę z kropką dziesiętną.
- * @return true, jeśli kwota jest poprawna.
- */
-bool normalizeAmount(const std::string& text, std::string& normalized) {
-    std::string value = text;
-    std::replace(value.begin(), value.end(), ',', '.');
-    const std::size_t dot = value.find('.');
-    const std::size_t decimals =
-        dot == std::string::npos ? 0 : value.size() - dot - 1;
-    const bool shapeOk = !value.empty() && decimals <= 2 &&
-        value.find('.', dot == std::string::npos ? 0 : dot + 1) ==
-            std::string::npos &&
-        std::all_of(value.begin(), value.end(), [](char character) {
-            return (character >= '0' && character <= '9') || character == '.';
-        }) &&
-        value != ".";
-    if (!shapeOk) {
-        return false;
-    }
-    double amount = 0.0;
-    const auto result =
-        std::from_chars(value.data(), value.data() + value.size(), amount);
-    if (result.ec != std::errc{} || amount < 0.01 || amount > 1000000.0) {
-        return false;
-    }
-    normalized = value;
-    return true;
 }
 
 } // namespace
@@ -346,7 +315,7 @@ bool RealTradeFilterEditorDialog::applyForm() {
         return false;
     }
     std::string amount;
-    if (!normalizeAmount(TextConversion::readControlText(amountEdit_), amount)) {
+    if (!AmountParser::normalizePln(TextConversion::readControlText(amountEdit_), amount)) {
         MessageBoxW(
             window_,
             L"Kwota musi być dodatnia, maksymalnie z dwoma miejscami po "

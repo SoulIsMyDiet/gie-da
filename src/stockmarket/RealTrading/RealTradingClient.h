@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "RealTradeFilter.h"
+#include "RealTradeProposal.h"
 
 /**
  * Klient lokalnego API modułu rzeczywistego handlu (Backend).
@@ -40,4 +41,33 @@ public:
      */
     static bool setFilterActive(
         std::uint64_t filterId, bool active, std::string& error);
+
+    /**
+     * Pobiera propozycje, których okno nie zostało jeszcze pokazane.
+     * @param proposals Otrzymuje propozycje od najstarszej.
+     * @param error Otrzymuje opis błędu po stronie API lub transportu.
+     * @return true, jeśli odpowiedź API była w całości poprawna.
+     */
+    static bool fetchPendingProposals(
+        std::vector<RealTradeProposal>& proposals, std::string& error);
+
+    /**
+     * Zapisuje, że okno propozycji zostało pokazane (tylko raz na propozycję).
+     * @param proposalId Identyfikator propozycji.
+     * @param error Otrzymuje komunikat API (np. 409 – już pokazana).
+     * @return true, jeśli API zmieniło stan propozycji.
+     */
+    static bool markProposalPresented(
+        std::uint64_t proposalId, std::string& error);
+
+    /**
+     * Zapisuje odrzucenie propozycji; żadne zlecenie nie powstaje.
+     * @param proposalId Identyfikator propozycji.
+     * @param note Opcjonalna notatka (np. powód), może być pusta.
+     * @param error Otrzymuje opis błędu.
+     * @return true, jeśli API zapisało odrzucenie.
+     */
+    static bool declineProposal(
+        std::uint64_t proposalId, const std::string& note,
+        std::string& error);
 };

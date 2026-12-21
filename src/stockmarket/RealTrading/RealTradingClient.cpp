@@ -4,6 +4,7 @@
 
 #include "RealTradingClient.h"
 #include "RealTradeFilterCodec.h"
+#include "RealTradeProposalCodec.h"
 
 #include <string_view>
 
@@ -173,4 +174,46 @@ bool RealTradingClient::setFilterActive(
             L"/active",
         active ? "{\"active\":true}" : "{\"active\":false}", 200, response,
         error);
+}
+
+bool RealTradingClient::fetchPendingProposals(
+    std::vector<RealTradeProposal>& proposals, std::string& error) {
+    std::string response;
+    if (!callApi(
+            L"GET", L"/api/real-trading/proposals/pending/table", "", 200,
+            response, error)) {
+        proposals.clear();
+        return false;
+    }
+    return RealTradeProposalCodec::parseProposalTable(
+        response, proposals, error);
+}
+
+bool RealTradingClient::markProposalPresented(
+    std::uint64_t proposalId, std::string& error) {
+    std::string response;
+    return callApi(
+        L"POST",
+        L"/api/real-trading/proposals/" + std::to_wstring(proposalId) +
+            L"/presented",
+        "", 200, response, error);
+}
+
+bool RealTradingClient::declineProposal(
+    std::uint64_t proposalId, const std::string& note, std::string& error) {
+    std::string response;
+    std::string body = "{\"note\":";
+    if (note.empty()) {
+        body += "null";
+    } else {
+        // Notatka jest budowana przez kodek JSON, aby znaki specjalne
+        // nie zepsuły treści żądania.
+        body += RealTradeFilterCodec::quoteJsonString(note);
+    }
+    body += "}";
+    return callApi(
+        L"POST",
+        L"/api/real-trading/proposals/" + std::to_wstring(proposalId) +
+            L"/decline",
+        body, 200, response, error);
 }

@@ -20,6 +20,8 @@ namespace {
 
 constexpr wchar_t windowClassName[] = L"SignalReportWindow";
 constexpr UINT candleUpdateMessage = WM_APP + 1;
+// WM_APP + 2 jest zajęty przez status IBKR.
+constexpr UINT realTradeProposalMessage = WM_APP + 3;
 constexpr int reportsButtonId = 1001;
 constexpr int candleGapsButtonId = 1002;
 constexpr int signalsButtonId = 1003;
@@ -127,6 +129,15 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
 
     ShowWindow(handle_, showCommand_);
     UpdateWindow(handle_);
+    // Backend: wysyłka zleceń i kwotowania pojawią się wraz z klientem IBKR;
+    // na razie okno pokazuje brak danych i blokuje zgodę.
+    if (!proposalCoordinator_.start(
+            instance_, handle_, realTradeProposalMessage,
+            [](const std::string&) { return LiveQuote{}; },
+            ApprovalHandler{})) {
+        ErrorLogger::warning(
+            "Powiadomienia o propozycjach rzeczywistych transakcji są wyłączone.");
+    }
     return true;
 }
 
@@ -367,6 +378,9 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 return TRUE;
             }
             break;
+        case realTradeProposalMessage:
+            proposalCoordinator_.onProposalsArrived();
+            return 0;
         case candleUpdateMessage:
             if (currentViewId() == 0) {
                 InvalidateRect(handle_, nullptr, TRUE);
@@ -954,6 +968,7 @@ void MainWindow::onPaint() {
  * Zatrzymuje zadania w tle i kończy pętlę komunikatów Windows.
  */
 void MainWindow::onDestroy() {
+    proposalCoordinator_.stop();
     todoScheduler_.stop();
 #ifdef ENABLE_IBKR_TWS_API
     ibkrClient_.setStatusChangedCallback({});

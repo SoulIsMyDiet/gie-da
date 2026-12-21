@@ -6,7 +6,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <atomic>
 #include <cstring>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -93,4 +96,26 @@ bool AudioSignal::playSignalSaved() {
     }
 
     return playBeeps(2, 1000.0, 120, 100);
+}
+
+/**
+ * Odtwarza dwa piknięcia propozycji transakcji w osobnym wątku.
+ */
+bool AudioSignal::playTradeProposal() {
+    static std::atomic_flag playing = ATOMIC_FLAG_INIT;
+    if (playing.test_and_set()) {
+        // Poprzedni dźwięk jeszcze trwa; kolejny nic nie wnosi.
+        return true;
+    }
+    try {
+        std::thread([] {
+            playBeeps(2, 1000.0, 120, 100);
+            playing.clear();
+        }).detach();
+    } catch (const std::system_error&) {
+        // Nie udało się utworzyć wątku – zwalniamy blokadę i zgłaszamy błąd.
+        playing.clear();
+        return false;
+    }
+    return true;
 }

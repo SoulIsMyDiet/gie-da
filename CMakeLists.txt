@@ -76,9 +76,16 @@ add_executable(gieda WIN32
     src/pages/reports/TransactionReportDialog.cpp
     src/pages/reports/PromptRegistryPage.cpp
     src/pages/realtrading/RealTradingPage.cpp
+    src/pages/realtrading/RealTradeProposalDialog.cpp
+    src/pages/realtrading/RealTradeProposalCoordinator.cpp
     src/pages/realtrading/RealTradeFilterEditorDialog.cpp
     src/stockmarket/RealTrading/RealTradingClient.cpp
     src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
+    src/stockmarket/RealTrading/TsvText.cpp
+    src/stockmarket/RealTrading/AmountParser.cpp
+    src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
+    src/stockmarket/RealTrading/RealTradeProposalQueue.cpp
+    src/stockmarket/RealTrading/TradePriceCalculator.cpp
     src/stockmarket/StockPriceMonitor.cpp
     src/stockmarket/CandlePromptContextBuilder.cpp
     src/pages/MainWindow/MainWindowDisplay.cpp
@@ -157,6 +164,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     add_executable(real_trade_filter_codec_tests
+        src/stockmarket/RealTrading/TsvText.cpp
         src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
         src/stockmarket/RealTrading/tests/RealTradeFilterCodecTests.cpp
     )
@@ -176,6 +184,29 @@ if(BUILD_TESTING)
         COMMAND real_trade_filter_codec_tests
     )
 
+    add_executable(trade_proposal_tests
+        src/stockmarket/RealTrading/TsvText.cpp
+        src/stockmarket/RealTrading/AmountParser.cpp
+        src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
+        src/stockmarket/RealTrading/RealTradeProposalQueue.cpp
+        src/stockmarket/RealTrading/TradePriceCalculator.cpp
+        src/stockmarket/RealTrading/tests/TradeProposalTests.cpp
+    )
+    set_property(
+        TARGET trade_proposal_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(trade_proposal_tests PRIVATE
+        src/stockmarket/RealTrading
+    )
+    target_link_options(trade_proposal_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME trade_proposal_tests
+        COMMAND trade_proposal_tests
+    )
     add_executable(grok45_signal_generator_tests
         src/algorithms/Grok-45/EURUSD/SignalGenerator.cpp
         src/algorithms/Grok-45/EURUSD/tests/SignalGeneratorTests.cpp

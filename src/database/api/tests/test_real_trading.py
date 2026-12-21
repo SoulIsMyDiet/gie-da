@@ -164,3 +164,19 @@ def test_encode_filter_row_koduje_separatory():
         '3\t1\t300\t10.00\tA%7Cb%3Bc\t'
         'product=GER30|a%7Cb;ai_decision=buy'
     )
+
+
+def test_encode_proposal_row_brak_danych_to_pusty_tekst():
+    from real_trading.proposal_encoding import (
+        PROPOSAL_TSV_COLUMNS, encode_proposal_row,
+    )
+
+    proposal = {column: "1" for column in PROPOSAL_TSV_COLUMNS}
+    proposal.update(
+        amount_pln=None, ai_name=None, algorithm_name="A\tB",
+    )
+    fields = encode_proposal_row(proposal, "10.00").split("\t")
+    assert len(fields) == len(PROPOSAL_TSV_COLUMNS)
+    assert fields[PROPOSAL_TSV_COLUMNS.index("amount_pln")] == "10.00"
+    assert fields[PROPOSAL_TSV_COLUMNS.index("ai_name")] == ""
+    assert fields[PROPOSAL_TSV_COLUMNS.index("algorithm_name")] == "A%09B"

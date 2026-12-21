@@ -32,6 +32,13 @@ public:
     static std::string buildFilterJson(const RealTradeFilter& filter);
 
     /**
+     * Zamienia tekst na literał JSON (w cudzysłowie, z ucieczkami).
+     * @param text Tekst UTF-8.
+     * @return Literał JSON gotowy do wstawienia w treść żądania.
+     */
+    static std::string quoteJsonString(const std::string& text);
+
+    /**
      * Wyciąga czytelny opis błędu z odpowiedzi FastAPI ({"detail": ...}).
      * @param responseBody Treść odpowiedzi z błędem.
      * @return Opis błędu albo pusty tekst, gdy nie da się go odczytać.
