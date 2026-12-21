@@ -42,6 +42,22 @@ from transaction_report_catalog import (  # noqa: E402
 )
 from transaction_report_pdf import MissingReportFontError  # noqa: E402
 from transaction_report_service import TransactionExportService  # noqa: E402
+from real_trading.filter_repository import (  # noqa: E402
+    RealTradeFilterRepository,
+)
+from real_trading.proposal_matcher import (  # noqa: E402
+    RealTradeProposalMatcher,
+)
+from real_trading.proposal_repository import (  # noqa: E402
+    RealTradeProposalRepository,
+)
+from real_trading.proposal_worker import (  # noqa: E402
+    RealTradeProposalWorker,
+)
+from real_trading.routes import router as real_trading_router  # noqa: E402
+from real_trading.schema import (  # noqa: E402
+    initialize_schema as initialize_real_trading_schema,
+)
 from transaction_pip_distance import (  # noqa: E402
     TP_SL_DISTANCE_COLUMN_KEY,
     TP_SL_DISTANCE_RAW_SQL,
@@ -1722,6 +1738,7 @@ class MarketDataRepository:
                 self._migrate_signal_enum(cursor)
                 self._migrate_signal_source_timestamp(cursor)
                 self._initialize_ai_verification_schema(cursor)
+                initialize_real_trading_schema(cursor)
                 self._initialize_candle_strategy_batch_schema(cursor)
                 cursor.execute(
                     """
@@ -6987,6 +7004,35 @@ async def lifespan(application: FastAPI):
     application.state.todo_repository = TodoRepository(
         repository.database_settings
     )
+    # Backend: moduł rzeczywistego handlu współdzieli filtry z widokiem Transakcje.
+    def build_real_trade_conditions(
+        filters: dict[str, list[str]],
+    ) -> tuple[list[str], list[Any]]:
+        """Zamienia filtry na warunki SQL tymi samymi regułami co raport."""
+        return build_transaction_filter_conditions(
+            filters,
+            column_definitions=TRANSACTION_REPORT_COLUMNS,
+            static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
+            expression_for=_transaction_report_expression,
+            legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
+        )
+
+    real_trade_filters = RealTradeFilterRepository(
+        repository.database_settings,
+        lambda filters: build_real_trade_conditions(filters),
+    )
+    application.state.real_trade_filters = real_trade_filters
+    application.state.real_trade_proposals = RealTradeProposalRepository(
+        repository.database_settings
+    )
+    real_trade_worker = RealTradeProposalWorker(
+        RealTradeProposalMatcher(
+            repository.database_settings,
+            real_trade_filters,
+            build_report_from_clause(ORIGINAL_VARIANT),
+            build_real_trade_conditions,
+        )
+    )
     
     # Backend - Pobieranie brakujących świec dla wszystkich monitorowanych symboli z retry
     monitored_symbols = get_monitored_symbols()
@@ -7036,6 +7082,7 @@ async def lifespan(application: FastAPI):
     worker_started = False
     ai_verification_worker_started = False
     ibkr_freshness_monitor_started = False
+    real_trade_worker_started = False
     try:
         if worker is not None:
             worker.start()
@@ -7044,8 +7091,12 @@ async def lifespan(application: FastAPI):
         ai_verification_worker_started = True
         ibkr_freshness_monitor.start()
         ibkr_freshness_monitor_started = True
+        real_trade_worker.start()
+        real_trade_worker_started = True
         yield
     finally:
+        if real_trade_worker_started:
+            real_trade_worker.stop()
         if ibkr_freshness_monitor_started:
             ibkr_freshness_monitor.stop()
         if worker_started and worker is not None:
@@ -7055,6 +7106,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="gie-da market data API", lifespan=lifespan)
+app.include_router(real_trading_router)
 
 
 class TodoTitleRequest(BaseModel):

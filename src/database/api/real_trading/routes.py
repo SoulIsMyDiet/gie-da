@@ -1,0 +1,229 @@
+"""Endpointy API modułu rzeczywistego handlu (filtry i propozycje)."""
+
+# Backend
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Dict, List, Optional
+
+import mysql.connector
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from real_trading.filter_repository import (
+    FilterNameConflictError,
+    FilterNotFoundError,
+)
+
+router = APIRouter(prefix="/api/real-trading")
+
+
+class FilterRequest(BaseModel):
+    """Dane filtra przesyłane przez widok „Rzeczywisty handel”."""
+
+    name: str = Field(min_length=1, max_length=100)
+    filters: Dict[str, List[str]] = Field(default_factory=dict)
+    max_signal_age_seconds: int = Field(default=300, ge=30, le=3600)
+    default_amount_pln: Decimal = Field(default=Decimal("10"), gt=0)
+    is_active: bool = False
+
+
+class ActiveRequest(BaseModel):
+    """Żądanie włączenia lub wyłączenia filtra."""
+
+    active: bool
+
+
+class AmountRequest(BaseModel):
+    """Kwota przeznaczona na transakcję, w PLN."""
+
+    amount_pln: Decimal = Field(gt=0, le=Decimal("1000000"))
+
+
+class NoteRequest(BaseModel):
+    """Opcjonalna notatka do decyzji."""
+
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class EventRequest(BaseModel):
+    """Zdarzenie zgłoszone przez klienta (np. odpowiedź IBKR)."""
+
+    event_type: str = Field(min_length=1, max_length=64)
+    details: Optional[str] = Field(default=None, max_length=4000)
+    proposal_id: Optional[int] = Field(default=None, ge=1)
+    order_id: Optional[int] = Field(default=None, ge=1)
+
+
+def _database_error(action: str) -> HTTPException:
+    """Zwraca jednolity błąd 503 dla awarii bazy."""
+    return HTTPException(
+        status_code=503, detail=f"Nie można {action}: błąd bazy danych."
+    )
+
+
+@router.get("/filters")
+def list_filters(request: Request) -> dict:
+    """Zwraca wszystkie filtry rzeczywistego handlu."""
+    try:
+        return {"filters": request.app.state.real_trade_filters.list_filters()}
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać filtrów") from error
+
+
+@router.post("/filters", status_code=201)
+def create_filter(payload: FilterRequest, request: Request) -> dict:
+    """Tworzy filtr; 422 – błędne kryteria, 409 – zajęta nazwa."""
+    try:
+        filter_id = request.app.state.real_trade_filters.create_filter(
+            payload.name, payload.filters, payload.max_signal_age_seconds,
+            payload.default_amount_pln, payload.is_active,
+        )
+    except FilterNameConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać filtra") from error
+    return {"id": filter_id}
+
+
+@router.put("/filters/{filter_id}")
+def update_filter(
+    filter_id: int, payload: FilterRequest, request: Request
+) -> dict:
+    """Edytuje filtr; aktywność zmienia się osobnym endpointem."""
+    try:
+        request.app.state.real_trade_filters.update_filter(
+            filter_id, payload.name, payload.filters,
+            payload.max_signal_age_seconds, payload.default_amount_pln,
+        )
+    except FilterNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except FilterNameConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać filtra") from error
+    return {"updated": True}
+
+
+@router.post("/filters/{filter_id}/active")
+def set_filter_active(
+    filter_id: int, payload: ActiveRequest, request: Request
+) -> dict:
+    """Aktywuje lub dezaktywuje filtr (aktywacja obejmuje tylko nowe sygnały)."""
+    try:
+        request.app.state.real_trade_filters.set_active(
+            filter_id, payload.active
+        )
+    except FilterNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise _database_error("zmienić stanu filtra") from error
+    return {"active": payload.active}
+
+
+@router.get("/proposals/pending")
+def pending_proposals(request: Request) -> dict:
+    """Zwraca propozycje, których okno nie zostało jeszcze pokazane."""
+    try:
+        return {
+            "proposals":
+                request.app.state.real_trade_proposals.list_unpresented()
+        }
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać propozycji") from error
+
+
+@router.get("/proposals/{proposal_id}")
+def get_proposal(proposal_id: int, request: Request) -> dict:
+    """Zwraca jedną propozycję albo 404."""
+    try:
+        proposal = request.app.state.real_trade_proposals.get(proposal_id)
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać propozycji") from error
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Propozycja nie istnieje.")
+    return proposal
+
+
+def _require_transition(changed: bool, message: str) -> dict:
+    """Zamienia nieudaną zmianę stanu na błąd 409."""
+    if not changed:
+        raise HTTPException(status_code=409, detail=message)
+    return {"ok": True}
+
+
+@router.post("/proposals/{proposal_id}/presented")
+def mark_presented(proposal_id: int, request: Request) -> dict:
+    """Potwierdza pokazanie okna; 409, gdy propozycja była już obsłużona."""
+    try:
+        changed = request.app.state.real_trade_proposals.mark_presented(
+            proposal_id
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać stanu propozycji") from error
+    return _require_transition(
+        changed, "Propozycja została już pokazana lub straciła ważność."
+    )
+
+
+@router.post("/proposals/{proposal_id}/decline")
+def decline_proposal(
+    proposal_id: int, payload: NoteRequest, request: Request
+) -> dict:
+    """Zapisuje odrzucenie propozycji; żadne zlecenie nie powstaje."""
+    try:
+        changed = request.app.state.real_trade_proposals.decline(
+            proposal_id, payload.note
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać odrzucenia") from error
+    return _require_transition(
+        changed, "Propozycja nie oczekuje już na decyzję."
+    )
+
+
+@router.post("/proposals/{proposal_id}/claim")
+def claim_proposal(
+    proposal_id: int, payload: AmountRequest, request: Request
+) -> dict:
+    """Blokuje propozycję do zatwierdzenia (ochrona przed duplikatem)."""
+    try:
+        changed = request.app.state.real_trade_proposals.claim_for_approval(
+            proposal_id, payload.amount_pln
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zablokować propozycji") from error
+    return _require_transition(
+        changed, "Propozycja wygasła albo została już zatwierdzona."
+    )
+
+
+@router.post("/proposals/{proposal_id}/finish")
+def finish_proposal(
+    proposal_id: int, ordered: bool, payload: NoteRequest, request: Request
+) -> dict:
+    """Kończy zatwierdzanie jako ``ordered`` lub ``rejected``."""
+    try:
+        changed = request.app.state.real_trade_proposals.finish_approval(
+            proposal_id, ordered, payload.note
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zakończyć zatwierdzania") from error
+    return _require_transition(changed, "Propozycja nie jest zatwierdzana.")
+
+
+@router.post("/events", status_code=201)
+def record_event(payload: EventRequest, request: Request) -> dict:
+    """Zapisuje zdarzenie klienta w dzienniku (bez haseł i kodów)."""
+    try:
+        request.app.state.real_trade_proposals.record_event(
+            payload.event_type, payload.details, payload.proposal_id,
+            payload.order_id,
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać zdarzenia") from error
+    return {"ok": True}

@@ -49,6 +49,7 @@ COPY database/api/transaction_report_service.py ./transaction_report_service.py
 COPY database/api/transaction_pip_distance.py ./transaction_pip_distance.py
 COPY database/api/transaction_details_repository.py ./transaction_details_repository.py
 COPY database/api/transaction_details_serializer.py ./transaction_details_serializer.py
+COPY database/api/real_trading/ ./real_trading/
 COPY algorithms/Chat-gpt6/EURUSD/ ./algorithm/
 COPY algorithms/Grok-45/EURUSD/EURUSDStrategyV2.py ./grok_algorithm/
 COPY algorithms/Claude-sonnet55/EURUSD/ ./claude_eurusd_algorithm/

@@ -1,0 +1,152 @@
+"""Testy logiki modułu rzeczywistego handlu (bez prawdziwej bazy danych)."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from real_trading.filter_repository import (  # noqa: E402
+    RealTradeFilterRepository,
+)
+from real_trading.proposal_matcher import (  # noqa: E402
+    RealTradeProposalMatcher,
+    compute_level_distances,
+)
+from real_trading.proposal_repository import (  # noqa: E402
+    RealTradeProposalRepository,
+)
+
+
+def _fake_cursor_scope(cursor):
+    """Zwraca zamiennik ``database_cursor`` oddający podany kursor."""
+
+    @contextmanager
+    def scope(_settings):
+        yield MagicMock(), cursor
+
+    return scope
+
+
+def test_distances_long_and_short():
+    assert compute_level_distances(
+        "long", Decimal("100"), Decimal("102"), Decimal("99")
+    ) == (Decimal("2"), Decimal("1"))
+    assert compute_level_distances(
+        "short", Decimal("100"), Decimal("98"), Decimal("101")
+    ) == (Decimal("2"), Decimal("1"))
+
+
+def test_distances_wrong_side_are_not_positive():
+    tp, sl = compute_level_distances(
+        "long", Decimal("100"), Decimal("99"), Decimal("101")
+    )
+    assert tp < 0 and sl < 0
+
+
+def test_distances_unknown_direction():
+    with pytest.raises(ValueError):
+        compute_level_distances("none", Decimal(1), Decimal(1), Decimal(1))
+
+
+def _candidate(direction="long", take_profit="102", stop_loss="99"):
+    return (
+        7, 70, "GER30", direction, "Algo", "2026-01-01 10:00:00", "100",
+        take_profit, stop_loss, "AI", "accept", 1, 2,
+    )
+
+
+def test_insert_valid_proposal_logs_event():
+    cursor = MagicMock(rowcount=1, lastrowid=5)
+    created = RealTradeProposalMatcher._insert_proposal(
+        cursor, {"id": 1, "default_amount_pln": "10",
+                 "max_signal_age_seconds": 300}, _candidate()
+    )
+    assert created is True
+    insert_values = cursor.execute.call_args_list[0][0][1]
+    assert insert_values[3] == "proposed"
+    assert insert_values[9] == "1.2"
+    assert cursor.execute.call_count == 2
+
+
+def test_insert_invalid_levels_is_rejected():
+    cursor = MagicMock(rowcount=1, lastrowid=5)
+    RealTradeProposalMatcher._insert_proposal(
+        cursor, {"id": 1, "default_amount_pln": "10",
+                 "max_signal_age_seconds": 300},
+        _candidate(take_profit="99", stop_loss="101"),
+    )
+    assert cursor.execute.call_args_list[0][0][1][3] == "rejected"
+
+
+def test_duplicate_signal_creates_nothing():
+    cursor = MagicMock(rowcount=0)
+    created = RealTradeProposalMatcher._insert_proposal(
+        cursor, {"id": 1, "default_amount_pln": "10",
+                 "max_signal_age_seconds": 300}, _candidate()
+    )
+    assert created is False
+    assert cursor.execute.call_count == 1
+
+
+def test_query_uses_baseline_age_and_filter_values():
+    cursor = MagicMock(rowcount=0)
+    cursor.fetchall.return_value = []
+    matcher = RealTradeProposalMatcher(
+        {}, MagicMock(), "FROM signals AS s",
+        lambda filters: (["s.product IN (%s)"], ["GER30"]),
+    )
+    active_filter = {"id": 1, "baseline_signal_id": 500,
+                     "max_signal_age_seconds": 120,
+                     "default_amount_pln": "10",
+                     "filters": {"product": ["GER30"]}}
+    with patch("real_trading.proposal_matcher.database_cursor",
+               _fake_cursor_scope(cursor)):
+        matcher._create_for_filter(active_filter, ["s.product IN (%s)"],
+                                   ["GER30"])
+    sql, values = cursor.execute.call_args[0]
+    assert "s.id > %s" in sql and "NOT EXISTS" in sql
+    assert values[:3] == (500, 120, "GER30")
+
+
+def test_empty_filter_is_rejected():
+    repository = RealTradeFilterRepository({}, lambda filters: None)
+    with pytest.raises(ValueError):
+        repository._prepare_filters({"product": []})
+
+
+def test_invalid_filter_value_is_rejected_by_shared_validator():
+    def validator(_filters):
+        raise ValueError("Nieprawidłowa wartość filtra: product.")
+
+    repository = RealTradeFilterRepository({}, validator)
+    with pytest.raises(ValueError):
+        repository._prepare_filters({"product": ["X"]})
+
+
+def test_settings_validation():
+    validate = RealTradeFilterRepository._validate_settings
+    assert validate(" Nazwa ", 300, Decimal("10")) == "Nazwa"
+    with pytest.raises(ValueError):
+        validate("", 300, Decimal("10"))
+    with pytest.raises(ValueError):
+        validate("A", 5, Decimal("10"))
+    with pytest.raises(ValueError):
+        validate("A", 300, Decimal("0"))
+
+
+def test_second_claim_is_refused():
+    cursor = MagicMock()
+    cursor.rowcount = 1
+    repository = RealTradeProposalRepository({})
+    with patch("real_trading.proposal_repository.database_cursor",
+               _fake_cursor_scope(cursor)):
+        assert repository.claim_for_approval(1, Decimal("10")) is True
+        cursor.rowcount = 0
+        assert repository.claim_for_approval(1, Decimal("10")) is False
