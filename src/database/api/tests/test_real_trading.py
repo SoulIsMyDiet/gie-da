@@ -150,3 +150,17 @@ def test_second_claim_is_refused():
         assert repository.claim_for_approval(1, Decimal("10")) is True
         cursor.rowcount = 0
         assert repository.claim_for_approval(1, Decimal("10")) is False
+
+
+def test_encode_filter_row_koduje_separatory():
+    from real_trading.filter_encoding import encode_filter_row
+
+    line = encode_filter_row({
+        'id': 3, 'is_active': True, 'max_signal_age_seconds': 300,
+        'default_amount_pln': '10.00', 'name': 'A|b;c',
+        'filters': {'product': ['GER30', 'a|b'], 'ai_decision': ['buy']},
+    })
+    assert line == (
+        '3\t1\t300\t10.00\tA%7Cb%3Bc\t'
+        'product=GER30|a%7Cb;ai_decision=buy'
+    )

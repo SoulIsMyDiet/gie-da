@@ -7,9 +7,10 @@ from decimal import Decimal
 from typing import Dict, List, Optional
 
 import mysql.connector
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from real_trading.filter_encoding import encode_filter_row
 from real_trading.filter_repository import (
     FilterNameConflictError,
     FilterNotFoundError,
@@ -69,6 +70,19 @@ def list_filters(request: Request) -> dict:
         return {"filters": request.app.state.real_trade_filters.list_filters()}
     except mysql.connector.Error as error:
         raise _database_error("odczytać filtrów") from error
+
+
+@router.get("/filters/table", response_class=Response)
+def filters_table(request: Request) -> Response:
+    """Zwraca filtry w TSV (format wygodny dla klienta C++ bez parsera JSON)."""
+    try:
+        rows = request.app.state.real_trade_filters.list_filters()
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać filtrów") from error
+    return Response(
+        content="\n".join(encode_filter_row(row) for row in rows),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
 
 
 @router.post("/filters", status_code=201)

@@ -75,6 +75,10 @@ add_executable(gieda WIN32
     src/stockmarket/StockMarketClient/TransactionDetailsParser.cpp
     src/pages/reports/TransactionReportDialog.cpp
     src/pages/reports/PromptRegistryPage.cpp
+    src/pages/realtrading/RealTradingPage.cpp
+    src/pages/realtrading/RealTradeFilterEditorDialog.cpp
+    src/stockmarket/RealTrading/RealTradingClient.cpp
+    src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
     src/stockmarket/StockPriceMonitor.cpp
     src/stockmarket/CandlePromptContextBuilder.cpp
     src/pages/MainWindow/MainWindowDisplay.cpp
@@ -95,6 +99,8 @@ add_executable(gieda WIN32
 )
 set_property(TARGET gieda PROPERTY CXX_SCAN_FOR_MODULES OFF)
 target_include_directories(gieda PRIVATE
+    src/pages/realtrading
+    src/stockmarket/RealTrading
     src/stockmarket
     src/pages/MainWindow
     src/pages/reports
@@ -116,6 +122,8 @@ if(ENABLE_IBKR_TWS_API)
     )
     target_compile_definitions(gieda PRIVATE ENABLE_IBKR_TWS_API)
     target_include_directories(gieda PRIVATE
+    src/pages/realtrading
+    src/stockmarket/RealTrading
         src/stockmarket/IBKR
         "${IBKR_TWS_API_ROOT}/source/cppclient/client"
     )
@@ -148,6 +156,26 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(real_trade_filter_codec_tests
+        src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
+        src/stockmarket/RealTrading/tests/RealTradeFilterCodecTests.cpp
+    )
+    set_property(
+        TARGET real_trade_filter_codec_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(real_trade_filter_codec_tests PRIVATE
+        src/stockmarket/RealTrading
+    )
+    target_link_options(real_trade_filter_codec_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME real_trade_filter_codec_tests
+        COMMAND real_trade_filter_codec_tests
+    )
+
     add_executable(grok45_signal_generator_tests
         src/algorithms/Grok-45/EURUSD/SignalGenerator.cpp
         src/algorithms/Grok-45/EURUSD/tests/SignalGeneratorTests.cpp

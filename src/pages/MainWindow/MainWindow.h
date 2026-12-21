@@ -16,6 +16,7 @@
 #include "TransactionDetailsPage.h"
 #include "NavigationHistory.h"
 #include "PromptRegistryPage.h"
+#include "RealTradingPage.h"
 #include "StockPriceMonitor.h"
 #include "TodoManager.hpp"
 #include "TodoScheduler.hpp"
@@ -181,6 +182,7 @@ private:
         "algorithm", L"Prompty algorytmów"};
     PromptRegistryPage verificationPromptRegistryPage_{
         "verification", L"Prompty weryfikacji AI"};
+    RealTradingPage realTradingPage_;
 #ifdef ENABLE_IBKR_TWS_API
     std::string lastIbkrErrorShown_;
     IBGatewayClient ibkrClient_;
