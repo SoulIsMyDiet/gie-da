@@ -45,6 +45,9 @@ from transaction_report_service import TransactionExportService  # noqa: E402
 from real_trading.filter_repository import (  # noqa: E402
     RealTradeFilterRepository,
 )
+from real_trading.order_repository import (  # noqa: E402
+    RealTradeOrderRepository,
+)
 from real_trading.proposal_matcher import (  # noqa: E402
     RealTradeProposalMatcher,
 )
@@ -7023,6 +7026,9 @@ async def lifespan(application: FastAPI):
     )
     application.state.real_trade_filters = real_trade_filters
     application.state.real_trade_proposals = RealTradeProposalRepository(
+        repository.database_settings
+    )
+    application.state.real_trade_orders = RealTradeOrderRepository(
         repository.database_settings
     )
     real_trade_worker = RealTradeProposalWorker(

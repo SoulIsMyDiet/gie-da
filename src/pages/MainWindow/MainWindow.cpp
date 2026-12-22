@@ -7,6 +7,8 @@
 #include "MainWindow.h"
 #include "MainWindowDisplay.h"
 #include <array>
+#include <chrono>
+#include <cstdint>
 #include <cstddef>
 #include <exception>
 #include <iomanip>
@@ -36,6 +38,7 @@ constexpr int initialWindowWidth = 1600;
 constexpr int initialWindowHeight = 900;
 #ifdef ENABLE_IBKR_TWS_API
 constexpr UINT ibkrStatusMessage = WM_APP + 2;
+constexpr UINT orderNoticeMessage = WM_APP + 4;
 constexpr int connectPaperCommandId = 1501;
 constexpr int connectLiveCommandId = 1502;
 constexpr int disconnectIbkrCommandId = 1503;
@@ -84,7 +87,23 @@ bool convertUtf8ToWide(
  */
 MainWindow::MainWindow()
     : todoView_(todoManager_),
-      todoScheduler_(todoManager_, viewRegistry_) {}
+      todoScheduler_(todoManager_, viewRegistry_)
+#ifdef ENABLE_IBKR_TWS_API
+      ,
+      orderRecorder_([this](const std::string& notice) {
+          // Backend: wywoływane z wątku recordera – tylko kolejkujemy tekst
+          // i budzimy wątek UI, bo okna wolno tworzyć wyłącznie w wątku UI.
+          {
+              const std::lock_guard<std::mutex> lock(orderNoticeMutex_);
+              orderNotices_.push_back(notice);
+          }
+          if (handle_ != nullptr) {
+              PostMessageW(handle_, orderNoticeMessage, 0, 0);
+          }
+      })
+#endif
+{
+}
 
 MainWindow::~MainWindow() {
 #ifdef ENABLE_IBKR_TWS_API
@@ -129,12 +148,32 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
 
     ShowWindow(handle_, showCommand_);
     UpdateWindow(handle_);
-    // Backend: wysyłka zleceń i kwotowania pojawią się wraz z klientem IBKR;
-    // na razie okno pokazuje brak danych i blokuje zgodę.
+    // Backend: kwotowania i zgoda pochodzą z klienta IBKR (gdy wkompilowany);
+    // bez niego okno pokazuje brak danych i blokuje zgodę.
+    QuoteProvider quoteProvider = [](const std::string&) {
+        return LiveQuote{};
+    };
+    ApprovalHandler approvalHandler;
+#ifdef ENABLE_IBKR_TWS_API
+    IBKRTradingEngine& engine = ibkrClient_.enableTrading(orderRecorder_);
+    orderRecorder_.start();
+    quoteProvider = [this](const std::string& product) {
+        return ibkrClient_.liveQuote(product);
+    };
+    approvalService_ = std::make_unique<RealTradeApprovalService>(
+        engine, orderStore_, quoteProvider, []() {
+            return static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+        });
+    approvalHandler = [this](const ApprovalRequest& request) {
+        return approvalService_->approve(request);
+    };
+#endif
     if (!proposalCoordinator_.start(
             instance_, handle_, realTradeProposalMessage,
-            [](const std::string&) { return LiveQuote{}; },
-            ApprovalHandler{})) {
+            std::move(quoteProvider), std::move(approvalHandler))) {
         ErrorLogger::warning(
             "Powiadomienia o propozycjach rzeczywistych transakcji są wyłączone.");
     }
@@ -387,6 +426,9 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
 #ifdef ENABLE_IBKR_TWS_API
+        case orderNoticeMessage:
+            showOrderNotices();
+            return 0;
         case ibkrStatusMessage:
             updateIbkrStatus();
             return 0;
@@ -974,6 +1016,7 @@ void MainWindow::onDestroy() {
     ibkrClient_.setStatusChangedCallback({});
     ibkrClient_.setSignalSavedCallback({});
     ibkrClient_.disconnect();
+    orderRecorder_.stop();
 #endif
     candleMonitor_.stop();
     if (mainMenu_ != nullptr) {
@@ -992,6 +1035,29 @@ void MainWindow::onDestroy() {
 
 #ifdef ENABLE_IBKR_TWS_API
 // Front
+/**
+ * Front: wyświetla zakolejkowane komunikaty o zleceniach, po jednym oknie.
+ * Komunikat z nieprawidłowym UTF-8 jest pomijany w oknie, ale zapisany w logu,
+ * żeby nie zgubić informacji o zleceniu.
+ */
+void MainWindow::showOrderNotices() {
+    std::vector<std::string> notices;
+    {
+        const std::lock_guard<std::mutex> lock(orderNoticeMutex_);
+        notices.swap(orderNotices_);
+    }
+    for (const std::string& notice : notices) {
+        ErrorLogger::warning("Zlecenie IBKR: " + notice);
+        std::wstring wideNotice;
+        if (!convertUtf8ToWide(notice, wideNotice)) {
+            continue;
+        }
+        MessageBoxW(
+            handle_, wideNotice.c_str(), L"Rzeczywisty handel",
+            MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+}
+
 /**
  * Rozpoczyna połączenie lokalne z portem Paper lub Live wybranym w menu.
  */

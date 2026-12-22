@@ -15,6 +15,8 @@ from real_trading.filter_repository import (
     FilterNameConflictError,
     FilterNotFoundError,
 )
+from real_trading.order_repository import OrderAlreadyExistsError
+from real_trading.schema import ORDER_STATUSES
 
 router = APIRouter(prefix="/api/real-trading")
 
@@ -54,6 +56,60 @@ class EventRequest(BaseModel):
     details: Optional[str] = Field(default=None, max_length=4000)
     proposal_id: Optional[int] = Field(default=None, ge=1)
     order_id: Optional[int] = Field(default=None, ge=1)
+
+
+class OrderCreateRequest(BaseModel):
+    """Zlecenie zapisywane w bazie tuż przed wysyłką do IBKR."""
+
+    proposal_id: int = Field(ge=1)
+    environment: str = Field(pattern="^(paper|live)$")
+    account_id: str = Field(min_length=1, max_length=32)
+    order_ref: str = Field(min_length=1, max_length=64)
+    entry_order_id: int
+    take_profit_order_id: int
+    stop_loss_order_id: int
+    amount_pln: Decimal = Field(gt=0, le=Decimal("1000000"))
+    fx_rate_to_pln: Optional[Decimal] = None
+    currency: str = Field(min_length=1, max_length=8)
+    quantity: Decimal = Field(gt=0)
+    entry_limit_price: Decimal = Field(gt=0)
+    take_profit_price: Decimal = Field(gt=0)
+    stop_loss_price: Decimal = Field(gt=0)
+    quote_bid: Optional[Decimal] = None
+    quote_ask: Optional[Decimal] = None
+    quote_received_at_ms: Optional[int] = None
+
+
+class OrderStatusRequest(BaseModel):
+    """Zmiana statusu zlecenia zgłoszona przez klienta IBKR."""
+
+    order_ref: str = Field(min_length=1, max_length=64)
+    status: str
+    ib_status: Optional[str] = Field(default=None, max_length=32)
+    filled_quantity: Optional[Decimal] = Field(default=None, ge=0)
+    perm_id: Optional[int] = None
+    error: Optional[str] = Field(default=None, max_length=500)
+    mark_submitted: bool = False
+
+
+class ExecutionRequest(BaseModel):
+    """Realizacja (także częściowa) odebrana z IBKR."""
+
+    order_ref: str = Field(min_length=1, max_length=64)
+    exec_id: str = Field(min_length=1, max_length=64)
+    ib_order_id: Optional[int] = None
+    side: str = Field(min_length=1, max_length=8)
+    quantity: Decimal = Field(gt=0)
+    price: Decimal = Field(gt=0)
+    executed_at_ms: int = Field(gt=0)
+
+
+class CommissionRequest(BaseModel):
+    """Prowizja przypisana do realizacji."""
+
+    exec_id: str = Field(min_length=1, max_length=64)
+    commission: Decimal = Field(ge=0)
+    currency: str = Field(min_length=1, max_length=8)
 
 
 def _database_error(action: str) -> HTTPException:
@@ -261,3 +317,96 @@ def record_event(payload: EventRequest, request: Request) -> dict:
     except mysql.connector.Error as error:
         raise _database_error("zapisać zdarzenia") from error
     return {"ok": True}
+
+
+@router.post("/orders", status_code=201)
+def create_order(payload: OrderCreateRequest, request: Request) -> dict:
+    """Zapisuje zlecenie przed wysyłką; 409, gdy propozycja ma już zlecenie."""
+    try:
+        order_id = request.app.state.real_trade_orders.create_order(
+            payload.proposal_id, payload.model_dump()
+            if hasattr(payload, "model_dump") else payload.dict()
+        )
+    except OrderAlreadyExistsError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać zlecenia") from error
+    return {"id": order_id}
+
+
+@router.post("/orders/status")
+def update_order_status(
+    payload: OrderStatusRequest, request: Request
+) -> dict:
+    """Zapisuje status zlecenia; 404, gdy referencja jest nieznana."""
+    if payload.status not in ORDER_STATUSES:
+        raise HTTPException(status_code=422, detail="Nieznany status zlecenia.")
+    try:
+        found = request.app.state.real_trade_orders.update_status(
+            payload.order_ref, payload.status, payload.ib_status,
+            payload.filled_quantity, payload.perm_id, payload.error,
+            payload.mark_submitted,
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać statusu zlecenia") from error
+    if not found:
+        raise HTTPException(status_code=404, detail="Nieznane zlecenie.")
+    return {"ok": True}
+
+
+@router.post("/orders/executions")
+def add_execution(payload: ExecutionRequest, request: Request) -> dict:
+    """Zapisuje realizację; powtórzone ``exec_id`` jest bezpiecznie pomijane."""
+    try:
+        found = request.app.state.real_trade_orders.add_execution(
+            payload.order_ref,
+            {
+                "exec_id": payload.exec_id,
+                "ib_order_id": payload.ib_order_id,
+                "side": payload.side,
+                "quantity": payload.quantity,
+                "price": payload.price,
+                "executed_at_ms": payload.executed_at_ms,
+            },
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać realizacji") from error
+    if not found:
+        raise HTTPException(status_code=404, detail="Nieznane zlecenie.")
+    return {"ok": True}
+
+
+@router.post("/orders/commissions")
+def set_commission(payload: CommissionRequest, request: Request) -> dict:
+    """Zapisuje prowizję; 404, gdy realizacja nie została jeszcze zapisana."""
+    try:
+        found = request.app.state.real_trade_orders.set_commission(
+            payload.exec_id, payload.commission, payload.currency
+        )
+    except mysql.connector.Error as error:
+        raise _database_error("zapisać prowizji") from error
+    if not found:
+        raise HTTPException(status_code=404, detail="Nieznana realizacja.")
+    return {"ok": True}
+
+
+@router.get("/orders/unresolved/table", response_class=Response)
+def unresolved_orders_table(request: Request) -> Response:
+    """Zlecenia do uzgodnienia z IBKR (TSV: id, propozycja, ref, status, ...)."""
+    try:
+        orders = request.app.state.real_trade_orders.list_unresolved()
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać zleceń") from error
+    lines = [
+        "\t".join(
+            str(order[key]) if order[key] is not None else ""
+            for key in (
+                "id", "proposal_id", "order_ref", "status",
+                "entry_order_id", "age_seconds",
+            )
+        )
+        for order in orders
+    ]
+    return Response(
+        content="\n".join(lines), media_type="text/tab-separated-values"
+    )

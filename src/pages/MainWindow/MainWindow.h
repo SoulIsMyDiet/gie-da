@@ -26,6 +26,13 @@
 
 #ifdef ENABLE_IBKR_TWS_API
 #include "IBGatewayClient.h"
+#include "IBKRTradingEngine.h"
+#include "HttpOrderStore.h"
+#include "OrderEventRecorder.h"
+#include "RealTradeApprovalService.h"
+
+#include <memory>
+#include <vector>
 #endif
 
 class MainWindow {
@@ -156,6 +163,12 @@ private:
      * Włącza lub wyłącza polecenia menu zgodnie z bieżącym stanem połączenia.
      */
     void updateIbkrMenu();
+
+    /**
+     * Pokazuje komunikaty o statusach i realizacjach zleceń (Front).
+     * Wywoływane wyłącznie w wątku UI.
+     */
+    void showOrderNotices();
 #endif
 
     HINSTANCE instance_ = nullptr;
@@ -188,6 +201,13 @@ private:
     RealTradeProposalCoordinator proposalCoordinator_;
 #ifdef ENABLE_IBKR_TWS_API
     std::string lastIbkrErrorShown_;
+    // Kolejność ma znaczenie: odbiorca zdarzeń i magazyn muszą przeżyć klienta
+    // IBKR, a serwis zatwierdzania (używa klienta) musi zniknąć przed nim.
+    std::mutex orderNoticeMutex_;
+    std::vector<std::string> orderNotices_;
+    OrderEventRecorder orderRecorder_;
+    HttpOrderStore orderStore_;
     IBGatewayClient ibkrClient_;
+    std::unique_ptr<RealTradeApprovalService> approvalService_;
 #endif
 };

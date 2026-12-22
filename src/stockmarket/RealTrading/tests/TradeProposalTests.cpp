@@ -1,4 +1,6 @@
 #include "AmountParser.h"
+#include "OrderSizing.h"
+#include "RealTradeApprovalService.h"
 #include "RealTradeProposalCodec.h"
 #include "RealTradeProposalQueue.h"
 #include "TradePriceCalculator.h"
@@ -213,9 +215,260 @@ void testAmountParser() {
     check(!AmountParser::normalizePln("1000001", amount), "powyżej limitu");
 }
 
+/**
+ * Atrapa bramy IBKR do testów serwisu zatwierdzania (Backend).
+ */
+class FakeGateway : public OrderGateway {
+public:
+    bool connected = true;
+    TradingEnvironment env = TradingEnvironment::Paper;
+    bool liveAllowed = false;
+    double fxRate = 4.0;
+    ContractSpec spec;
+    bool submitFails = false;
+    int submitCalls = 0;
+    BracketOrderRequest lastRequest;
+
+    FakeGateway() {
+        spec.known = true;
+        spec.currency = "USD";
+        spec.minTick = 0.00005;
+        spec.minimumSize = 1.0;
+        spec.sizeIncrement = 1.0;
+    }
+    bool isConnected() const override { return connected; }
+    TradingEnvironment environment() const override { return env; }
+    std::string accountId() const override { return "DU123"; }
+    bool liveOrdersAllowed() const override { return liveAllowed; }
+    ContractSpec contractSpec(const std::string&) const override {
+        return spec;
+    }
+    double plnPerUnit(const std::string&) const override { return fxRate; }
+    bool reserveOrderIds(OrderIds& ids, std::string&) override {
+        ids.entry = 10;
+        ids.takeProfit = 11;
+        ids.stopLoss = 12;
+        return true;
+    }
+    bool submitBracket(
+        const BracketOrderRequest& request, std::string& error) override {
+        ++submitCalls;
+        lastRequest = request;
+        if (submitFails) {
+            error = "rozłączono";
+            return false;
+        }
+        return true;
+    }
+};
+
+/**
+ * Atrapa magazynu zleceń; zapamiętuje kolejność wywołań (Backend).
+ */
+class FakeStore : public OrderStore {
+public:
+    bool claimOk = true;
+    bool createOk = true;
+    std::string calls;
+    std::string lastStatus;
+    bool finishedOrdered = false;
+
+    bool claim(std::uint64_t, const std::string&, std::string& e) override {
+        calls += "C";
+        if (!claimOk) {
+            e = "już zatwierdzana";
+        }
+        return claimOk;
+    }
+    bool createOrder(const NewOrderRecord&, std::string& e) override {
+        calls += "O";
+        if (!createOk) {
+            e = "błąd zapisu";
+        }
+        return createOk;
+    }
+    bool setOrderStatus(
+        const std::string&, const std::string& s, const std::string&,
+        std::string&) override {
+        lastStatus = s;
+        return true;
+    }
+    bool finish(
+        std::uint64_t, bool ordered, const std::string&,
+        std::string&) override {
+        calls += "F";
+        finishedOrdered = ordered;
+        return true;
+    }
+};
+
+/** Buduje poprawne żądanie zatwierdzenia LONG dla EUR/USD z ask 1.1000. */
+ApprovalRequest makeRequest() {
+    ApprovalRequest request;
+    request.proposal.id = 7;
+    request.proposal.product = "EURUSD";
+    request.proposal.direction = TradeDirection::Long;
+    request.proposal.simulatedEntryPrice = 1.0990;
+    request.proposal.takeProfitDistance = 0.0020;
+    request.proposal.stopLossDistance = 0.0010;
+    request.amountPln = "10000";
+    request.quote.bidAvailable = request.quote.askAvailable = true;
+    request.quote.bid = 1.0998;
+    request.quote.ask = 1.1000;
+    request.quote.minTick = 0.00005;
+    request.quote.receivedAtUtcMs = 1000000;
+    request.levels.entryPrice = 1.1000;
+    return request;
+}
+
+LiveQuote freshQuote() { return makeRequest().quote; }
+
+/**
+ * Sprawdza sizing: zaokrąglenie w dół i brak automatycznego podnoszenia kwoty.
+ */
+void testSizing() {
+    SizingInput input;
+    input.amountPln = 10000;
+    input.plnPerCurrencyUnit = 4.0;
+    input.price = 1.1;
+    input.minimumSize = 1.0;
+    input.sizeIncrement = 1.0;
+    SizingResult result = OrderSizing::computeQuantity(input);
+    check(result.ok && near(result.quantity, 2272.0), "ilość zaokrąglona w dół");
+    input.amountPln = 3;
+    result = OrderSizing::computeQuantity(input);
+    check(!result.ok && !result.message.empty(),
+          "za mała kwota: odmowa z komunikatem");
+    input.amountPln = 0;
+    check(!OrderSizing::computeQuantity(input).ok, "zerowa kwota");
+}
+
+/** Sprawdza limit wejścia z buforem poślizgu dla LONG i SHORT. */
+void testEntryLimit() {
+    const LiveQuote quote = freshQuote();
+    const double longLimit =
+        OrderSizing::computeEntryLimit(TradeDirection::Long, quote, 0.001);
+    check(longLimit > quote.ask, "LONG: limit powyżej ask");
+    const double shortLimit =
+        OrderSizing::computeEntryLimit(TradeDirection::Short, quote, 0.001);
+    check(shortLimit < quote.bid && shortLimit > 0, "SHORT: limit poniżej bid");
+}
+
+/** Przepływ serwisu: sukces oraz wszystkie odmowy bez wysyłki. */
+void testApprovalService() {
+    const std::int64_t now = 1005000;
+    auto makeService = [&](FakeGateway& g, FakeStore& s, LiveQuote q) {
+        return RealTradeApprovalService(
+            g, s, [q](const std::string&) { return q; },
+            [now] { return now; });
+    };
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        auto service = makeService(gateway, store, freshQuote());
+        const ApprovalResult result = service.approve(makeRequest());
+        check(result.accepted, "poprawne zatwierdzenie");
+        check(store.calls == "COF" && store.finishedOrdered,
+              "zapis zlecenia PRZED wysyłką, potem finish(ordered)");
+        check(gateway.submitCalls == 1, "jedna wysyłka");
+        check(gateway.lastRequest.takeProfit > gateway.lastRequest.entryLimit &&
+                  gateway.lastRequest.stopLoss < gateway.lastRequest.entryLimit,
+              "LONG: TP nad, SL pod wejściem");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        gateway.connected = false;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "brak połączenia: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        gateway.env = TradingEnvironment::Live;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "LIVE bez zgody zablokowane");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        LiveQuote stale = freshQuote();
+        stale.receivedAtUtcMs = now - 60000;
+        auto service = makeService(gateway, store, stale);
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "nieaktualna cena: odmowa");
+        LiveQuote delayed = freshQuote();
+        delayed.delayed = true;
+        auto delayedService = makeService(gateway, store, delayed);
+        check(!delayedService.approve(makeRequest()).accepted,
+              "dane opóźnione: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        LiveQuote moved = freshQuote();
+        moved.ask = 1.1100;
+        moved.bid = 1.1098;
+        auto service = makeService(gateway, store, moved);
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "zmiana ceny względem okna: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        auto service = makeService(gateway, store, freshQuote());
+        ApprovalRequest request = makeRequest();
+        request.amountPln = "1";
+        check(!service.approve(request).accepted && gateway.submitCalls == 0,
+              "za mała kwota: odmowa");
+        request = makeRequest();
+        request.proposal.stopLossDistance = -0.001;
+        check(!service.approve(request).accepted && gateway.submitCalls == 0,
+              "nieprawidłowy SL: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        gateway.fxRate = 0.0;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "brak kursu PLN: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        store.claimOk = false;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "duplikat: brak wysyłki");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        store.createOk = false;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
+              "błąd zapisu zlecenia: brak wysyłki");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        gateway.submitFails = true;
+        auto service = makeService(gateway, store, freshQuote());
+        check(!service.approve(makeRequest()).accepted &&
+                  store.lastStatus == "comm_error" && !store.finishedOrdered,
+              "błąd wysyłki: comm_error i brak ponowienia");
+    }
+}
+
 } // namespace
 
 int main() {
+    testSizing();
+    testEntryLimit();
+    testApprovalService();
     testAmountParser();
     testLongKeepsDistances();
     testShortKeepsDistances();

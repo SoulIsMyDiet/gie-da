@@ -86,6 +86,10 @@ add_executable(gieda WIN32
     src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
     src/stockmarket/RealTrading/RealTradeProposalQueue.cpp
     src/stockmarket/RealTrading/TradePriceCalculator.cpp
+    src/stockmarket/RealTrading/OrderSizing.cpp
+    src/stockmarket/RealTrading/RealTradeApprovalService.cpp
+    src/stockmarket/RealTrading/HttpOrderStore.cpp
+    src/stockmarket/RealTrading/OrderEventRecorder.cpp
     src/stockmarket/StockPriceMonitor.cpp
     src/stockmarket/CandlePromptContextBuilder.cpp
     src/pages/MainWindow/MainWindowDisplay.cpp
@@ -126,6 +130,7 @@ target_link_libraries(gieda PRIVATE
 if(ENABLE_IBKR_TWS_API)
     target_sources(gieda PRIVATE
         src/stockmarket/IBKR/IBGatewayClient.cpp
+        src/stockmarket/IBKR/IBKRTradingEngine.cpp
     )
     target_compile_definitions(gieda PRIVATE ENABLE_IBKR_TWS_API)
     target_include_directories(gieda PRIVATE
@@ -190,6 +195,8 @@ if(BUILD_TESTING)
         src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
         src/stockmarket/RealTrading/RealTradeProposalQueue.cpp
         src/stockmarket/RealTrading/TradePriceCalculator.cpp
+        src/stockmarket/RealTrading/OrderSizing.cpp
+        src/stockmarket/RealTrading/RealTradeApprovalService.cpp
         src/stockmarket/RealTrading/tests/TradeProposalTests.cpp
     )
     set_property(

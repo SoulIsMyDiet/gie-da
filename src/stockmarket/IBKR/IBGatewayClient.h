@@ -3,7 +3,10 @@
 #include "CandleHistoryClient.h"
 #include "DefaultEWrapper.h"
 #include "EReaderOSSignal.h"
+#include "LiveQuote.h"
+#include "OrderEvents.h"
 
+#include <memory>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -59,12 +62,17 @@ struct IBGatewayQuoteSnapshot {
     bool delayed = false;
     double bid = 0.0;
     double ask = 0.0;
+    // Chwile (UTC ms) ostatnich ticków; 0 oznacza brak danych.
+    std::int64_t bidReceivedAtUtcMs = 0;
+    std::int64_t askReceivedAtUtcMs = 0;
     std::string message = "Oczekiwanie na kwotowania bid/ask z IBKR.";
 };
 
 /**
  * Zarządza połączeniem socketowym z IB Gateway w osobnym wątku.
  */
+class IBKRTradingEngine;
+
 class IBGatewayClient final : public DefaultEWrapper {
 public:
     using StatusChangedCallback = std::function<void()>;
@@ -139,6 +147,41 @@ public:
      * @param callback Funkcja otrzymująca liczbę zapisanych sygnałów.
      */
     void setSignalSavedCallback(SignalSavedCallback callback);
+
+    /**
+     * Włącza obsługę zleceń na istniejącym połączeniu (Backend).
+     * Należy wywołać przed connect(); kolejne wywołania zwracają ten sam silnik.
+     * @param sink Odbiorca zdarzeń zleceń; musi żyć dłużej niż klient.
+     * @return Silnik zleceń implementujący OrderGateway.
+     * @throws std::bad_alloc, jeśli nie można utworzyć silnika.
+     */
+    IBKRTradingEngine& enableTrading(OrderEventSink& sink);
+
+    /**
+     * Zwraca bieżące kwotowanie bid/ask produktu z oceną świeżości (Backend).
+     * @param product Symbol produktu, np. "EUR/USD".
+     * @return Kwotowanie; bez bid/ask, jeśli brak danych.
+     */
+    LiveQuote liveQuote(const std::string& product) const;
+
+    void managedAccounts(const std::string& accountsList) override;
+    void contractDetails(
+        int reqId, const ContractDetails& contractDetails) override;
+    void orderStatus(
+        int orderId, const std::string& status, Decimal filled,
+        Decimal remaining, double avgFillPrice, long long permId,
+        int parentId, double lastFillPrice, int clientId,
+        const std::string& whyHeld, double mktCapPrice) override;
+    void openOrder(
+        int orderId, const Contract& contract, const Order& order,
+        const OrderState& orderState) override;
+    void openOrderEnd() override;
+    void execDetails(
+        int reqId, const Contract& contract,
+        const Execution& execution) override;
+    void execDetailsEnd(int reqId) override;
+    void commissionAndFeesReport(
+        const CommissionAndFeesReport& report) override;
 
     /**
      * Potwierdza gotowość API po otrzymaniu odpowiedzi nextValidId.
@@ -357,4 +400,5 @@ private:
     SignalSavedCallback signalSavedCallback_;
     std::thread connectionThread_;
     std::array<std::thread, 2> candleSaveThreads_;
+    std::unique_ptr<IBKRTradingEngine> tradingEngine_;
 };

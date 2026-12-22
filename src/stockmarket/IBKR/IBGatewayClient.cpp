@@ -8,6 +8,7 @@
 #include "EClientSocket.h"
 #include "EReader.h"
 #include "ErrorLogger.h"
+#include "IBKRTradingEngine.h"
 
 #include <algorithm>
 #include <array>
@@ -610,10 +611,150 @@ void IBGatewayClient::setSignalSavedCallback(SignalSavedCallback callback) {
 }
 
 /**
+ * Tworzy silnik zleceń na istniejącym połączeniu (Backend).
+ * Silnik jest tworzony raz; wywołanie po connect() nie jest bezpieczne,
+ * bo wątek połączenia odczytuje wskaźnik bez blokady.
+ */
+IBKRTradingEngine& IBGatewayClient::enableTrading(OrderEventSink& sink) {
+    if (tradingEngine_ != nullptr) {
+        return *tradingEngine_;
+    }
+    // Do zleceń dopuszczamy tylko instrumenty z kwotowaniem bid/ask na żywo;
+    // dane opóźnione (GER30, ES) nie nadają się do składania zleceń.
+    std::vector<std::string> products;
+    for (const IBKRInstrumentDefinition& instrument : ibkrInstrumentRegistry) {
+        if (instrument.quoteRequestId != 0 && instrument.marketDataType == 1) {
+            products.emplace_back(instrument.databaseSymbol);
+        }
+    }
+    IBKRTradingEngine::ContractFactory contractFactory =
+        [](const std::string& product, Contract& contract) {
+            for (const IBKRInstrumentDefinition& instrument :
+                 ibkrInstrumentRegistry) {
+                if (instrument.quoteRequestId != 0 &&
+                    instrument.marketDataType == 1 &&
+                    product == instrument.databaseSymbol) {
+                    configureContract(contract, instrument, std::string());
+                    return true;
+                }
+            }
+            return false;
+        };
+    IBKRTradingEngine::MidLookup midLookup =
+        [this](const std::string& pair) {
+            const LiveQuote quote = liveQuote(pair);
+            if (!quote.bidAvailable || !quote.askAvailable) {
+                return 0.0;
+            }
+            return (quote.bid + quote.ask) / 2.0;
+        };
+    tradingEngine_ = std::make_unique<IBKRTradingEngine>(
+        sink, std::move(contractFactory), std::move(products),
+        std::move(midLookup));
+    return *tradingEngine_;
+}
+
+/**
+ * Zwraca kwotowanie produktu; czas odbioru to starszy z ticków bid i ask,
+ * aby jedna nieświeża strona nie była ukryta przez świeżą drugą.
+ */
+LiveQuote IBGatewayClient::liveQuote(const std::string& product) const {
+    LiveQuote result;
+    {
+        const std::lock_guard<std::mutex> lock(statusMutex_);
+        const auto found = quotesBySymbol_.find(product);
+        if (found == quotesBySymbol_.end()) {
+            return result;
+        }
+        const IBGatewayQuoteSnapshot& quote = found->second;
+        result.bidAvailable = quote.bidAvailable;
+        result.askAvailable = quote.askAvailable;
+        result.delayed = quote.delayed;
+        result.bid = quote.bid;
+        result.ask = quote.ask;
+        if (quote.bidAvailable && quote.askAvailable) {
+            result.receivedAtUtcMs = std::min(
+                quote.bidReceivedAtUtcMs, quote.askReceivedAtUtcMs);
+        }
+    }
+    if (tradingEngine_ != nullptr) {
+        result.minTick = tradingEngine_->contractSpec(product).minTick;
+    }
+    return result;
+}
+
+void IBGatewayClient::managedAccounts(const std::string& accountsList) {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onManagedAccounts(accountsList);
+    }
+}
+
+void IBGatewayClient::contractDetails(
+    int reqId, const ContractDetails& contractDetails) {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onContractDetails(reqId, contractDetails);
+    }
+}
+
+void IBGatewayClient::orderStatus(
+    int orderId, const std::string& status, Decimal filled,
+    Decimal remaining, double avgFillPrice, long long permId, int parentId,
+    double lastFillPrice, int clientId, const std::string& whyHeld,
+    double mktCapPrice) {
+    static_cast<void>(avgFillPrice);
+    static_cast<void>(lastFillPrice);
+    static_cast<void>(clientId);
+    static_cast<void>(whyHeld);
+    static_cast<void>(mktCapPrice);
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onOrderStatus(
+            orderId, status, filled, remaining, permId, parentId);
+    }
+}
+
+void IBGatewayClient::openOrder(
+    int orderId, const Contract& contract, const Order& order,
+    const OrderState& orderState) {
+    static_cast<void>(orderState);
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onOpenOrder(orderId, contract, order);
+    }
+}
+
+void IBGatewayClient::openOrderEnd() {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onOpenOrderEnd();
+    }
+}
+
+void IBGatewayClient::execDetails(
+    int reqId, const Contract& contract, const Execution& execution) {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onExecDetails(reqId, contract, execution);
+    }
+}
+
+void IBGatewayClient::execDetailsEnd(int reqId) {
+    static_cast<void>(reqId);
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onExecDetailsEnd();
+    }
+}
+
+void IBGatewayClient::commissionAndFeesReport(
+    const CommissionAndFeesReport& report) {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onCommission(report);
+    }
+}
+
+/**
  * Oznacza połączenie jako gotowe po zakończeniu uzgadniania protokołu.
  */
 void IBGatewayClient::nextValidId(int orderId) {
-    static_cast<void>(orderId);
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onNextValidId(orderId);
+    }
     if (!stopRequested_.load() &&
         status().state == IBGatewayConnectionState::Connecting) {
         connectionWasEstablished_.store(true);
@@ -637,6 +778,9 @@ void IBGatewayClient::error(
     const std::string& errorString,
     const std::string& advancedOrderRejectJson) {
     static_cast<void>(advancedOrderRejectJson);
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onError(id, errorCode, errorString);
+    }
 
     const std::string message =
         makeApiErrorMessage(errorCode, errorString) +
@@ -793,6 +937,9 @@ void IBGatewayClient::error(
  * Rozróżnia rozłączenie zainicjowane przez aplikację od utraty połączenia.
  */
 void IBGatewayClient::connectionClosed() {
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onDisconnected();
+    }
     const bool requestedByApplication = stopRequested_.load();
     const bool historyWasInProgress = historySyncInProgress();
     if (historyWasInProgress) {
@@ -836,6 +983,10 @@ void IBGatewayClient::tickPrice(
     double price,
     const TickAttrib& attrib) {
     static_cast<void>(attrib);
+    if (tradingEngine_ != nullptr &&
+        tradingEngine_->onTickPrice(requestId, tickType, price)) {
+        return;
+    }
     const IBKRInstrumentDefinition* instrument =
         findInstrumentByQuoteRequestId(requestId);
     const bool isBid = tickType == BID || tickType == DELAYED_BID;
@@ -844,6 +995,10 @@ void IBGatewayClient::tickPrice(
         !std::isfinite(price) || price <= 0.0 || (!isBid && !isAsk)) {
         return;
     }
+    const std::int64_t receivedAtUtcMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
 
     bool shouldNotify = false;
     {
@@ -855,9 +1010,11 @@ void IBGatewayClient::tickPrice(
         if (isBid) {
             quote.bid = price;
             quote.bidAvailable = true;
+            quote.bidReceivedAtUtcMs = receivedAtUtcMs;
         } else {
             quote.ask = price;
             quote.askAvailable = true;
+            quote.askReceivedAtUtcMs = receivedAtUtcMs;
         }
         const std::string symbol = instrument->databaseSymbol;
         quote.message = quote.delayed
@@ -1611,7 +1768,8 @@ void IBGatewayClient::runConnectionAttempt(
                 std::chrono::steady_clock::now() +
                 connectionHandshakeTimeout;
             bool startApiSent = false;
-
+            // Sesja zleceń startuje raz po uzgodnieniu połączenia.
+            bool tradingSessionStarted = false;
             while (!stopRequested_.load()) {
                 const IBGatewayConnectionStatus currentStatus = status();
                 if (currentStatus.state == IBGatewayConnectionState::Error ||
@@ -2187,6 +2345,13 @@ void IBGatewayClient::runConnectionAttempt(
                 }
                 if (currentStatus.state ==
                     IBGatewayConnectionState::Connected) {
+                    if (tradingEngine_ != nullptr) {
+                        if (!tradingSessionStarted) {
+                            tradingEngine_->onConnected(*client);
+                            tradingSessionStarted = true;
+                        }
+                        tradingEngine_->pump(*client);
+                    }
                     flushClosedPendingCandles();
                     persistNextCompletedCandle();
                 }
@@ -2247,6 +2412,9 @@ void IBGatewayClient::runConnectionAttempt(
         updateStatus(IBGatewayConnectionState::Error, message);
     }
 
+    if (tradingEngine_ != nullptr) {
+        tradingEngine_->onDisconnected();
+    }
     if (client != nullptr && !disconnected) {
         for (std::size_t index = 0;
              index < historicalRequestsStarted.size();
