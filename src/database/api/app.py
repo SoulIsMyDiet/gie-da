@@ -42,6 +42,9 @@ from transaction_report_catalog import (  # noqa: E402
 )
 from transaction_report_pdf import MissingReportFontError  # noqa: E402
 from transaction_report_service import TransactionExportService  # noqa: E402
+from real_trading.comparison_repository import (  # noqa: E402
+    ComparisonRepository,
+)
 from real_trading.filter_repository import (  # noqa: E402
     RealTradeFilterRepository,
 )
@@ -7029,6 +7032,9 @@ async def lifespan(application: FastAPI):
         repository.database_settings
     )
     application.state.real_trade_orders = RealTradeOrderRepository(
+        repository.database_settings
+    )
+    application.state.real_trade_comparison = ComparisonRepository(
         repository.database_settings
     )
     real_trade_worker = RealTradeProposalWorker(

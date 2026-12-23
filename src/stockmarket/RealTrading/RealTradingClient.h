@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ComparisonModels.h"
 #include "RealTradeFilter.h"
 #include "OrderEvents.h"
 #include "RealTradeProposal.h"
@@ -115,6 +116,11 @@ public:
     /** Zapisuje prowizję; false także, gdy realizacji jeszcze nie ma (404). */
     static bool setCommission(
         const CommissionEvent& event, std::string& error);
+
+    /** Pobiera zestawienie transakcji LIVE z symulowanymi (Backend). */
+    static bool fetchComparison(
+        const ComparisonFilters& filters, ComparisonTable& table,
+        std::string& error);
 
     /** Pobiera zlecenia niezakończone, które trzeba uzgodnić z IBKR. */
     static bool fetchUnresolvedOrders(

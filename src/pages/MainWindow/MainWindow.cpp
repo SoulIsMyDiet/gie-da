@@ -34,6 +34,7 @@ constexpr int candleComparisonButtonId = 1007;
 constexpr int algorithmPromptsButtonId = 1008;
 constexpr int verificationPromptsButtonId = 1009;
 constexpr int realTradingButtonId = 1010;
+constexpr int liveComparisonButtonId = 1011;
 constexpr int initialWindowWidth = 1600;
 constexpr int initialWindowHeight = 900;
 #ifdef ENABLE_IBKR_TWS_API
@@ -278,6 +279,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             transactionDetailsPage_.positionControls();
             algorithmPromptRegistryPage_.positionControls();
             verificationPromptRegistryPage_.positionControls();
+            liveComparisonPage_.positionControls();
             todoView_.positionControls();
             return 0;
         case WM_COMMAND:
@@ -349,6 +351,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (realTradingPage_.handleCommand(
+                    LOWORD(wParam), HIWORD(wParam))) {
+                return 0;
+            }
+            if (liveComparisonPage_.handleCommand(
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
             }
@@ -523,7 +529,8 @@ bool MainWindow::onCreate() {
     connectNavigationHandlers();
     if (!algorithmPromptRegistryPage_.create(instance_, handle_) ||
         !verificationPromptRegistryPage_.create(instance_, handle_) ||
-        !realTradingPage_.create(instance_, handle_)) {
+        !realTradingPage_.create(instance_, handle_) ||
+        !liveComparisonPage_.create(instance_, handle_)) {
         showErrorMessage(
             handle_, L"Nie udało się utworzyć rejestrów promptów.");
         return false;
@@ -544,6 +551,7 @@ bool MainWindow::onCreate() {
     algorithmPromptRegistryPage_.positionControls();
     verificationPromptRegistryPage_.positionControls();
     realTradingPage_.positionControls();
+    liveComparisonPage_.positionControls();
     todoView_.positionControls();
 
     if (!candleMonitor_.start(handle_)) {
@@ -609,7 +617,7 @@ void MainWindow::startDailySentenceRequest() {
  * Rejestruje dotychczasowe widoki i tworzy menu z ich pozycjami.
  */
 bool MainWindow::createMainMenu() {
-    const std::array<ViewDescriptor, 8> availableViews{{
+    const std::array<ViewDescriptor, 9> availableViews{{
         {reportsButtonId, "Raporty"},
         {candleGapsButtonId, "Luki świec"},
         {signalsButtonId, "Sygnały"},
@@ -618,6 +626,7 @@ bool MainWindow::createMainMenu() {
         {algorithmPromptsButtonId, "Prompty algorytmów"},
         {verificationPromptsButtonId, "Prompty weryfikacji AI"},
         {realTradingButtonId, "Rzeczywisty handel"},
+        {liveComparisonButtonId, "Porównanie LIVE / Symulacja"},
     }};
     std::string error;
     for (const ViewDescriptor& view : availableViews) {
@@ -686,7 +695,7 @@ bool MainWindow::createMainMenu() {
         DestroyMenu(applicationMenu);
         return false;
     }
-    const std::array<std::pair<int, const wchar_t*>, 10> menuItems{{
+    const std::array<std::pair<int, const wchar_t*>, 11> menuItems{{
         {reportsButtonId, L"Raporty"},
         {candleGapsButtonId, L"Luki świec"},
         {signalsButtonId, L"Sygnały"},
@@ -697,6 +706,7 @@ bool MainWindow::createMainMenu() {
         {algorithmPromptsButtonId, L"Prompty algorytmów"},
         {verificationPromptsButtonId, L"Prompty weryfikacji AI"},
         {realTradingButtonId, L"Rzeczywisty handel"},
+        {liveComparisonButtonId, L"Porównanie LIVE / Symulacja"},
     }};
     for (const auto& [commandId, label] : menuItems) {
         if (!AppendMenuW(viewsMenu, MF_STRING, commandId, label)) {
@@ -870,6 +880,7 @@ void MainWindow::closeAllViews() {
     algorithmPromptRegistryPage_.close();
     verificationPromptRegistryPage_.close();
     realTradingPage_.close();
+    liveComparisonPage_.close();
     todoView_.close();
 }
 
@@ -897,6 +908,8 @@ bool MainWindow::openView(int commandId) {
         verificationPromptRegistryPage_.open();
     } else if (commandId == realTradingButtonId) {
         realTradingPage_.open();
+    } else if (commandId == liveComparisonButtonId) {
+        liveComparisonPage_.open();
     } else {
         return false;
     }
@@ -934,6 +947,9 @@ int MainWindow::currentViewId() const {
     if (realTradingPage_.isVisible()) {
         return realTradingButtonId;
     }
+    if (liveComparisonPage_.isVisible()) {
+        return liveComparisonButtonId;
+    }
     if (todoView_.isVisible()) {
         return todoListButtonId;
     }
@@ -964,7 +980,8 @@ void MainWindow::onPaint() {
         transactionDetailsPage_.draw(deviceContext, clientArea);
     } else if (algorithmPromptRegistryPage_.isVisible() ||
                verificationPromptRegistryPage_.isVisible() ||
-               realTradingPage_.isVisible()) {
+               realTradingPage_.isVisible() ||
+               liveComparisonPage_.isVisible()) {
         // Kontrolki potomne rysują rejestr samodzielnie.
     } else if (todoView_.isVisible()) {
         todoView_.draw(deviceContext, clientArea);

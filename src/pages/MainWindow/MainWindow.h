@@ -17,6 +17,7 @@
 #include "NavigationHistory.h"
 #include "PromptRegistryPage.h"
 #include "RealTradingPage.h"
+#include "ComparisonPage.h"
 #include "RealTradeProposalCoordinator.h"
 #include "StockPriceMonitor.h"
 #include "TodoManager.hpp"
@@ -197,6 +198,7 @@ private:
     PromptRegistryPage verificationPromptRegistryPage_{
         "verification", L"Prompty weryfikacji AI"};
     RealTradingPage realTradingPage_;
+    ComparisonPage liveComparisonPage_;
     // Backend: wykrywanie propozycji rzeczywistych transakcji i okno decyzji.
     RealTradeProposalCoordinator proposalCoordinator_;
 #ifdef ENABLE_IBKR_TWS_API

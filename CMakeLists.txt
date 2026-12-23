@@ -76,12 +76,14 @@ add_executable(gieda WIN32
     src/pages/reports/TransactionReportDialog.cpp
     src/pages/reports/PromptRegistryPage.cpp
     src/pages/realtrading/RealTradingPage.cpp
+    src/pages/realtrading/ComparisonPage.cpp
     src/pages/realtrading/RealTradeProposalDialog.cpp
     src/pages/realtrading/RealTradeProposalCoordinator.cpp
     src/pages/realtrading/RealTradeFilterEditorDialog.cpp
     src/stockmarket/RealTrading/RealTradingClient.cpp
     src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
     src/stockmarket/RealTrading/RealTradeCriteriaBuilder.cpp
+    src/stockmarket/RealTrading/ComparisonCodec.cpp
     src/stockmarket/RealTrading/TsvText.cpp
     src/stockmarket/RealTrading/AmountParser.cpp
     src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
@@ -235,6 +237,27 @@ if(BUILD_TESTING)
         NAME trade_proposal_tests
         COMMAND trade_proposal_tests
     )
+    add_executable(comparison_codec_tests
+        src/stockmarket/RealTrading/TsvText.cpp
+        src/stockmarket/RealTrading/ComparisonCodec.cpp
+        src/stockmarket/RealTrading/tests/ComparisonCodecTests.cpp
+    )
+    set_property(
+        TARGET comparison_codec_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(comparison_codec_tests PRIVATE
+        src/stockmarket/RealTrading
+    )
+    target_link_options(comparison_codec_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME comparison_codec_tests
+        COMMAND comparison_codec_tests
+    )
+
     add_executable(grok45_signal_generator_tests
         src/algorithms/Grok-45/EURUSD/SignalGenerator.cpp
         src/algorithms/Grok-45/EURUSD/tests/SignalGeneratorTests.cpp

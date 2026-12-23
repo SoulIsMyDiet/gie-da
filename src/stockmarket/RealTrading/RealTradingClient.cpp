@@ -3,6 +3,7 @@
 #include <winhttp.h>
 
 #include "RealTradingClient.h"
+#include "ComparisonCodec.h"
 #include "RealTradeFilterCodec.h"
 #include "OrderSizing.h"
 #include "RealTradeProposalCodec.h"
@@ -355,6 +356,18 @@ bool RealTradingClient::setCommission(
     return callApi(
         L"POST", L"/api/real-trading/orders/commissions", body, 200,
         response, error);
+}
+
+bool RealTradingClient::fetchComparison(
+    const ComparisonFilters& filters, ComparisonTable& table,
+    std::string& error) {
+    const std::string query = ComparisonCodec::buildQuery(filters);
+    const std::wstring path(query.begin(), query.end());
+    std::string response;
+    if (!callApi(L"GET", path, "", 200, response, error)) {
+        return false;
+    }
+    return ComparisonCodec::parse(response, table, error);
 }
 
 bool RealTradingClient::fetchUnresolvedOrders(

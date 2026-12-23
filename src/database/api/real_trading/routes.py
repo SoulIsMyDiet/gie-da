@@ -3,6 +3,7 @@
 # Backend
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Dict, List, Optional
 
@@ -10,6 +11,8 @@ import mysql.connector
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from real_trading.comparison import encode_row, encode_summary
+from real_trading.comparison_repository import MAX_TABLE_ROWS
 from real_trading.filter_encoding import encode_filter_row
 from real_trading.filter_repository import (
     FilterNameConflictError,
@@ -391,6 +394,57 @@ def set_commission(payload: CommissionRequest, request: Request) -> dict:
     if not found:
         raise HTTPException(status_code=404, detail="Nieznana realizacja.")
     return {"ok": True}
+
+
+@router.get("/comparison/table", response_class=Response)
+def comparison_table(
+    request: Request,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    algorithm: Optional[str] = None,
+    product: Optional[str] = None,
+    direction: Optional[str] = None,
+    environment: Optional[str] = None,
+    status: Optional[str] = None,
+    result: Optional[str] = None,
+    slippage_kind: Optional[str] = None,
+) -> Response:
+    """Porównanie LIVE / symulacja (TSV): linia podsumowania i wiersze.
+
+    Pierwsza linia to podsumowanie z całego zbioru po filtrach, kolejne
+    to do 500 najnowszych wierszy.
+
+    :param date_from: Data początkowa sygnału ``RRRR-MM-DD``.
+    :param date_to: Data końcowa sygnału ``RRRR-MM-DD``.
+    :raises HTTPException: 422 przy błędnym filtrze, 503 przy błędzie bazy.
+    """
+    for name, value in (("date_from", date_from), ("date_to", date_to)):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Pole {name} musi mieć format RRRR-MM-DD.",
+                )
+    filters = {
+        "date_from": date_from, "date_to": date_to, "algorithm": algorithm,
+        "product": product, "direction": direction,
+        "environment": environment, "status": status, "result": result,
+        "slippage_kind": slippage_kind,
+    }
+    try:
+        rows, summary = request.app.state.real_trade_comparison.load(filters)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise _database_error("odczytać porównania") from error
+    shown = rows[:MAX_TABLE_ROWS]
+    lines = [encode_summary(summary, len(shown))]
+    lines.extend(encode_row(row) for row in shown)
+    return Response(
+        content="\n".join(lines), media_type="text/tab-separated-values"
+    )
 
 
 @router.get("/orders/unresolved/table", response_class=Response)
