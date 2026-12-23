@@ -222,7 +222,6 @@ class FakeGateway : public OrderGateway {
 public:
     bool connected = true;
     TradingEnvironment env = TradingEnvironment::Paper;
-    bool liveAllowed = false;
     double fxRate = 4.0;
     ContractSpec spec;
     bool submitFails = false;
@@ -239,7 +238,6 @@ public:
     bool isConnected() const override { return connected; }
     TradingEnvironment environment() const override { return env; }
     std::string accountId() const override { return "DU123"; }
-    bool liveOrdersAllowed() const override { return liveAllowed; }
     ContractSpec contractSpec(const std::string&) const override {
         return spec;
     }
@@ -388,8 +386,15 @@ void testApprovalService() {
         FakeStore store;
         gateway.env = TradingEnvironment::Live;
         auto service = makeService(gateway, store, freshQuote());
-        check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
-              "LIVE bez zgody zablokowane");
+        check(service.approve(makeRequest()).accepted &&
+                  gateway.submitCalls == 1 &&
+                  gateway.lastRequest.accountId == "DU123",
+              "LIVE: zlecenie przekazane jak na PAPER");
+        gateway.env = TradingEnvironment::Unknown;
+        const int callsBefore = gateway.submitCalls;
+        check(!service.approve(makeRequest()).accepted &&
+                  gateway.submitCalls == callsBefore,
+              "nieznane środowisko: odmowa");
     }
     {
         FakeGateway gateway;

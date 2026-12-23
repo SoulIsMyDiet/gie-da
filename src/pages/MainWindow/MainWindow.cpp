@@ -164,9 +164,6 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
             case TradingEnvironment::Live:
                 info.isLive = true;
                 info.label = "KONTO LIVE – rzeczywiste środki (" + account + ")";
-                if (!engine.liveOrdersAllowed()) {
-                    info.label += " – zlecenia zablokowane";
-                }
                 break;
             case TradingEnvironment::Paper:
                 info.label = "PAPER – konto testowe (" + account + ")";

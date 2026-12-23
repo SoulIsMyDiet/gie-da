@@ -77,10 +77,11 @@ const char* oppositeAction(const char* action) {
  * Czy błąd IBKR o danym kodzie oznacza odrzucenie zlecenia.
  * Lista jest zawężona celowo: „odrzucone” jest stanem końcowym, więc błędnie
  * oznaczone żywe zlecenie zniknęłoby z uzgadniania.
+ * Kod 321 to błąd walidacji, m.in. włączone „Read-Only API” w IB Gateway.
  */
 bool isOrderRejectionCode(int code) {
     return (code >= 100 && code <= 160) || code == 200 || code == 201 ||
-        code == 203;
+        code == 203 || code == 321;
 }
 
 } // namespace
@@ -531,28 +532,6 @@ TradingEnvironment IBKRTradingEngine::environment() const {
 std::string IBKRTradingEngine::accountId() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return accountId_;
-}
-
-/**
- * Czy wolno wysyłać zlecenia na konto LIVE.
- * Domyślnie NIE. Zgoda wymaga świadomego ustawienia zmiennej środowiskowej
- * GIEDA_ALLOW_LIVE_ORDERS=1 (dokładnie "1") przed uruchomieniem aplikacji;
- * każda inna wartość lub jej brak zostawia blokadę. Wartość jest czytana
- * raz na start, więc zmiana w trakcie działania nie ma wpływu.
- * @return true tylko przy jawnie włączonej zgodzie.
- */
-bool IBKRTradingEngine::liveOrdersAllowed() const {
-    static const bool allowed = [] {
-        const char* value = std::getenv("GIEDA_ALLOW_LIVE_ORDERS");
-        const bool enabled = value != nullptr && std::string(value) == "1";
-        if (enabled) {
-            ErrorLogger::warning(
-                "Silnik zleceń IBKR: WŁĄCZONO wysyłanie zleceń LIVE "
-                "(GIEDA_ALLOW_LIVE_ORDERS=1).");
-        }
-        return enabled;
-    }();
-    return allowed;
 }
 
 ContractSpec IBKRTradingEngine::contractSpec(

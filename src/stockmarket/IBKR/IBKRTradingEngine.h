@@ -81,7 +81,6 @@ public:
     bool isConnected() const override;
     TradingEnvironment environment() const override;
     std::string accountId() const override;
-    bool liveOrdersAllowed() const override;
     ContractSpec contractSpec(const std::string& product) const override;
     double plnPerUnit(const std::string& currency) const override;
     bool reserveOrderIds(OrderIds& ids, std::string& error) override;

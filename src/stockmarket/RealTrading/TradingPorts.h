@@ -82,8 +82,6 @@ public:
     virtual bool isConnected() const = 0;
     virtual TradingEnvironment environment() const = 0;
     virtual std::string accountId() const = 0;
-    /** Czy wolno wysyłać zlecenia na konto LIVE (domyślnie nie). */
-    virtual bool liveOrdersAllowed() const = 0;
     virtual ContractSpec contractSpec(const std::string& product) const = 0;
     /** Kurs PLN za jednostkę waluty; 0, gdy brak świeżych danych. */
     virtual double plnPerUnit(const std::string& currency) const = 0;
