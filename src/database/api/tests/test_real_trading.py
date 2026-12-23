@@ -182,6 +182,35 @@ def test_encode_proposal_row_brak_danych_to_pusty_tekst():
     assert fields[PROPOSAL_TSV_COLUMNS.index("algorithm_name")] == "A%09B"
 
 
+def test_endpoint_pending_table_zwraca_propozycje():
+    """Regresja: endpoint nie może kończyć się błędem 500, gdy istnieje propozycja."""
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from real_trading.proposal_encoding import PROPOSAL_TSV_COLUMNS
+    from real_trading.routes import router
+
+    proposal = {column: "1" for column in PROPOSAL_TSV_COLUMNS}
+    proposal["filter_id"] = 1
+    application = FastAPI()
+    application.include_router(router)
+    application.state.real_trade_proposals = MagicMock()
+    application.state.real_trade_proposals.list_unpresented.return_value = [
+        proposal
+    ]
+    application.state.real_trade_filters = MagicMock()
+    application.state.real_trade_filters.list_filters.return_value = [
+        {"id": 1, "default_amount_pln": "5.00"}
+    ]
+
+    response = TestClient(application).get(
+        "/api/real-trading/proposals/pending/table"
+    )
+
+    assert response.status_code == 200
+    assert len(response.text.split("\t")) == len(PROPOSAL_TSV_COLUMNS)
+
+
 def _sqlite_signals():
     """Tworzy w pamięci tabelę sygnałów do sprawdzania warunków filtra."""
     import sqlite3

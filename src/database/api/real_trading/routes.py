@@ -16,6 +16,7 @@ from real_trading.filter_repository import (
     FilterNotFoundError,
 )
 from real_trading.order_repository import OrderAlreadyExistsError
+from real_trading.proposal_encoding import encode_proposal_row
 from real_trading.schema import ORDER_STATUSES
 
 router = APIRouter(prefix="/api/real-trading")
