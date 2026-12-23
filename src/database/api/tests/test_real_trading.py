@@ -180,3 +180,91 @@ def test_encode_proposal_row_brak_danych_to_pusty_tekst():
     assert fields[PROPOSAL_TSV_COLUMNS.index("amount_pln")] == "10.00"
     assert fields[PROPOSAL_TSV_COLUMNS.index("ai_name")] == ""
     assert fields[PROPOSAL_TSV_COLUMNS.index("algorithm_name")] == "A%09B"
+
+
+def _sqlite_signals():
+    """Tworzy w pamięci tabelę sygnałów do sprawdzania warunków filtra."""
+    import sqlite3
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE s (id INTEGER, product TEXT, direction TEXT, "
+        "algorithm_name TEXT, signal_status TEXT)"
+    )
+    rows = [
+        (1, "EUR/USD", "long", "ChatGPT", "long"),
+        (2, "USD/JPY", "short", "ChatGPT", "short"),
+        (3, "USD/JPY", "short", "Grok", "short"),
+        (4, "GER30", "long", "ChatGPT", "long"),
+        (5, "EUR/USD", "flat", "ChatGPT", "flat"),
+    ]
+    connection.executemany("INSERT INTO s VALUES (?, ?, ?, ?, ?)", rows)
+    return connection
+
+
+def _matching_ids(filters):
+    """Zwraca id wierszy spełniających filtr zbudowany wspólnym budowniczym."""
+    from transaction_report_filters import build_transaction_filter_conditions
+
+    columns = {
+        name: {"filter": "exact"}
+        for name in ("product", "direction", "algorithm_name",
+                     "signal_status")
+    }
+    conditions, values = build_transaction_filter_conditions(
+        filters,
+        column_definitions=columns,
+        static_options={},
+        expression_for=lambda name, _definition: f"s.{name}",
+        legacy_signal_max_id=0,
+    )
+    where = " AND ".join(conditions) or "1"
+    query = ("SELECT id FROM s AS s WHERE " + where + " ORDER BY id").replace(
+        "%s", "?"
+    )
+    return [row[0] for row in _sqlite_signals().execute(query, values)]
+
+
+def test_single_instrument_filter():
+    assert _matching_ids({"product": ["EUR/USD"]}) == [1, 5]
+
+
+def test_values_in_one_group_are_joined_by_or():
+    assert _matching_ids({"product": ["EUR/USD", "USD/JPY"]}) == [1, 2, 3, 5]
+
+
+def test_groups_are_joined_by_and():
+    assert _matching_ids({
+        "product": ["EUR/USD", "USD/JPY"],
+        "direction": ["long", "short"],
+        "algorithm_name": ["ChatGPT"],
+    }) == [1, 2]
+
+
+def test_adding_group_only_narrows_result():
+    wide = _matching_ids({"product": ["EUR/USD", "USD/JPY"]})
+    narrow = _matching_ids({
+        "product": ["EUR/USD", "USD/JPY"], "signal_status": ["long"],
+    })
+    assert narrow == [1] and set(narrow) < set(wide)
+
+
+def test_removed_group_widens_result():
+    assert _matching_ids({"product": ["USD/JPY"], "algorithm_name": []}) == [2, 3]
+
+
+def test_legacy_filter_with_hidden_criteria_still_matches():
+    assert _matching_ids({
+        "signal_status": ["short"], "algorithm_name": ["Grok"],
+    }) == [3]
+
+
+def test_saved_legacy_filter_roundtrips_through_tsv_encoding():
+    from real_trading.filter_encoding import encode_filter_row
+
+    line = encode_filter_row({
+        "id": 1, "is_active": False, "max_signal_age_seconds": 300,
+        "default_amount_pln": "10", "name": "Stary",
+        "filters": {"signal_status": ["long"], "product": ["EUR/USD"]},
+    })
+    assert line.endswith("signal_status=long;product=EUR%2FUSD")

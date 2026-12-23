@@ -81,6 +81,7 @@ add_executable(gieda WIN32
     src/pages/realtrading/RealTradeFilterEditorDialog.cpp
     src/stockmarket/RealTrading/RealTradingClient.cpp
     src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
+    src/stockmarket/RealTrading/RealTradeCriteriaBuilder.cpp
     src/stockmarket/RealTrading/TsvText.cpp
     src/stockmarket/RealTrading/AmountParser.cpp
     src/stockmarket/RealTrading/RealTradeProposalCodec.cpp
@@ -187,6 +188,26 @@ if(BUILD_TESTING)
     add_test(
         NAME real_trade_filter_codec_tests
         COMMAND real_trade_filter_codec_tests
+    )
+
+    add_executable(real_trade_criteria_builder_tests
+        src/stockmarket/RealTrading/RealTradeCriteriaBuilder.cpp
+        src/stockmarket/RealTrading/tests/RealTradeCriteriaBuilderTests.cpp
+    )
+    set_property(
+        TARGET real_trade_criteria_builder_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(real_trade_criteria_builder_tests PRIVATE
+        src/stockmarket/RealTrading
+    )
+    target_link_options(real_trade_criteria_builder_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME real_trade_criteria_builder_tests
+        COMMAND real_trade_criteria_builder_tests
     )
 
     add_executable(trade_proposal_tests
