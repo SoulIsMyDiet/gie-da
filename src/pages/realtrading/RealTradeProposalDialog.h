@@ -30,6 +30,8 @@ public:
         ApprovalHandler approve;
         // „Anuluj” lub zamknięcie okna: żadne zlecenie nie jest wysyłane.
         std::function<void(const RealTradeProposal&)> decline;
+        // Opis konta (PAPER/LIVE) pokazywany na górze okna; pusty = nieznane.
+        EnvironmentDescriber describeEnvironment;
     };
 
     /**
@@ -97,6 +99,11 @@ private:
     void refreshMarketDisplay();
 
     /**
+     * Odświeża baner z rodzajem konta PAPER/LIVE (Front).
+     */
+    void refreshEnvironmentBanner();
+
+    /**
      * Obsługuje „Zgoda”: waliduje i przekazuje propozycję dalej (mix).
      */
     void onApprove();
@@ -129,6 +136,8 @@ private:
     HWND amountEdit_ = nullptr;
     HWND messageLabel_ = nullptr;
     HWND queueLabel_ = nullptr;
+    HWND environmentLabel_ = nullptr;
+    bool environmentIsLive_ = false;
     HWND approveButton_ = nullptr;
     HWND declineButton_ = nullptr;
     QuoteProvider quoteProvider_;

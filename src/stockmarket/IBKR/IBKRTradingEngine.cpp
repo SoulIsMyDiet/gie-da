@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <exception>
 
@@ -532,10 +533,26 @@ std::string IBKRTradingEngine::accountId() const {
     return accountId_;
 }
 
+/**
+ * Czy wolno wysyłać zlecenia na konto LIVE.
+ * Domyślnie NIE. Zgoda wymaga świadomego ustawienia zmiennej środowiskowej
+ * GIEDA_ALLOW_LIVE_ORDERS=1 (dokładnie "1") przed uruchomieniem aplikacji;
+ * każda inna wartość lub jej brak zostawia blokadę. Wartość jest czytana
+ * raz na start, więc zmiana w trakcie działania nie ma wpływu.
+ * @return true tylko przy jawnie włączonej zgodzie.
+ */
 bool IBKRTradingEngine::liveOrdersAllowed() const {
-    // Handel LIVE jest wyłączony na stałe; włączenie wymaga świadomej zmiany
-    // kodu po testach na koncie Paper.
-    return false;
+    static const bool allowed = [] {
+        const char* value = std::getenv("GIEDA_ALLOW_LIVE_ORDERS");
+        const bool enabled = value != nullptr && std::string(value) == "1";
+        if (enabled) {
+            ErrorLogger::warning(
+                "Silnik zleceń IBKR: WŁĄCZONO wysyłanie zleceń LIVE "
+                "(GIEDA_ALLOW_LIVE_ORDERS=1).");
+        }
+        return enabled;
+    }();
+    return allowed;
 }
 
 ContractSpec IBKRTradingEngine::contractSpec(

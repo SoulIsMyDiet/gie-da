@@ -162,6 +162,11 @@ bool RealTradeProposalDialog::createWindowIfNeeded() {
         {L"Stop Loss", ProposedStopLoss},
     };
     int y = margin;
+    // Front: baner z rodzajem konta (PAPER/LIVE), zawsze widoczny na górze.
+    environmentLabel_ = createChild(
+        window_, instance_, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE,
+        margin, y, clientWidth - 2 * margin, rowHeight + 4);
+    y += rowHeight + 8;
     for (const Row& row : rows) {
         if (row.field < 0) {
             y += 4;
@@ -213,7 +218,7 @@ bool RealTradeProposalDialog::createWindowIfNeeded() {
     }
     if (amountEdit_ == nullptr || approveButton_ == nullptr ||
         declineButton_ == nullptr || messageLabel_ == nullptr ||
-        queueLabel_ == nullptr) {
+        queueLabel_ == nullptr || environmentLabel_ == nullptr) {
         DestroyWindow(window_);
         window_ = nullptr;
         return false;
@@ -249,6 +254,7 @@ bool RealTradeProposalDialog::show(
     fillSignalFields();
     setText(amountEdit_, TextConversion::utf8ToWide(proposal.amountPln));
     setMessage("", false);
+    refreshEnvironmentBanner();
     refreshQuote();
     refreshMarketDisplay();
     buttonsEnabledAtMs_ = GetTickCount64() + buttonLockMs;
@@ -380,6 +386,23 @@ void RealTradeProposalDialog::refreshMarketDisplay() {
     updateButtons();
 }
 
+void RealTradeProposalDialog::refreshEnvironmentBanner() {
+    EnvironmentInfo info;
+    if (callbacks_.describeEnvironment) {
+        info = callbacks_.describeEnvironment();
+    }
+    environmentIsLive_ = info.isLive;
+    const std::wstring text = info.label.empty()
+        ? std::wstring(L"KONTO NIEZNANE – brak połączenia z IB Gateway")
+        : TextConversion::utf8ToWide(info.label);
+    wchar_t current[256]{};
+    GetWindowTextW(environmentLabel_, current, 256);
+    if (text != current) {
+        setText(environmentLabel_, text);
+        InvalidateRect(environmentLabel_, nullptr, TRUE);
+    }
+}
+
 void RealTradeProposalDialog::updateButtons() {
     const bool locked = GetTickCount64() < buttonsEnabledAtMs_;
     const bool expired = proposal_ && nowUtcMs() > proposal_->expiresAtUtcMs;
@@ -447,6 +470,30 @@ void RealTradeProposalDialog::onApprove() {
         return;
     }
     ApprovalRequest request{*proposal_, amount, quote_, *levels_};
+    // Przy koncie LIVE wymagamy osobnego, jawnego potwierdzenia rzeczywistych środków.
+    refreshEnvironmentBanner();
+    if (environmentIsLive_) {
+        const std::wstring question =
+            L"Za chwilę zostanie wysłane zlecenie na RZECZYWISTE konto LIVE.\n\n" +
+            TextConversion::utf8ToWide(
+                proposal_->product + " " +
+                (proposal_->direction == TradeDirection::Long ? "LONG"
+                                                              : "SHORT") +
+                ", kwota " + amount + " PLN") +
+            L"\n\nCzy na pewno wysłać zlecenie?";
+        if (MessageBoxW(
+                window_, question.c_str(), L"Konto LIVE – potwierdzenie",
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST) !=
+            IDYES) {
+            finish("Anulowano na etapie potwierdzenia LIVE. "
+                   "Zlecenie nie zostało wysłane.");
+            return;
+        }
+        if (!proposal_ || nowUtcMs() > proposal_->expiresAtUtcMs) {
+            finish("Propozycja wygasła – zgoda jest zablokowana.");
+            return;
+        }
+    }
     const ApprovalResult result = callbacks_.approve(request);
     if (!result.accepted) {
         finish(result.message);
@@ -500,10 +547,25 @@ LRESULT CALLBACK RealTradeProposalDialog::windowProcedure(
                 quoteRefreshIntervalMs) {
                 dialog->refreshQuote();
             }
+            dialog->refreshEnvironmentBanner();
             dialog->refreshMarketDisplay();
         }
         return 0;
     case WM_CTLCOLORSTATIC:
+        if (reinterpret_cast<HWND>(lParam) == dialog->environmentLabel_) {
+            HDC deviceContext = reinterpret_cast<HDC>(wParam);
+            static HBRUSH liveBrush = CreateSolidBrush(RGB(180, 0, 0));
+            static HBRUSH otherBrush = CreateSolidBrush(RGB(220, 235, 220));
+            SetBkMode(deviceContext, OPAQUE);
+            if (dialog->environmentIsLive_) {
+                SetTextColor(deviceContext, RGB(255, 255, 255));
+                SetBkColor(deviceContext, RGB(180, 0, 0));
+                return reinterpret_cast<LRESULT>(liveBrush);
+            }
+            SetTextColor(deviceContext, RGB(0, 90, 0));
+            SetBkColor(deviceContext, RGB(220, 235, 220));
+            return reinterpret_cast<LRESULT>(otherBrush);
+        }
         if (reinterpret_cast<HWND>(lParam) == dialog->messageLabel_ &&
             dialog->messageIsProblem_) {
             HDC deviceContext = reinterpret_cast<HDC>(wParam);

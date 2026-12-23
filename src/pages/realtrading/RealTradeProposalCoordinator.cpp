@@ -22,7 +22,8 @@ RealTradeProposalCoordinator::~RealTradeProposalCoordinator() {
 
 bool RealTradeProposalCoordinator::start(
     HINSTANCE instance, HWND mainWindow, UINT arrivedMessage,
-    QuoteProvider quoteProvider, ApprovalHandler approvalHandler) {
+    QuoteProvider quoteProvider, ApprovalHandler approvalHandler,
+    EnvironmentDescriber describeEnvironment) {
     if (worker_.joinable()) {
         return true;
     }
@@ -41,6 +42,7 @@ bool RealTradeProposalCoordinator::start(
             return result;
         };
     }
+    callbacks.describeEnvironment = std::move(describeEnvironment);
     callbacks.decline = [this](const RealTradeProposal& proposal) {
         handleDecline(proposal);
     };

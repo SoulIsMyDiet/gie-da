@@ -34,3 +34,18 @@ struct ApprovalResult {
  * Gdy jest pusta, wysyłka zleceń jest niedostępna i nic nie jest wysyłane.
  */
 using ApprovalHandler = std::function<ApprovalResult(const ApprovalRequest&)>;
+
+/**
+ * Opis konta, z którym połączona jest aplikacja (pokazywany w oknie zgody).
+ */
+struct EnvironmentInfo {
+    // Tekst dla użytkownika, np. "PAPER (konto testowe) – DU123".
+    std::string label;
+    // true tylko dla rozpoznanego konta LIVE (wtedy wymagane dodatkowe pytanie).
+    bool isLive = false;
+};
+
+/**
+ * Funkcja zwracająca bieżący opis konta; pusta oznacza brak informacji.
+ */
+using EnvironmentDescriber = std::function<EnvironmentInfo()>;

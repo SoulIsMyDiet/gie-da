@@ -31,11 +31,14 @@ public:
      * @param quoteProvider Źródło kwotowań bid/ask (może zwracać brak danych).
      * @param approvalHandler Wysyłka zatwierdzonej propozycji; pusta funkcja
      *        oznacza, że wysyłka zleceń jest niedostępna.
+     * @param describeEnvironment Opis konta PAPER/LIVE pokazywany w oknie
+     *        zgody (może być pusty).
      * @return false, jeśli nie udało się uruchomić wątku odpytywania.
      */
     bool start(
         HINSTANCE instance, HWND mainWindow, UINT arrivedMessage,
-        QuoteProvider quoteProvider, ApprovalHandler approvalHandler);
+        QuoteProvider quoteProvider, ApprovalHandler approvalHandler,
+        EnvironmentDescriber describeEnvironment = {});
 
     /**
      * Zatrzymuje odpytywanie i zamyka okno (wywołać przy zamykaniu aplikacji).

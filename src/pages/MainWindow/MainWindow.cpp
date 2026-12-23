@@ -154,8 +154,28 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
         return LiveQuote{};
     };
     ApprovalHandler approvalHandler;
+    EnvironmentDescriber describeEnvironment;
 #ifdef ENABLE_IBKR_TWS_API
     IBKRTradingEngine& engine = ibkrClient_.enableTrading(orderRecorder_);
+    describeEnvironment = [&engine]() {
+        EnvironmentInfo info;
+        const std::string account = engine.accountId();
+        switch (engine.environment()) {
+            case TradingEnvironment::Live:
+                info.isLive = true;
+                info.label = "KONTO LIVE – rzeczywiste środki (" + account + ")";
+                if (!engine.liveOrdersAllowed()) {
+                    info.label += " – zlecenia zablokowane";
+                }
+                break;
+            case TradingEnvironment::Paper:
+                info.label = "PAPER – konto testowe (" + account + ")";
+                break;
+            default:
+                break;
+        }
+        return info;
+    };
     orderRecorder_.start();
     quoteProvider = [this](const std::string& product) {
         return ibkrClient_.liveQuote(product);
@@ -173,7 +193,8 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
 #endif
     if (!proposalCoordinator_.start(
             instance_, handle_, realTradeProposalMessage,
-            std::move(quoteProvider), std::move(approvalHandler))) {
+            std::move(quoteProvider), std::move(approvalHandler),
+            std::move(describeEnvironment))) {
         ErrorLogger::warning(
             "Powiadomienia o propozycjach rzeczywistych transakcji są wyłączone.");
     }

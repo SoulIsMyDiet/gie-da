@@ -57,7 +57,8 @@ ApprovalResult RealTradeApprovalService::approve(
         !gateway_.liveOrdersAllowed()) {
         return refuse(
             "Połączono z kontem LIVE. Wysyłanie zleceń LIVE jest wyłączone; "
-            "użyj konta PAPER.");
+            "użyj konta PAPER albo ustaw GIEDA_ALLOW_LIVE_ORDERS=1 i "
+            "uruchom aplikację ponownie.");
     }
     if (!gateway_.isConnected()) {
         return refuse("Brak połączenia z IB Gateway.");
