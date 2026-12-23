@@ -270,6 +270,7 @@ public:
     std::string calls;
     std::string lastStatus;
     bool finishedOrdered = false;
+    NewOrderRecord lastRecord;
 
     bool claim(std::uint64_t, const std::string&, std::string& e) override {
         calls += "C";
@@ -278,8 +279,9 @@ public:
         }
         return claimOk;
     }
-    bool createOrder(const NewOrderRecord&, std::string& e) override {
+    bool createOrder(const NewOrderRecord& record, std::string& e) override {
         calls += "O";
+        lastRecord = record;
         if (!createOk) {
             e = "błąd zapisu";
         }
@@ -414,11 +416,27 @@ void testApprovalService() {
         FakeGateway gateway;
         FakeStore store;
         LiveQuote moved = freshQuote();
-        moved.ask = 1.1100;
-        moved.bid = 1.1098;
+        moved.ask = 1.2500;
+        moved.bid = 1.2498;
         auto service = makeService(gateway, store, moved);
         check(!service.approve(makeRequest()).accepted && gateway.submitCalls == 0,
-              "zmiana ceny względem okna: odmowa");
+              "zmiana ceny powyżej 10% względem okna: odmowa");
+    }
+    {
+        FakeGateway gateway;
+        FakeStore store;
+        LiveQuote moved = freshQuote();
+        moved.ask = 1.1550;
+        moved.bid = 1.1548;
+        auto service = makeService(gateway, store, moved);
+        check(service.approve(makeRequest()).accepted &&
+                  gateway.submitCalls == 1,
+              "zmiana ceny o 5% (poniżej bufora 10%): zlecenie przechodzi");
+        check(std::fabs(gateway.lastRequest.entryLimit - 1.1550 * 1.001) < 0.0001,
+              "limit wejścia nadal ask + 0,1%, a nie 10%");
+        check(std::fabs(store.lastRecord.plannedEntryPrice - 1.1550) < 0.0001 &&
+                  store.lastRecord.contractMultiplier > 0.0,
+              "zapisano planowaną cenę wejścia i mnożnik kontraktu");
     }
     {
         FakeGateway gateway;

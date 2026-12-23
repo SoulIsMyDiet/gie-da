@@ -62,6 +62,11 @@ struct NewOrderRecord {
     double fxRateToPln = 0.0;
     std::string currency;
     double quantity = 0.0;
+    // Planowana cena wejścia (Ask dla LONG, Bid dla SHORT) w chwili zgody;
+    // odniesienie do liczenia rzeczywistego poślizgu.
+    double plannedEntryPrice = 0.0;
+    // Mnożnik kontraktu IBKR – potrzebny do przeliczenia wyniku na PLN.
+    double contractMultiplier = 0.0;
     double entryLimit = 0.0;
     double takeProfit = 0.0;
     double stopLoss = 0.0;

@@ -283,6 +283,12 @@ bool RealTradingClient::createOrder(
     }
     body += jsonText("currency", order.currency) + ",";
     body += jsonField("quantity", order.quantity) + ",";
+    if (order.plannedEntryPrice > 0.0) {
+        body += jsonField("planned_entry_price", order.plannedEntryPrice) + ",";
+    }
+    if (order.contractMultiplier > 0.0) {
+        body += jsonField("contract_multiplier", order.contractMultiplier) + ",";
+    }
     body += jsonField("entry_limit_price", order.entryLimit) + ",";
     body += jsonField("take_profit_price", order.takeProfit) + ",";
     body += jsonField("stop_loss_price", order.stopLoss);

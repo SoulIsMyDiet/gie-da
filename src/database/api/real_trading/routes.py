@@ -73,6 +73,8 @@ class OrderCreateRequest(BaseModel):
     fx_rate_to_pln: Optional[Decimal] = None
     currency: str = Field(min_length=1, max_length=8)
     quantity: Decimal = Field(gt=0)
+    planned_entry_price: Optional[Decimal] = Field(default=None, gt=0)
+    contract_multiplier: Optional[Decimal] = Field(default=None, gt=0)
     entry_limit_price: Decimal = Field(gt=0)
     take_profit_price: Decimal = Field(gt=0)
     stop_loss_price: Decimal = Field(gt=0)

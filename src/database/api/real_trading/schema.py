@@ -40,6 +40,32 @@ def _enum_values(values: tuple) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
 
+def _add_order_columns_if_missing(cursor: Any) -> None:
+    """Dodaje do istniejącej tabeli zleceń kolumny potrzebne do porównań.
+
+    Migracja jest idempotentna i nie zmienia istniejących rekordów: starsze
+    zlecenia dostają NULL (nieznane), a nie wymyślone wartości.
+
+    :param cursor: Otwarty kursor MySQL.
+    :raises mysql.connector.Error: Gdy baza odrzuci polecenie.
+    """
+    for column, definition in (
+        ("planned_entry_price", "DECIMAL(20, 10) NULL"),
+        ("contract_multiplier", "DECIMAL(20, 6) NULL"),
+    ):
+        cursor.execute(
+            "SELECT COUNT(*) FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() "
+            "AND TABLE_NAME = 'real_trade_orders' AND COLUMN_NAME = %s",
+            (column,),
+        )
+        if cursor.fetchone()[0] == 0:
+            cursor.execute(
+                f"ALTER TABLE real_trade_orders ADD COLUMN {column} "
+                f"{definition} AFTER filled_quantity"
+            )
+
+
 def initialize_schema(cursor: Any) -> None:
     """Tworzy brakujące tabele modułu bez ruszania istniejących danych.
 
@@ -130,6 +156,8 @@ def initialize_schema(cursor: Any) -> None:
             currency VARCHAR(8) NOT NULL,
             quantity DECIMAL(20, 6) NOT NULL,
             filled_quantity DECIMAL(20, 6) NOT NULL DEFAULT 0,
+            planned_entry_price DECIMAL(20, 10) NULL,
+            contract_multiplier DECIMAL(20, 6) NULL,
             entry_limit_price DECIMAL(20, 10) NOT NULL,
             take_profit_price DECIMAL(20, 10) NOT NULL,
             stop_loss_price DECIMAL(20, 10) NOT NULL,
@@ -152,6 +180,7 @@ def initialize_schema(cursor: Any) -> None:
         COLLATE utf8mb4_unicode_ci
         """
     )
+    _add_order_columns_if_missing(cursor)
     # Realizacje z IBKR; exec_id jest unikalny, więc powtórki są pomijane.
     cursor.execute(
         """

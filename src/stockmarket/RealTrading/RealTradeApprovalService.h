@@ -36,8 +36,18 @@ public:
     /** Referencja zlecenia widoczna w IBKR dla danej propozycji. */
     static std::string orderRefFor(std::uint64_t proposalId);
 
-    /** Bufor poślizgu limitu wejścia (0,1%). */
-    static constexpr double slippageBuffer = 0.001;
+    /**
+     * Margines limitu wejścia (0,1%): o tyle ponad Ask (LONG) lub pod Bid
+     * (SHORT) ustawiamy limit zlecenia. To jedyny faktyczny ogranicznik ceny
+     * wykonania wysyłany do IBKR; NIE jest to dopuszczalny dryf ceny.
+     */
+    static constexpr double entryLimitBuffer = 0.001;
+    /**
+     * Walidacyjny bufor poślizgu (10%): maksymalna zmiana ceny wejścia
+     * względem ceny pokazanej w oknie, po której aplikacja odmawia wysyłki.
+     * Nie wpływa na limit wysyłany do IBKR.
+     */
+    static constexpr double priceDriftTolerance = 0.10;
     /** Maksymalny wiek kwotowania przy wysyłce. */
     static constexpr std::int64_t maximumQuoteAgeMs = 15000;
 

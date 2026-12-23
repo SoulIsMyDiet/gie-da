@@ -60,10 +60,11 @@ class RealTradeOrderRepository:
                     "account_id, order_ref, entry_order_id, "
                     "take_profit_order_id, stop_loss_order_id, status, "
                     "amount_pln, fx_rate_to_pln, currency, quantity, "
+                    "planned_entry_price, contract_multiplier, "
                     "entry_limit_price, take_profit_price, stop_loss_price, "
                     "quote_bid, quote_ask, quote_received_at_utc) VALUES "
                     "(%s, %s, %s, %s, %s, %s, %s, 'submitting', %s, %s, %s, "
-                    "%s, %s, %s, %s, %s, %s, "
+                    "%s, %s, %s, %s, %s, %s, %s, %s, "
                     "DATE_ADD('1970-01-01 00:00:00.000000', "
                     "INTERVAL %s MICROSECOND))",
                     (
@@ -73,7 +74,9 @@ class RealTradeOrderRepository:
                         fields["take_profit_order_id"],
                         fields["stop_loss_order_id"], fields["amount_pln"],
                         fields.get("fx_rate_to_pln"), fields["currency"],
-                        fields["quantity"], fields["entry_limit_price"],
+                        fields["quantity"], fields.get("planned_entry_price"),
+                        fields.get("contract_multiplier"),
+                        fields["entry_limit_price"],
                         fields["take_profit_price"],
                         fields["stop_loss_price"], fields.get("quote_bid"),
                         fields.get("quote_ask"),

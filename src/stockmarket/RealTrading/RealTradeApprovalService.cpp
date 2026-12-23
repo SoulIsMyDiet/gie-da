@@ -84,7 +84,7 @@ ApprovalResult RealTradeApprovalService::approve(
     // Cena nie może odjechać od tej, którą użytkownik widział w oknie.
     if (request.levels.entryPrice > 0.0 &&
         std::fabs(levels.entryPrice - request.levels.entryPrice) >
-            request.levels.entryPrice * slippageBuffer) {
+            request.levels.entryPrice * priceDriftTolerance) {
         return refuse(
             "Cena zmieniła się od ostatniego odświeżenia okna "
             "(było " + OrderSizing::formatNumber(request.levels.entryPrice, 6) +
@@ -94,7 +94,8 @@ ApprovalResult RealTradeApprovalService::approve(
 
     // 4. Limit wejścia i spójność poziomów względem limitu.
     const double entryLimit =
-        OrderSizing::computeEntryLimit(proposal.direction, quote, slippageBuffer);
+        OrderSizing::computeEntryLimit(
+            proposal.direction, quote, entryLimitBuffer);
     if (!(entryLimit > 0.0)) {
         return refuse("Nie można wyliczyć limitu ceny wejścia.");
     }
@@ -104,8 +105,8 @@ ApprovalResult RealTradeApprovalService::approve(
         : (levels.takeProfit < entryLimit && levels.stopLoss > entryLimit);
     if (!limitAllowsLevels) {
         return refuse(
-            "Bufor poślizgu (0,1%) jest większy niż odległość TP lub SL od "
-            "ceny wejścia.");
+            "Margines limitu wejścia (0,1%) jest większy niż odległość TP "
+            "lub SL od ceny wejścia.");
     }
 
     // 5. Kwota PLN -> ilość (bez automatycznego zwiększania kwoty).
@@ -165,6 +166,8 @@ ApprovalResult RealTradeApprovalService::approve(
     record.fxRateToPln = fxRate;
     record.currency = spec.currency;
     record.quantity = sizing.quantity;
+    record.plannedEntryPrice = levels.entryPrice;
+    record.contractMultiplier = spec.multiplier;
     record.entryLimit = entryLimit;
     record.takeProfit = levels.takeProfit;
     record.stopLoss = levels.stopLoss;
