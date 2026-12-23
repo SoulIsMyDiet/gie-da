@@ -129,6 +129,7 @@ ApprovalResult RealTradeApprovalService::approve(
     sizingInput.multiplier = spec.multiplier;
     sizingInput.minimumSize = spec.minimumSize;
     sizingInput.sizeIncrement = spec.sizeIncrement;
+    sizingInput.fractionalAllowed = spec.fractionalAllowed;
     const SizingResult sizing = OrderSizing::computeQuantity(sizingInput);
     if (!sizing.ok) {
         return refuse(sizing.message);

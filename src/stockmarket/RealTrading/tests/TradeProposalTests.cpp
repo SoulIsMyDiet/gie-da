@@ -341,6 +341,47 @@ void testSizing() {
           "za mała kwota: odmowa z komunikatem");
     input.amountPln = 0;
     check(!OrderSizing::computeQuantity(input).ok, "zerowa kwota");
+
+    // Instrument bez ułamków (np. EUR/USD): krok 0,01 z IBKR nie wystarcza.
+    SizingInput fx;
+    fx.amountPln = 5.0;
+    fx.plnPerCurrencyUnit = 4.15383;
+    fx.price = 1.1204;
+    fx.minimumSize = 0.01;
+    fx.sizeIncrement = 0.01;
+    SizingResult fxResult = OrderSizing::computeQuantity(fx);
+    check(fxResult.ok && near(fxResult.quantity, 1.0) &&
+              fxResult.notionalPln <= 5.0,
+          "bez ułamków: największa całkowita ilość w budżecie (1, nie 1,07)");
+    fx.amountPln = 4.0;
+    fxResult = OrderSizing::computeQuantity(fx);
+    check(!fxResult.ok && !fxResult.message.empty(),
+          "bez ułamków: budżet poniżej 1 jednostki blokuje zlecenie");
+    fx.amountPln = 10.0;
+    fxResult = OrderSizing::computeQuantity(fx);
+    check(fxResult.ok && near(fxResult.quantity, 2.0),
+          "bez ułamków: 10 PLN to 2 jednostki, bez zaokrąglania w górę");
+
+    // Instrument z ułamkami: poprawny krok, bez zaokrąglania do całości.
+    fx.fractionalAllowed = true;
+    fx.amountPln = 5.0;
+    fxResult = OrderSizing::computeQuantity(fx);
+    check(fxResult.ok && near(fxResult.quantity, 1.07),
+          "ułamki dozwolone: krok 0,01");
+
+    // Minimum brokera większe niż krok całkowity.
+    SizingInput lot;
+    lot.amountPln = 100.0;
+    lot.plnPerCurrencyUnit = 1.0;
+    lot.price = 10.0;
+    lot.minimumSize = 20.0;
+    lot.sizeIncrement = 5.0;
+    check(!OrderSizing::computeQuantity(lot).ok,
+          "ilość poniżej minimum brokera: blokada");
+    lot.amountPln = 230.0;
+    const SizingResult lotResult = OrderSizing::computeQuantity(lot);
+    check(lotResult.ok && near(lotResult.quantity, 20.0),
+          "krok 5: 23 → 20 (w dół do wielokrotności kroku)");
 }
 
 /** Sprawdza limit wejścia z buforem poślizgu dla LONG i SHORT. */

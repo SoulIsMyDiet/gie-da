@@ -21,6 +21,10 @@ struct SizingInput {
     // Minimalna wielkość zlecenia i krok ilości z kontraktu IBKR.
     double minimumSize = 0.0;
     double sizeIncrement = 0.0;
+    // Czy kontrakt przyjmuje ilości ułamkowe. Domyślnie nie: IBKR odrzuca
+    // ułamki (kod 10318) także dla instrumentów, których krok w szczegółach
+    // kontraktu wynosi np. 0,01, więc ułamki włączamy tylko świadomie.
+    bool fractionalAllowed = false;
 };
 
 /**

@@ -125,6 +125,8 @@ private:
     std::map<int, FxRate> fxByRequestId_;
     std::unordered_map<int, std::string> refByOrderId_;
     std::set<int> entryOrderIds_;
+    // Odwołania zleceń, których wejście IBKR odrzucił (do tłumienia błędów TP/SL).
+    std::set<std::string> rejectedRefs_;
     std::set<std::string> seenOrderRefs_;
     bool openOrdersEnded_ = false;
     bool executionsEnded_ = false;

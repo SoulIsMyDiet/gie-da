@@ -48,10 +48,17 @@ SizingResult OrderSizing::computeQuantity(const SizingInput& input) {
     const double unitValuePln =
         input.price * input.multiplier * input.plnPerCurrencyUnit;
     const double rawQuantity = input.amountPln / unitValuePln;
-    const double steps = std::floor(rawQuantity / input.sizeIncrement + epsilon);
-    const double quantity = steps * input.sizeIncrement;
-    const double minimumQuantity =
-        std::max(input.minimumSize, input.sizeIncrement);
+    // Instrument bez ułamków: krok i minimum zaokrąglamy W GÓRĘ do liczby
+    // całkowitej (to wymagania, nie ilość), a samą ilość zawsze w DÓŁ.
+    const double increment = input.fractionalAllowed
+        ? input.sizeIncrement
+        : std::max(1.0, std::ceil(input.sizeIncrement - epsilon));
+    const double minimumSize = input.fractionalAllowed
+        ? input.minimumSize
+        : std::ceil(input.minimumSize - epsilon);
+    const double steps = std::floor(rawQuantity / increment + epsilon);
+    const double quantity = steps * increment;
+    const double minimumQuantity = std::max(minimumSize, increment);
     result.minimumAmountPln = minimumQuantity * unitValuePln;
 
     if (quantity + epsilon < minimumQuantity) {

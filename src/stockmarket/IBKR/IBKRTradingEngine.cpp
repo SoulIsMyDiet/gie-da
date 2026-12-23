@@ -81,7 +81,27 @@ const char* oppositeAction(const char* action) {
  */
 bool isOrderRejectionCode(int code) {
     return (code >= 100 && code <= 160) || code == 200 || code == 201 ||
-        code == 203 || code == 321;
+        code == 203 || code == 321 || code == 10318;
+}
+
+/**
+ * Czy kod to błąd następczy po odrzuceniu zlecenia nadrzędnego: 135 (brak
+ * zlecenia rodzica) lub ten sam 10318 zgłoszony dla zleceń TP/SL.
+ */
+bool isFollowUpOfRejectedParent(int code) {
+    return code == 135 || code == 10318;
+}
+
+/** Zrozumiały komunikat dla użytkownika; kody bez tłumaczenia zostają surowe. */
+std::string describeOrderError(
+    int code, const std::string& orderRef, const std::string& raw) {
+    if (code == 10318) {
+        return "Zlecenie " + orderRef +
+            " odrzucone przez IBKR (kod 10318): ten instrument nie "
+            "obsługuje ilości ułamkowych. Żadne zlecenie nie zostało "
+            "przyjęte ani wykonane.";
+    }
+    return "Zlecenie " + orderRef + ": " + raw;
 }
 
 } // namespace
@@ -293,6 +313,16 @@ void IBKRTradingEngine::onContractDetails(
     spec.minTick = details.minTick;
     spec.minimumSize = decimalValue(details.minSize);
     spec.sizeIncrement = decimalValue(details.sizeIncrement);
+    // Ułamki tylko dla kryptowalut; dla FX (np. EUR/USD) IBKR zwraca krok
+    // 0,01, a mimo to odrzuca ułamkową ilość kodem 10318.
+    spec.fractionalAllowed = details.contract.secType == "CRYPTO";
+    ErrorLogger::warning(
+        "Silnik zleceń IBKR: kontrakt " +
+        products_[static_cast<std::size_t>(index)] + " typ=" +
+        details.contract.secType + " minSize=" +
+        std::to_string(spec.minimumSize) + " sizeIncrement=" +
+        std::to_string(spec.sizeIncrement) + " ułamki=" +
+        (spec.fractionalAllowed ? "tak" : "nie"));
     spec.multiplier = 1.0;
     if (!details.contract.multiplier.empty()) {
         try {
@@ -487,11 +517,22 @@ void IBKRTradingEngine::onError(
         return;
     }
     bool isEntry = false;
+    bool parentRejected = false;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         isEntry = entryOrderIds_.count(id) != 0;
+        parentRejected = rejectedRefs_.count(orderRef) != 0;
+    }
+    // Zlecenia TP/SL zgłaszają błędy następcze po odrzuceniu wejścia;
+    // użytkownik dostaje wtedy tylko jeden komunikat (od zlecenia wejścia).
+    if (!isEntry && parentRejected && isFollowUpOfRejectedParent(errorCode)) {
+        return;
     }
     if (isEntry && isOrderRejectionCode(errorCode)) {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            rejectedRefs_.insert(orderRef);
+        }
         OrderStatusEvent event;
         event.orderRef = orderRef;
         event.status = "rejected";
@@ -499,7 +540,7 @@ void IBKRTradingEngine::onError(
         event.error = text;
         sink_.onOrderStatus(event);
     }
-    sink_.onUserNotice("Zlecenie " + orderRef + ": " + text);
+    sink_.onUserNotice(describeOrderError(errorCode, orderRef, text));
 }
 
 bool IBKRTradingEngine::onTickPrice(

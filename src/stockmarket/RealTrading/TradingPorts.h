@@ -22,6 +22,8 @@ struct ContractSpec {
     double minTick = 0.0;
     double minimumSize = 0.0;
     double sizeIncrement = 0.0;
+    // Czy zlecenia na tym kontrakcie mogą mieć ilość ułamkową.
+    bool fractionalAllowed = false;
 };
 
 /**
