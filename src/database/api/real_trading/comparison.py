@@ -35,6 +35,7 @@ ROW_COLUMNS = (
     "real_stop_loss", "amount_pln", "quantity", "filled_quantity",
     "sim_notional", "real_notional", "sim_result", "real_result",
     "commission", "real_net_result", "difference", "order_status",
+    "entry_limit", "limit_margin_abs", "limit_margin_pct",
 )
 TEXT_COLUMNS = frozenset((
     "algorithm", "product", "direction", "status", "slippage_kind",
@@ -196,8 +197,18 @@ def build_comparison_row(
         if slippage else None
     )
 
+    # Margines limitu: o ile limit wysłany do IBKR odbiega od ceny planowanej
+    # (dopuszczalny poślizg), a nie rzeczywisty poślizg.
+    entry_limit = _decimal(record.get("entry_limit_price"))
+    limit_margin = (
+        abs(entry_limit - planned)
+        if entry_limit is not None and planned else None
+    )
+    limit_margin_pct = (
+        limit_margin / planned * 100 if limit_margin is not None else None
+    )
+
     return {
-        "transaction_id": record.get("transaction_id"),
         "signal_id": record.get("signal_id"),
         "signal_datetime": record.get("signal_datetime"),
         "algorithm": record.get("algorithm_name"),
@@ -227,6 +238,9 @@ def build_comparison_row(
         "real_net_result": real_net,
         "difference": difference,
         "order_status": record.get("status"),
+        "entry_limit": entry_limit,
+        "limit_margin_abs": limit_margin,
+        "limit_margin_pct": limit_margin_pct,
         "matched": record.get("sim_status") is not None,
         "_result_kind": _result_kind(real_net if real_net is not None
                                      else real_gross),
@@ -329,7 +343,8 @@ def encode_row(row: Mapping[str, Any]) -> str:
         value = row.get(column)
         places = 2 if column.endswith(("_pln", "_result", "notional",
                                        "difference", "commission")) else \
-            (4 if column in ("slippage_pct", "slippage_pips") else
+            (4 if column in ("slippage_pct", "slippage_pips",
+                             "limit_margin_pct") else
              _PRICE_PLACES)
         text = _format(value, places)
         fields.append(quote(text, safe="") if column in TEXT_COLUMNS else text)

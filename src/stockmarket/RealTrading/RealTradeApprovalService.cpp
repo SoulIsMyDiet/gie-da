@@ -100,13 +100,16 @@ ApprovalResult RealTradeApprovalService::approve(
         return refuse("Nie można wyliczyć limitu ceny wejścia.");
     }
     const bool longTrade = proposal.direction == TradeDirection::Long;
+    // Przy marginesie 5% limit może leżeć poza TP/SL, więc poziomy sprawdzamy
+    // względem ceny wejścia (Ask/Bid); wykonanie poza poziomami pilnuje IBKR.
     const bool limitAllowsLevels = longTrade
-        ? (levels.takeProfit > entryLimit && levels.stopLoss < entryLimit)
-        : (levels.takeProfit < entryLimit && levels.stopLoss > entryLimit);
+        ? (levels.takeProfit > levels.entryPrice &&
+           levels.stopLoss < levels.entryPrice)
+        : (levels.takeProfit < levels.entryPrice &&
+           levels.stopLoss > levels.entryPrice);
     if (!limitAllowsLevels) {
         return refuse(
-            "Margines limitu wejścia (0,1%) jest większy niż odległość TP "
-            "lub SL od ceny wejścia.");
+            "TP lub SL leży po złej stronie ceny wejścia.");
     }
 
     // 5. Kwota PLN -> ilość (bez automatycznego zwiększania kwoty).

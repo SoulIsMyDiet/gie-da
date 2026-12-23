@@ -29,11 +29,11 @@ std::string summaryLine() {
 }
 
 /**
- * Buduje wiersz z 30 kolumnami; wskazana kolumna dostaje własną treść.
+ * Buduje wiersz z 33 kolumnami; wskazana kolumna dostaje własną treść.
  */
 std::string rowLine(std::size_t column, const std::string& value) {
     std::string line;
-    for (std::size_t index = 0; index < 30; ++index) {
+    for (std::size_t index = 0; index < 33; ++index) {
         line += index == 0 ? "" : "\t";
         line += index == column ? value : "";
     }

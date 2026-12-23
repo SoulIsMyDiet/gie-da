@@ -64,6 +64,18 @@ def test_short_favorable_and_multiple_fill_prices():
     assert row["commission"] == Decimal("6")
 
 
+def test_entry_limit_margin_is_recorded_separately_from_slippage():
+    row = build_comparison_row(
+        record(entry_limit_price="1.1550"), [fill("entry", "1000", "1.1002")]
+    )
+    assert row["entry_limit"] == Decimal("1.1550")
+    assert row["limit_margin_abs"] == Decimal("0.0550")
+    assert row["limit_margin_pct"] == Decimal("5")
+    assert row["slippage_abs"] == Decimal("0.0002")
+    missing = build_comparison_row(record(), [fill("entry", "1000", "1.1")])
+    assert missing["limit_margin_abs"] is None
+
+
 def test_open_trade_is_not_final():
     row = build_comparison_row(record(), [fill("entry", "1000", "1.1")])
     assert row["status"] == "otwarta"

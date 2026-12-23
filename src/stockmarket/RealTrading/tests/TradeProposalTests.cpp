@@ -371,9 +371,9 @@ void testApprovalService() {
         check(store.calls == "COF" && store.finishedOrdered,
               "zapis zlecenia PRZED wysyłką, potem finish(ordered)");
         check(gateway.submitCalls == 1, "jedna wysyłka");
-        check(gateway.lastRequest.takeProfit > gateway.lastRequest.entryLimit &&
-                  gateway.lastRequest.stopLoss < gateway.lastRequest.entryLimit,
-              "LONG: TP nad, SL pod wejściem");
+        check(gateway.lastRequest.takeProfit > 1.1000 &&
+                  gateway.lastRequest.stopLoss < 1.1000,
+              "LONG: TP nad, SL pod ceną wejścia");
     }
     {
         FakeGateway gateway;
@@ -432,8 +432,8 @@ void testApprovalService() {
         check(service.approve(makeRequest()).accepted &&
                   gateway.submitCalls == 1,
               "zmiana ceny o 5% (poniżej bufora 10%): zlecenie przechodzi");
-        check(std::fabs(gateway.lastRequest.entryLimit - 1.1550 * 1.001) < 0.0001,
-              "limit wejścia nadal ask + 0,1%, a nie 10%");
+        check(std::fabs(gateway.lastRequest.entryLimit - 1.1550 * 1.05) < 0.0001,
+              "limit wejścia = ask + 5%, a nie 10% dryfu");
         check(std::fabs(store.lastRecord.plannedEntryPrice - 1.1550) < 0.0001 &&
                   store.lastRecord.contractMultiplier > 0.0,
               "zapisano planowaną cenę wejścia i mnożnik kontraktu");

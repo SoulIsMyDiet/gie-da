@@ -25,7 +25,7 @@ struct ColumnDefinition {
     int width;
 };
 
-constexpr std::array<ColumnDefinition, 29> columns{{
+constexpr std::array<ColumnDefinition, 32> columns{{
     {L"ID transakcji", 0, 90}, {L"ID sygnału", 1, 80},
     {L"Data i godzina", 2, 150}, {L"Algorytm", 3, 160},
     {L"Instrument", 4, 90}, {L"Kierunek", 5, 75}, {L"Status", 6, 130},
@@ -45,6 +45,9 @@ constexpr std::array<ColumnDefinition, 29> columns{{
     {L"Wynik – rzeczywisty netto [PLN]", 27, 150},
     {L"Różnica netto − symulacja [PLN]", 28, 160},
     {L"Status zlecenia IBKR", 29, 120},
+    {L"Limit wejścia wysłany do IBKR", 30, 150},
+    {L"Margines limitu (cena)", 31, 120},
+    {L"Margines limitu [%]", 32, 110},
 }};
 
 /**

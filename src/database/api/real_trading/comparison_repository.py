@@ -86,6 +86,7 @@ class ComparisonRepository:
             cursor.execute(
                 "SELECT o.id, o.status, o.environment, o.currency, "
                 "o.quantity, o.planned_entry_price, o.contract_multiplier, "
+                "o.entry_limit_price, "
                 "o.fx_rate_to_pln, o.take_profit_price, o.stop_loss_price, "
                 "o.amount_pln, p.signal_id, p.transaction_id, p.product, "
                 "p.direction, p.algorithm_name, p.signal_datetime, "
@@ -99,7 +100,8 @@ class ComparisonRepository:
             )
             names = (
                 "order_id", "status", "environment", "currency", "quantity",
-                "planned_entry_price", "contract_multiplier", "fx_rate_to_pln",
+                "planned_entry_price", "contract_multiplier",
+                "entry_limit_price", "fx_rate_to_pln",
                 "take_profit_price", "stop_loss_price", "amount_pln",
                 "signal_id", "transaction_id", "product", "direction",
                 "algorithm_name", "signal_datetime", "sim_take_profit",

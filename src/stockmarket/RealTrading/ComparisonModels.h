@@ -10,7 +10,7 @@
  */
 struct ComparisonRow {
     // Kolejność odpowiada kolumnom TSV z endpointu /comparison/table.
-    static constexpr std::size_t columnCount = 30;
+    static constexpr std::size_t columnCount = 33;
     std::array<std::string, columnCount> cells;
 };
 

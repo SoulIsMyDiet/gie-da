@@ -37,11 +37,12 @@ public:
     static std::string orderRefFor(std::uint64_t proposalId);
 
     /**
-     * Margines limitu wejścia (0,1%): o tyle ponad Ask (LONG) lub pod Bid
+     * Margines limitu wejścia (5%): o tyle ponad Ask (LONG) lub pod Bid
      * (SHORT) ustawiamy limit zlecenia. To jedyny faktyczny ogranicznik ceny
      * wykonania wysyłany do IBKR; NIE jest to dopuszczalny dryf ceny.
+     * 5% jest górną granicą akceptowaną przez OrderSizing::computeEntryLimit.
      */
-    static constexpr double entryLimitBuffer = 0.001;
+    static constexpr double entryLimitBuffer = 0.05;
     /**
      * Walidacyjny bufor poślizgu (10%): maksymalna zmiana ceny wejścia
      * względem ceny pokazanej w oknie, po której aplikacja odmawia wysyłki.
