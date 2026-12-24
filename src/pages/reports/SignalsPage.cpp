@@ -874,7 +874,7 @@ bool SignalsPage::create(HINSTANCE instance, HWND parent) {
         filterLists_[index] = CreateWindowExW(
             0, L"LISTBOX", L"",
             WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_BORDER |
-                LBS_EXTENDEDSEL | LBS_NOTIFY | LBS_HASSTRINGS,
+                LBS_MULTIPLESEL | LBS_NOTIFY | LBS_HASSTRINGS,
             0, 0, 0, 0, parent_,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(
                 firstFilterListId + static_cast<int>(index))),
