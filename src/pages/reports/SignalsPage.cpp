@@ -66,6 +66,12 @@ constexpr int detailsButtonHeight = 22;
 constexpr int pageContentBottomMargin = navigationButtonHeight + 32;
 constexpr COLORREF signalSummaryColor = RGB(0, 191, 255);
 constexpr int signalColumnWidths[] = {13, 10, 14, 9, 29, 8, 9, 8};
+// Algorytm zyskuje 50%; Decyzja AI zachowuje szerokość, a pozostałe
+// filtry oddają po 10%.
+constexpr std::array<int, filterCount> signalFilterWidthWeights{{
+    9, 15, 10, 9, 9, 9, 9
+}};
+constexpr int signalFilterTotalWidthWeight = 70;
 constexpr std::array<const char*, filterCount> signalFilterKeys{{
     "product", "algorithm", "ai_decision", "deal_20_sign",
     "signal_direction", "average_saldo_20_sign", "max_profit_20_sign"
@@ -1277,9 +1283,9 @@ void SignalsPage::positionControls() {
         WindowScale::size(parent_, filterListHeight);
     const int filterAreaWidth =
         std::max(1, clientWidth - 2 * filterMarginScaled);
-    const int filterButtonWidth = std::max(
-        1, (filterAreaWidth -
-            filterGapScaled * (filterCount - 1)) / filterCount);
+    const int filterContentWidth = std::max(
+        filterCount,
+        filterAreaWidth - filterGapScaled * (filterCount - 1));
 
     MoveWindow(
         fromDateLabel_, filterMarginScaled, labelTop,
@@ -1301,10 +1307,16 @@ void SignalsPage::positionControls() {
         generateWidthScaled,
         labelHeightScaled + pickerHeightScaled, TRUE);
 
+    int accumulatedFilterWeight = 0;
     for (std::size_t index = 0; index < filterCount; ++index) {
+        const int startOffset = filterContentWidth *
+            accumulatedFilterWeight / signalFilterTotalWidthWeight;
+        accumulatedFilterWeight += signalFilterWidthWeights[index];
+        const int endOffset = filterContentWidth *
+            accumulatedFilterWeight / signalFilterTotalWidthWeight;
+        const int filterButtonWidth = std::max(1, endOffset - startOffset);
         const int x = filterMarginScaled +
-            static_cast<int>(index) *
-                (filterButtonWidth + filterGapScaled);
+            static_cast<int>(index) * filterGapScaled + startOffset;
         MoveWindow(
             filterButtons_[index], x, filterTop,
             filterButtonWidth, filterButtonHeightScaled, TRUE);
