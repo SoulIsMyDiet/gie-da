@@ -271,7 +271,7 @@ bool CandleComparisonPage::isVisible() const {
 }
 
 /**
- * Obsługuje kliknięcia przycisków poprzedniej i następnej strony.
+ * Obsługuje wybór źródła i kliknięcia przycisków paginacji.
  */
 bool CandleComparisonPage::handleCommand(
     int controlId, int notificationCode) {
@@ -417,10 +417,19 @@ void CandleComparisonPage::draw(
             sources_[selectedSourceIndex_].name, sourceName)) {
         sourceName = L"wybrane źródło";
     }
-    const std::wstring caption =
-        L"Różnica = IBKR − " + sourceName +
-        L" | Spread = (Ask − Bid) IBKR − (Ask − Bid) " + sourceName +
-        L" | N/D = brak porównywalnych danych";
+    const CandleComparisonSource& selectedSource =
+        sources_[selectedSourceIndex_];
+    std::wstring caption = L"Różnica = IBKR − " + sourceName;
+    if (selectedSource.hasBidAsk) {
+        caption += L" | Spread = (Ask − Bid) IBKR − (Ask − Bid) " +
+            sourceName;
+    } else {
+        caption += L" | Spread = N/D (brak Bid/Ask w źródle)";
+    }
+    if (!selectedSource.hasComparableVolume) {
+        caption += L" | Volume Δ = N/D (niepotwierdzone jednostki)";
+    }
+    caption += L" | N/D = brak porównywalnych danych | czas UTC";
     RECT captionBounds{
         tableArea.left + padding, tableArea.top,
         tableArea.right - padding, tableArea.top + captionHeight
@@ -473,11 +482,7 @@ void CandleComparisonPage::draw(
                 !candle.differences[column - 2].empty()) {
                 const int comparison = *compareDecimalValues(
                     candle.differences[column - 2], "0");
-                textColor = comparison < 0
-                    ? RGB(200, 0, 0)
-                    : comparison > 0
-                        ? RGB(0, 128, 0)
-                        : RGB(80, 80, 80);
+                textColor = candleComparisonColorForSign(comparison);
                 if (comparison > 0) {
                     values[column].insert(values[column].begin(), '+');
                 }

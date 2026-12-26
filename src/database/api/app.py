@@ -12,7 +12,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any, Literal
@@ -993,6 +993,8 @@ CANDLE_COMPARISON_SOURCES = {
         "name": "Twelve Data",
         "table": "candles",
         "has_bid_ask": False,
+        # Brak metadanych potwierdzających zgodność jednostek wolumenu.
+        "volume_comparable": False,
     },
 }
 
@@ -1024,7 +1026,10 @@ def _format_candle_difference(
     """
     if ibkr_value is None or comparison_value is None:
         return ""
-    return format(Decimal(ibkr_value) - Decimal(comparison_value), "f")
+    with localcontext() as context:
+        context.prec = 50
+        difference = Decimal(ibkr_value) - Decimal(comparison_value)
+    return format(difference, "f")
 
 
 def _format_candle_spread_difference(
@@ -1049,11 +1054,14 @@ def _format_candle_spread_difference(
         for value in (ibkr_bid, ibkr_ask, comparison_bid, comparison_ask)
     ):
         return ""
-    ibkr_spread = Decimal(ibkr_ask) - Decimal(ibkr_bid)
-    comparison_spread = (
-        Decimal(comparison_ask) - Decimal(comparison_bid)
-    )
-    return format(ibkr_spread - comparison_spread, "f")
+    with localcontext() as context:
+        context.prec = 50
+        ibkr_spread = Decimal(ibkr_ask) - Decimal(ibkr_bid)
+        comparison_spread = (
+            Decimal(comparison_ask) - Decimal(comparison_bid)
+        )
+        difference = ibkr_spread - comparison_spread
+    return format(difference, "f")
 
 
 def _format_warsaw_timestamp_from_unix(
@@ -5505,11 +5513,17 @@ class MarketDataRepository:
                                     (ibkr_high, comparison_high),
                                     (ibkr_low, comparison_low),
                                     (ibkr_close, comparison_close),
-                                    (ibkr_volume, comparison_volume),
                                 )
                             )
                             if match_count == 1
-                            else ("", "", "", "", "")
+                            else ("", "", "", "")
+                        ),
+                        (
+                            _format_candle_difference(
+                                ibkr_volume, comparison_volume
+                            )
+                            if match_count == 1 and source["volume_comparable"]
+                            else ""
                         ),
                         (
                             _format_candle_spread_difference(
@@ -9889,6 +9903,7 @@ def candle_comparison_sources() -> Response:
                 source_id,
                 source["name"],
                 "1" if source["has_bid_ask"] else "0",
+                "1" if source["volume_comparable"] else "0",
             )
         )
         for source_id, source in CANDLE_COMPARISON_SOURCES.items()

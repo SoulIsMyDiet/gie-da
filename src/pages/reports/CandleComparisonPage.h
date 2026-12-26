@@ -9,6 +9,19 @@
 #include "CandleHistoryClient.h"
 
 /**
+ * Zwraca kolor dodatniej, ujemnej albo zerowej różnicy.
+ * @param comparison Znak liczbowej różnicy IBKR minus drugie źródło.
+ * @return Zielony, czerwony albo neutralny kolor tekstu.
+ */
+inline COLORREF candleComparisonColorForSign(int comparison) noexcept {
+    return comparison < 0
+        ? RGB(200, 0, 0)
+        : comparison > 0
+            ? RGB(0, 128, 0)
+            : RGB(80, 80, 80);
+}
+
+/**
  * Wyświetla różnice świec IBKR względem źródła wybranego z katalogu API.
  */
 class CandleComparisonPage {

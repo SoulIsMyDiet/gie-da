@@ -1362,8 +1362,21 @@ bool splitCandleComparisonRow(
     } else {
         return false;
     }
+    if (candle.status == CandleComparisonStatus::Matched) {
+        for (std::size_t index = 2; index < 6; ++index) {
+            if (fields[index].empty()) {
+                return false;
+            }
+        }
+    } else {
+        for (std::size_t index = 2; index < 8; ++index) {
+            if (!fields[index].empty()) {
+                return false;
+            }
+        }
+    }
 
-    for (std::size_t index = 2; index < fields.size(); ++index) {
+    for (std::size_t index = 2; index < 8; ++index) {
         if (fields[index].size() > 128) {
             return false;
         }
@@ -2485,7 +2498,7 @@ bool CandleHistoryClient::fetchCandleComparisonSources(
             line.remove_suffix(1);
         }
 
-        std::array<std::string_view, 3> fields{};
+        std::array<std::string_view, 4> fields{};
         std::size_t fieldStart = 0;
         bool validLine = true;
         for (std::size_t index = 0; index < fields.size(); ++index) {
@@ -2515,11 +2528,12 @@ bool CandleHistoryClient::fetchCandleComparisonSources(
         const bool duplicateId = std::any_of(
             receivedSources.begin(), receivedSources.end(),
             [&fields](const CandleComparisonSource& source) {
-                return source.id == fields[0];
+                return std::string_view(source.id) == fields[0];
             });
         if (!validLine || !validId || fields[1].empty() ||
             fields[1].size() > 256 ||
-            (fields[2] != "0" && fields[2] != "1") || duplicateId) {
+            (fields[2] != "0" && fields[2] != "1") ||
+            (fields[3] != "0" && fields[3] != "1") || duplicateId) {
             error = "Lokalne API zwróciło nieprawidłowy katalog porównań świec.";
             return false;
         }
@@ -2528,6 +2542,7 @@ bool CandleHistoryClient::fetchCandleComparisonSources(
         source.id.assign(fields[0]);
         source.name.assign(fields[1]);
         source.hasBidAsk = fields[2] == "1";
+        source.hasComparableVolume = fields[3] == "1";
         receivedSources.push_back(std::move(source));
 
         if (lineEnd == std::string::npos) {

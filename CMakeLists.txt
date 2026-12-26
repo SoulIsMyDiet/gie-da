@@ -359,6 +359,26 @@ if(BUILD_TESTING)
         COMMAND transaction_details_tests
     )
 
+    add_executable(candle_comparison_color_tests
+        src/pages/reports/tests/CandleComparisonColorTests.cpp
+    )
+    set_property(
+        TARGET candle_comparison_color_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(candle_comparison_color_tests PRIVATE
+        src/pages/reports
+        src/stockmarket/StockMarketClient
+    )
+    target_link_options(candle_comparison_color_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME candle_comparison_color_tests
+        COMMAND candle_comparison_color_tests
+    )
+
     add_executable(todo_model_tests
         src/utility/todo/TodoTask.cpp
         src/utility/todo/ViewRegistry.cpp

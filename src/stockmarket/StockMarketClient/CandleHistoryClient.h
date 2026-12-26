@@ -141,12 +141,13 @@ struct TransactionReportPage {
 };
 
 /**
- * Przechowuje dostępne źródło porównawcze oraz informację o kwotowaniach.
+ * Przechowuje źródło porównawcze i dostępność porównywalnych kwotowań oraz wolumenu.
  */
 struct CandleComparisonSource {
     std::string id;
     std::string name;
     bool hasBidAsk = false;
+    bool hasComparableVolume = false;
 };
 
 /**
