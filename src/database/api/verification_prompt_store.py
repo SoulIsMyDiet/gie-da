@@ -160,9 +160,10 @@ class VerificationPromptStore:
 
     @staticmethod
     def _assign_defaults(cursor: Any, provider_ids: Sequence[str]) -> None:
-        """Nadaje bazową wersję algorytmom, które nie mają jeszcze przypisań.
+        """Nadaje bazową wersję algorytmom AI bez dotychczasowych przypisań.
 
         Dotyczy algorytmów pochodzących z migracji oraz nowo zarejestrowanych.
+        Algorytmy z wyłączoną flagą ai_verification_enabled są pomijane.
         Bazą jest najstarsza wersja promptu dotychczas przypisanego do
         algorytmu (albo jedynego aktywnego promptu). Algorytmy, które mają już
         jakiekolwiek przypisanie, nie są ruszane, więc nowy dostawca musi
@@ -185,10 +186,12 @@ class VerificationPromptStore:
                     ORDER BY version.major_version, version.minor_version
                     LIMIT 1)
             FROM algorithms AS algorithm
-            WHERE NOT EXISTS (
-                SELECT 1 FROM verification_prompt_assignments AS assignment
-                WHERE assignment.algorithm_id = algorithm.id
-            )
+            WHERE algorithm.ai_verification_enabled = TRUE
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM verification_prompt_assignments AS assignment
+                    WHERE assignment.algorithm_id = algorithm.id
+                )
             """,
             (active_prompt_id,),
         )

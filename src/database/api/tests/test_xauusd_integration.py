@@ -521,7 +521,7 @@ def test_algorithm_registry_seed_covers_all_ai_strategy_contexts():
     )
     seeded_ai_names = {
         name
-        for name, _, _, algorithm_type, _ in app.ALGORITHM_REGISTRY_SEEDS
+        for name, _, _, algorithm_type, _, _ in app.ALGORITHM_REGISTRY_SEEDS
         if algorithm_type == "AI"
     }
 
@@ -547,7 +547,50 @@ def test_register_algorithm_uses_the_supplied_prompt_id():
         "BTC/USD",
         "AI",
         7,
+        True,
     )
+
+
+def test_register_algorithm_can_disable_verification_for_future_ai_strategies():
+    """Pozwala oznaczyć nową strategię AI jako niewymagającą weryfikacji."""
+    cursor = Mock()
+
+    app.MarketDataRepository.register_algorithm(
+        cursor,
+        "NewModel/UnverifiedStrategyV1",
+        "NewModel",
+        "BTC/USD",
+        "AI",
+        7,
+        False,
+    )
+
+    assert cursor.execute.call_args.args[1][-1] is False
+
+
+def test_migrate_algorithm_verification_flag_sets_type_based_defaults():
+    """Ustawia bezpieczne wartości początkowe dla istniejących algorytmów."""
+    cursor = Mock()
+    cursor.fetchone.return_value = None
+
+    app.MarketDataRepository._migrate_algorithm_ai_verification_enabled(
+        cursor
+    )
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    assert "ALTER TABLE algorithms" in statements[1]
+    assert "SET ai_verification_enabled = (`type` <> 'HUMAN')" in statements[2]
+
+
+def test_verification_prompt_defaults_skip_disabled_algorithms():
+    """Nie przypisuje domyślnych promptów algorytmom bez weryfikacji."""
+    cursor = Mock()
+    cursor.fetchall.return_value = []
+
+    app.VerificationPromptStore._assign_defaults(cursor, ["groq"])
+
+    prompt_query = cursor.execute.call_args.args[0]
+    assert "algorithm.ai_verification_enabled = TRUE" in prompt_query
 
 
 def test_unexpected_strategy_failure_is_isolated(caplog):

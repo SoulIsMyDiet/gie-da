@@ -32,7 +32,14 @@ def _create_signal_decision_connection() -> sqlite3.Connection:
     connection = sqlite3.connect(":memory:")
     connection.executescript(
         """
-        CREATE TABLE signals (id INTEGER PRIMARY KEY);
+        CREATE TABLE signals (
+            id INTEGER PRIMARY KEY,
+            algorithm_name TEXT NOT NULL
+        );
+        CREATE TABLE algorithms (
+            name TEXT PRIMARY KEY,
+            ai_verification_enabled INTEGER NOT NULL
+        );
         CREATE TABLE transactions (
             id INTEGER PRIMARY KEY,
             signal_id INTEGER NOT NULL,
@@ -53,8 +60,26 @@ def _create_signal_decision_connection() -> sqlite3.Connection:
         """
     )
     connection.executemany(
-        "INSERT INTO signals (id) VALUES (?)",
-        [(signal_id,) for signal_id in range(1, 9)],
+        "INSERT INTO signals (id, algorithm_name) VALUES (?, ?)",
+        [
+            *((signal_id, "verified") for signal_id in range(1, 9)),
+            (9, "human/randomStrategyV1"),
+            (10, "human/simpleStrategyV1"),
+            (11, "human/simpleStrategyV2"),
+            (12, "future/no-verification"),
+            (13, "unregistered/no-verification"),
+        ],
+    )
+    connection.executemany(
+        "INSERT INTO algorithms (name, ai_verification_enabled) "
+        "VALUES (?, ?)",
+        [
+            ("verified", 1),
+            ("human/randomStrategyV1", 0),
+            ("human/simpleStrategyV1", 0),
+            ("human/simpleStrategyV2", 0),
+            ("future/no-verification", 0),
+        ],
     )
     transaction_rows = [
         (11, 1, "claude_sonnet55"),
@@ -107,6 +132,11 @@ def _create_signal_decision_connection() -> sqlite3.Connection:
         (6, '{"Claude":"NIE","Qwen":"TAK"}'),
         (7, '{"Claude":"TAK","Qwen":"NIE"}'),
         (8, '{"Claude":"NIE"}'),
+        (9, "{}"),
+        (10, "{}"),
+        (11, "{}"),
+        (12, "{}"),
+        (13, "{}"),
     ]
     connection.executemany(
         "INSERT INTO ai_verifier_summary (signal_id, decisions) "
@@ -359,6 +389,7 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     assert "s.product IN (%s)" in query
     assert "ELSE s.algorithm_name" in query and "IN (%s)" in query
     assert "JSON_SEARCH(ai_verifier_summary.decisions" in query
+    assert "signal_algorithm.ai_verification_enabled = FALSE" in query
     assert "p.`100zl_deal_20` >= 0" in query
     assert parameters == (
         GROK45_V2_STRATEGY_NAME,
@@ -381,20 +412,20 @@ def test_signal_report_filters_individual_verifiers_and_latest_decisions() -> No
     try:
         assert _matching_signal_ids(
             connection, ["verifier_accept:claude_sonnet55"]
-        ) == [1, 3, 4, 7]
+        ) == [1, 3, 4, 7, 9, 10, 11, 12]
         assert _matching_signal_ids(
             connection, ["verifier_decline:claude_sonnet55"]
-        ) == [2, 6, 8]
+        ) == [2, 6, 8, 9, 10, 11, 12]
         assert _matching_signal_ids(
             connection, ["verifier_decline:groq"]
-        ) == [1, 2, 7]
+        ) == [1, 2, 7, 9, 10, 11, 12]
         assert _matching_signal_ids(
             connection,
             [
                 "verifier_decline:claude_sonnet55",
                 "verifier_decline:groq",
             ],
-        ) == [2]
+        ) == [2, 9, 10, 11, 12]
         assert 4 not in _matching_signal_ids(
             connection, ["verifier_decline:groq"]
         )
@@ -413,21 +444,48 @@ def test_signal_report_combines_selected_verifier_and_legacy_options() -> None:
             connection,
             ["verifier_accept:claude_sonnet55", "verifier_accept:groq"],
         )
-        assert accepted_by_either == [1, 3, 4, 6, 7]
+        assert accepted_by_either == [1, 3, 4, 6, 7, 9, 10, 11, 12]
 
         mixed_selection = _matching_signal_ids(
             connection,
             ["verifier_accept:claude_sonnet55", "verifier_decline:groq"],
         )
-        assert mixed_selection == [1, 2, 3, 4, 7]
+        assert mixed_selection == [1, 2, 3, 4, 7, 9, 10, 11, 12]
         assert len(mixed_selection) == len(set(mixed_selection))
 
-        assert _matching_signal_ids(connection, ["any_yes"]) == [1, 3, 4, 6, 7]
-        assert _matching_signal_ids(connection, ["all_yes"]) == [3, 4]
-        assert _matching_signal_ids(connection, ["all_no"]) == [2, 8]
+        assert _matching_signal_ids(connection, ["any_yes"]) == [
+            1, 3, 4, 6, 7, 9, 10, 11, 12
+        ]
+        assert _matching_signal_ids(connection, ["all_yes"]) == [
+            3, 4, 9, 10, 11, 12
+        ]
+        assert _matching_signal_ids(connection, ["all_no"]) == [
+            2, 8, 9, 10, 11, 12
+        ]
         assert _matching_signal_ids(
             connection, ["any_yes", "verifier_decline:claude_sonnet55"]
-        ) == [1, 2, 3, 4, 6, 7, 8]
+        ) == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]
+    finally:
+        connection.close()
+
+
+def test_signal_report_skips_decision_filter_only_for_disabled_algorithms() -> None:
+    """Ignoruje decyzje wyłącznie dla jawnie wyłączonych algorytmów."""
+    connection = _create_signal_decision_connection()
+    try:
+        selected_accept = _matching_signal_ids(
+            connection, ["verifier_accept:claude_sonnet55"]
+        )
+        selected_decline = _matching_signal_ids(
+            connection, ["verifier_decline:claude_sonnet55"]
+        )
+
+        assert {9, 10, 11, 12}.issubset(selected_accept)
+        assert {9, 10, 11, 12}.issubset(selected_decline)
+        assert 5 not in selected_accept
+        assert 5 not in selected_decline
+        assert 13 not in selected_accept
+        assert 13 not in selected_decline
     finally:
         connection.close()
 

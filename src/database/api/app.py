@@ -1816,7 +1816,19 @@ def _build_signal_ai_decision_filter(
             "(" + " AND ".join(provider_decline_conditions) + ")"
         )
 
-    return "(" + " OR ".join(conditions) + ")", query_values
+    no_verification_condition = """
+        EXISTS (
+            SELECT 1
+            FROM algorithms AS signal_algorithm
+            WHERE signal_algorithm.name = s.algorithm_name
+                AND signal_algorithm.ai_verification_enabled = FALSE
+        )
+    """
+    decision_condition = "(" + " OR ".join(conditions) + ")"
+    return (
+        f"({no_verification_condition} OR {decision_condition})",
+        query_values,
+    )
 
 
 class MarketDataRepository:
@@ -2263,6 +2275,7 @@ class MarketDataRepository:
                 provider VARCHAR(100) NOT NULL,
                 instrument VARCHAR(32) NULL,
                 `type` ENUM('AI', 'HUMAN') NOT NULL,
+                ai_verification_enabled BOOLEAN NOT NULL DEFAULT TRUE,
                 prompt_id INT UNSIGNED NOT NULL,
                 verification_prompt_id BIGINT UNSIGNED NULL DEFAULT NULL,
                 created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
@@ -2329,9 +2342,45 @@ class MarketDataRepository:
                 """
             )
 
+        self._migrate_algorithm_ai_verification_enabled(cursor)
         for algorithm_seed in ALGORITHM_REGISTRY_SEEDS:
             self.register_algorithm(cursor, *algorithm_seed)
         self._migrate_algorithm_verification_prompt_id(cursor)
+
+    @staticmethod
+    def _migrate_algorithm_ai_verification_enabled(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Dodaje flagę weryfikacji AI i ustawia ją dla starszych rekordów.
+
+        Args:
+            cursor: Kursor aktywnego połączenia z bazą MySQL.
+
+        Returns:
+            None.
+
+        Raises:
+            mysql.connector.Error: Gdy sprawdzenie lub migracja kolumny się nie uda.
+        """
+        cursor.execute(
+            "SHOW COLUMNS FROM algorithms LIKE %s",
+            ("ai_verification_enabled",),
+        )
+        if cursor.fetchone() is not None:
+            return
+        cursor.execute(
+            """
+            ALTER TABLE algorithms
+            ADD COLUMN ai_verification_enabled BOOLEAN NOT NULL DEFAULT TRUE
+                AFTER `type`
+            """
+        )
+        cursor.execute(
+            """
+            UPDATE algorithms
+            SET ai_verification_enabled = (`type` <> 'HUMAN')
+            """
+        )
 
     @staticmethod
     def _migrate_algorithm_verification_prompt_id(
@@ -2458,8 +2507,9 @@ class MarketDataRepository:
         instrument: str | None,
         algorithm_type: Literal["AI", "HUMAN"],
         prompt_id: int,
+        ai_verification_enabled: bool | None = None,
     ) -> None:
-        """Dodaje lub aktualizuje algorytm, wymagając jawnego ID promptu.
+        """Dodaje lub aktualizuje algorytm wraz z weryfikacją AI.
 
         Args:
             cursor: Kursor aktywnego połączenia z bazą MySQL.
@@ -2468,6 +2518,8 @@ class MarketDataRepository:
             instrument: Symbol instrumentu lub None dla strategii ogólnych.
             algorithm_type: Rodzaj algorytmu: AI albo HUMAN.
             prompt_id: Istniejące ID w tabeli algorithm_prompts.
+            ai_verification_enabled: Czy sygnały algorytmu weryfikuje AI.
+                Domyślnie True dla algorytmów AI i False dla HUMAN.
 
         Returns:
             None.
@@ -2482,20 +2534,34 @@ class MarketDataRepository:
             raise ValueError("Typ algorytmu musi mieć wartość AI albo HUMAN.")
         if prompt_id < 1:
             raise ValueError("ID promptu musi być dodatnie.")
+        if ai_verification_enabled is None:
+            ai_verification_enabled = algorithm_type == "AI"
+        elif not isinstance(ai_verification_enabled, bool):
+            raise ValueError("Ustawienie weryfikacji AI musi być bool.")
 
         cursor.execute(
             """
             INSERT INTO algorithms
-                (name, provider, instrument, `type`, prompt_id)
-            VALUES (%s, %s, %s, %s, %s)
+                (name, provider, instrument, `type`, prompt_id,
+                 ai_verification_enabled)
+            VALUES (%s, %s, %s, %s, %s, %s)
             AS new_algorithm
             ON DUPLICATE KEY UPDATE
                 provider = new_algorithm.provider,
                 instrument = new_algorithm.instrument,
                 `type` = new_algorithm.`type`,
-                prompt_id = new_algorithm.prompt_id
+                prompt_id = new_algorithm.prompt_id,
+                ai_verification_enabled =
+                    new_algorithm.ai_verification_enabled
             """,
-            (name, provider, instrument, algorithm_type, prompt_id),
+            (
+                name,
+                provider,
+                instrument,
+                algorithm_type,
+                prompt_id,
+                ai_verification_enabled,
+            ),
         )
 
     @staticmethod
@@ -3085,10 +3151,11 @@ class MarketDataRepository:
             FOR EACH ROW
             BEGIN
                 IF NEW.`signal` IN ('long', 'short')
-                    AND NEW.algorithm_name NOT IN (
-                        'human/randomStrategyV1',
-                        'human/simpleStrategyV1',
-                        'human/simpleStrategyV2'
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM algorithms AS signal_algorithm
+                        WHERE signal_algorithm.name = NEW.algorithm_name
+                            AND signal_algorithm.ai_verification_enabled = FALSE
                     ) THEN
                     INSERT IGNORE INTO ai_verification_jobs (signal_id)
                     VALUES (NEW.id);

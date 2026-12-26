@@ -3784,16 +3784,23 @@ bool CandleHistoryClient::fetchSignalPage(
     const std::size_t profitSummaryStart = averageSummaryEnd + 1;
     const std::size_t profitSummaryEnd =
         response.find('\n', profitSummaryStart);
-    if (profitSummaryEnd == std::string::npos) {
+    // Pusta odpowiedź API nie kończy ostatniego pustego pola nową linią.
+    const bool emptyFinalSummary =
+        profitSummaryEnd == std::string::npos &&
+        profitSummaryStart == response.size();
+    if (profitSummaryEnd == std::string::npos && !emptyFinalSummary) {
         error = "Lokalne API nie zwróciło sumy maksymalnych zysków sygnałów.";
         return false;
     }
+    const std::size_t effectiveProfitSummaryEnd =
+        emptyFinalSummary ? response.size() : profitSummaryEnd;
     const std::string_view averageSummary =
         std::string_view(response).substr(
             averageSummaryStart, averageSummaryEnd - averageSummaryStart);
     const std::string_view profitSummary =
         std::string_view(response).substr(
-            profitSummaryStart, profitSummaryEnd - profitSummaryStart);
+            profitSummaryStart,
+            effectiveProfitSummaryEnd - profitSummaryStart);
     if (averageSummary.size() > 512 || profitSummary.size() > 512 ||
         averageSummary.find('\t') != std::string_view::npos ||
         profitSummary.find('\t') != std::string_view::npos) {
@@ -3802,7 +3809,9 @@ bool CandleHistoryClient::fetchSignalPage(
     }
 
     std::vector<SignalReportEntry> receivedSignals;
-    std::size_t lineStart = profitSummaryEnd + 1;
+    std::size_t lineStart = emptyFinalSummary
+        ? response.size()
+        : profitSummaryEnd + 1;
     while (lineStart < response.size()) {
         const std::size_t lineEnd = response.find('\n', lineStart);
         const std::size_t effectiveEnd =
