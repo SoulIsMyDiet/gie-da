@@ -691,7 +691,7 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
         )
 
     def test_comparison_report_returns_exact_ibkr_minus_source_differences(self) -> None:
-        """Różnice OHLC są dokładne, a brak volume i kwotowań nie staje się zerem."""
+        """Zwraca czas i różnice dopasowanej świecy bez symbolu w etykiecie."""
         repository = app.MarketDataRepository()
         connection = Mock()
         cursor = Mock()
@@ -707,7 +707,6 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
                 Decimal("100"),
                 Decimal("1.10055"),
                 Decimal("1.10065"),
-                1,
                 Decimal("1.10000"),
                 Decimal("1.10100"),
                 Decimal("1.09910"),
@@ -722,30 +721,35 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
             app.mysql.connector, "connect", return_value=connection
         ):
             rows, has_next_page = repository.fetch_candle_comparison_page(
-                0, "twelve_data"
+                0, "twelve_data", "EUR/USD"
             )
 
         query = cursor.execute.call_args.args[0]
         self.assertIn("FROM candles_IBKR", query)
-        self.assertIn("LEFT JOIN `candles` AS comparison", query)
+        self.assertIn("INNER JOIN `candles` AS comparison", query)
+        self.assertNotIn("LEFT JOIN", query)
+        self.assertIn("HAVING COUNT(comparison.datetime) = 1", query)
+        self.assertLess(query.index("HAVING"), query.index("ORDER BY"))
+        self.assertLess(query.index("ORDER BY"), query.index("LIMIT"))
         self.assertIn(
-            "DATE_SUB(\n                            comparison.datetime,"
-            "\n                            INTERVAL comparison.utc_offset_minutes"
-            " MINUTE\n                        ) = ibkr.candle_time_utc",
+            "DATE_SUB(comparison.datetime, "
+            "INTERVAL comparison.utc_offset_minutes MINUTE) = "
+            "DATE_SUB(ibkr.datetime, INTERVAL ibkr.utc_offset_minutes MINUTE)",
             query,
         )
         self.assertIn(
-            "WHERE utc_offset_minutes BETWEEN -840 AND 840",
+            "WHERE ibkr.utc_offset_minutes BETWEEN -840 AND 840",
             query,
         )
         self.assertNotIn("insert_date", query.lower())
-        self.assertEqual(cursor.execute.call_args.args[1], (21, 0))
+        self.assertEqual(
+            cursor.execute.call_args.args[1], ("EUR/USD", 21, 0)
+        )
         self.assertEqual(
             rows,
             [
                 (
-                    "EUR/USD | 2026-01-15 13:34:00 UTC",
-                    "matched",
+                    "2026-01-15 13:34:00 UTC",
                     "0.00010",
                     "0.00020",
                     "-0.00010",
@@ -758,88 +762,84 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
         self.assertFalse(has_next_page)
         connection.close.assert_called_once()
 
-    def test_missing_comparison_candle_is_not_reported_as_zero_difference(self) -> None:
-        """Brak świecy drugiego źródła ma status jawny i nie pokazuje różnic."""
+    def test_comparison_paginates_newest_unique_matches_after_filtering(self) -> None:
+        """Pobiera 20 najnowszych dopasowań, a starsze zostawia na kolejną stronę."""
         repository = app.MarketDataRepository()
         connection = Mock()
         cursor = Mock()
         connection.cursor.return_value = cursor
         cursor.fetchall.return_value = [
             (
-                "EUR/USD",
-                datetime(2026, 1, 15, 13, 34),
-                Decimal("1.10010"),
-                Decimal("1.10120"),
-                Decimal("1.09900"),
-                Decimal("1.10060"),
+                "AAPL",
+                datetime(2026, 1, 15, 13, 34 - index),
                 Decimal("100"),
-                Decimal("1.10055"),
-                Decimal("1.10065"),
-                0,
+                Decimal("101"),
+                Decimal("99"),
+                Decimal("100"),
                 None,
                 None,
                 None,
-                None,
+                Decimal("99"),
+                Decimal("100"),
+                Decimal("98"),
+                Decimal("99"),
                 None,
                 None,
                 None,
             )
+            for index in range(21)
         ]
 
         with patch.object(
             app.mysql.connector, "connect", return_value=connection
         ):
-            rows, _ = repository.fetch_candle_comparison_page(0, "twelve_data")
+            rows, has_next_page = repository.fetch_candle_comparison_page(
+                0, "twelve_data", "AAPL"
+            )
 
-        self.assertEqual(
-            rows[0],
-            (
-                "EUR/USD | 2026-01-15 13:34:00 UTC",
-                "missing",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-            ),
-        )
+        self.assertEqual(len(rows), 20)
+        self.assertTrue(has_next_page)
+        self.assertEqual(rows[0][0], "2026-01-15 13:34:00 UTC")
+        self.assertEqual(rows[-1][0], "2026-01-15 13:15:00 UTC")
+        self.assertEqual(cursor.execute.call_args.args[1], ("AAPL", 21, 0))
+
+    def test_missing_comparison_candle_is_excluded_from_the_report(self) -> None:
+        """Wiersze bez świecy źródłowej są odrzucane przed paginacją."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = []
+
+        with patch.object(
+            app.mysql.connector, "connect", return_value=connection
+        ):
+            rows, has_next_page = repository.fetch_candle_comparison_page(
+                0, "twelve_data"
+            )
+
+        self.assertEqual(rows, [])
+        self.assertFalse(has_next_page)
+        query = cursor.execute.call_args.args[0]
+        self.assertIn("INNER JOIN `candles` AS comparison", query)
+        self.assertIn("HAVING COUNT(comparison.datetime) = 1", query)
 
     def test_ambiguous_source_matches_are_not_compared(self) -> None:
-        """Więcej niż jeden kandydat o czasie UTC blokuje niepewne porównanie."""
+        """Wieloznaczne pary są odrzucane przez warunek unikalnego dopasowania."""
         repository = app.MarketDataRepository()
         connection = Mock()
         cursor = Mock()
         connection.cursor.return_value = cursor
-        cursor.fetchall.return_value = [
-            (
-                "EUR/USD",
-                datetime(2026, 1, 15, 13, 34),
-                Decimal("1.10010"),
-                Decimal("1.10120"),
-                Decimal("1.09900"),
-                Decimal("1.10060"),
-                Decimal("100"),
-                Decimal("1.10055"),
-                Decimal("1.10065"),
-                2,
-                Decimal("1.10000"),
-                Decimal("1.10100"),
-                Decimal("1.09910"),
-                Decimal("1.10060"),
-                Decimal("100"),
-                None,
-                None,
-            )
-        ]
+        cursor.fetchall.return_value = []
 
         with patch.object(
             app.mysql.connector, "connect", return_value=connection
         ):
             rows, _ = repository.fetch_candle_comparison_page(0, "twelve_data")
 
-        self.assertEqual(rows[0][1], "ambiguous")
-        self.assertEqual(rows[0][2:], ("", "", "", "", "", ""))
+        self.assertEqual(rows, [])
+        query = cursor.execute.call_args.args[0]
+        self.assertIn("HAVING COUNT(comparison.datetime) = 1", query)
 
     def test_spread_difference_requires_quotes_from_both_sources(self) -> None:
         """Spread jest Ask-Bid po obu stronach, a nie OHLC ani wartość domyślna."""
@@ -895,7 +895,6 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
                 Decimal("100"),
                 Decimal("1.10000"),
                 Decimal("1.10020"),
-                1,
                 Decimal("1.10000"),
                 Decimal("1.10100"),
                 Decimal("1.09910"),
@@ -920,11 +919,33 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
             rows, _ = repository.fetch_candle_comparison_page(0, "quote_source")
 
         query = cursor.execute.call_args.args[0]
-        self.assertIn("LEFT JOIN `candles_with_quotes` AS comparison", query)
+        self.assertIn("INNER JOIN `candles_with_quotes` AS comparison", query)
         self.assertIn("MIN(comparison.bid)", query)
         self.assertIn("MIN(comparison.ask)", query)
         self.assertEqual(rows[0][-2], "0")
         self.assertEqual(rows[0][-1], "-0.00010")
+
+    def test_comparison_instrument_catalog_lists_unique_matches(self) -> None:
+        """Lista instrumentów ogranicza się do unikalnie dopasowanych świec."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = [("AAPL",), ("EUR/USD",)]
+
+        with patch.object(
+            app.mysql.connector, "connect", return_value=connection
+        ):
+            instruments = repository.fetch_candle_comparison_instruments(
+                "twelve_data"
+            )
+
+        self.assertEqual(instruments, ["AAPL", "EUR/USD"])
+        query = cursor.execute.call_args.args[0]
+        self.assertIn("SELECT DISTINCT available.symbol", query)
+        self.assertIn("INNER JOIN `candles` AS comparison", query)
+        self.assertIn("HAVING COUNT(comparison.datetime) = 1", query)
+        self.assertIn("ORDER BY available.symbol ASC", query)
 
     def test_unknown_volume_units_are_not_compared(self) -> None:
         """Nie zestawia wolumenów liczbowych, gdy ich jednostki są nieznane."""
@@ -943,7 +964,6 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
                 Decimal("1200"),
                 None,
                 None,
-                1,
                 Decimal("100"),
                 Decimal("101"),
                 Decimal("99"),
@@ -959,7 +979,7 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
         ):
             rows, _ = repository.fetch_candle_comparison_page(0, "twelve_data")
 
-        self.assertEqual(rows[0][6], "")
+        self.assertEqual(rows[0][5], "")
 
     def test_comparison_source_catalog_lists_only_supported_source(self) -> None:
         """Katalog nie pokazuje źródeł, których aplikacja nie obsługuje."""
@@ -967,14 +987,30 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
 
         self.assertEqual(response.body, b"twelve_data\tTwelve Data\t0\t0")
 
-    def test_comparison_endpoint_returns_source_and_difference_columns(self) -> None:
-        """Raport zwraca status dopasowania oraz sześć różnic dla wybranego źródła."""
+    def test_comparison_instruments_endpoint_returns_available_symbols(self) -> None:
+        """Endpoint instrumentów zachowuje wskazane źródło."""
+        request = Mock()
+        request.app.state.repository.fetch_candle_comparison_instruments.return_value = [
+            "AAPL",
+            "EUR/USD",
+        ]
+
+        response = app.candle_comparison_instruments(
+            request, source="twelve_data"
+        )
+
+        self.assertEqual(response.body, b"AAPL\nEUR/USD")
+        request.app.state.repository.fetch_candle_comparison_instruments.assert_called_once_with(
+            "twelve_data"
+        )
+
+    def test_comparison_endpoint_passes_instrument_filter(self) -> None:
+        """Raport przekazuje instrument do zapytania bez gubienia źródła."""
         request = Mock()
         request.app.state.repository.fetch_candle_comparison_page.return_value = (
             [
                 (
-                    "EUR/USD | 2026-01-15 13:34:00 UTC",
-                    "matched",
+                    "2026-01-15 13:34:00 UTC",
                     "0.00010",
                     "0.00020",
                     "-0.00010",
@@ -987,16 +1023,16 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
         )
 
         response = app.candle_comparison_report(
-            request, source="twelve_data", page=0
+            request, source="twelve_data", page=0, instrument="EUR/USD"
         )
 
         self.assertEqual(
             response.body,
-            b"0\nEUR/USD | 2026-01-15 13:34:00 UTC\tmatched"
+            b"0\n2026-01-15 13:34:00 UTC"
             b"\t0.00010\t0.00020\t-0.00010\t0.00000\t\t",
         )
         request.app.state.repository.fetch_candle_comparison_page.assert_called_once_with(
-            0, "twelve_data"
+            0, "twelve_data", "EUR/USD"
         )
 
     def test_comparison_endpoint_rejects_unavailable_source(self) -> None:

@@ -333,6 +333,36 @@ bool encodeSymbolForUrl(
 }
 
 /**
+ * Sprawdza bezpieczny format identyfikatora porównania z katalogu API.
+ */
+bool isValidCandleComparisonSourceId(std::string_view sourceId) {
+    return !sourceId.empty() && sourceId.size() <= 64 &&
+        std::all_of(
+            sourceId.begin(), sourceId.end(),
+            [](char character) {
+                return (character >= 'a' && character <= 'z') ||
+                       (character >= '0' && character <= '9') ||
+                       character == '_';
+            });
+}
+
+/**
+ * Sprawdza format symbolu dopuszczany w filtrze zestawienia.
+ */
+bool isValidCandleComparisonInstrument(std::string_view instrument) {
+    return !instrument.empty() && instrument.size() <= 32 &&
+        std::all_of(
+            instrument.begin(), instrument.end(),
+            [](char character) {
+                return (character >= 'A' && character <= 'Z') ||
+                       (character >= 'a' && character <= 'z') ||
+                       (character >= '0' && character <= '9') ||
+                       character == '-' || character == '_' ||
+                       character == '.' || character == '/';
+            });
+}
+
+/**
  * Odczytuje odpowiedź do bufora o ograniczonym rozmiarze.
  */
 bool readResponse(
@@ -1329,13 +1359,13 @@ bool fetchCandlePageFromApi(
 }
 
 /**
- * Dzieli wiersz zestawienia na etykietę, status i sześć różnic.
+ * Dzieli wiersz dopasowanej świecy na czas i sześć różnic.
  */
 bool splitCandleComparisonRow(
     std::string_view row, CandleComparisonEntry& candle) {
-    std::string_view fields[8];
+    std::string_view fields[7];
     std::size_t fieldStart = 0;
-    for (std::size_t index = 0; index < 7; ++index) {
+    for (std::size_t index = 0; index < 6; ++index) {
         const std::size_t separator = row.find('\t', fieldStart);
         if (separator == std::string_view::npos) {
             return false;
@@ -1346,44 +1376,40 @@ bool splitCandleComparisonRow(
     if (row.find('\t', fieldStart) != std::string_view::npos) {
         return false;
     }
-    fields[7] = row.substr(fieldStart);
+    fields[6] = row.substr(fieldStart);
 
-    if (fields[0].empty() || fields[0].size() > 512 ||
-        fields[1].size() > 16) {
+    if (fields[0].size() != 23) {
+        return false;
+    }
+    for (std::size_t index = 0; index < 19; ++index) {
+        const bool separatorPosition =
+            index == 4 || index == 7 || index == 10 ||
+            index == 13 || index == 16;
+        if (separatorPosition) {
+            const char expected = index == 10 ? ' ' : ':';
+            if (index == 4 || index == 7) {
+                if (fields[0][index] != '-') {
+                    return false;
+                }
+            } else if (fields[0][index] != expected) {
+                return false;
+            }
+        } else if (fields[0][index] < '0' || fields[0][index] > '9') {
+            return false;
+        }
+    }
+    if (fields[0].substr(19) != " UTC") {
         return false;
     }
 
-    if (fields[1] == "matched") {
-        candle.status = CandleComparisonStatus::Matched;
-    } else if (fields[1] == "missing") {
-        candle.status = CandleComparisonStatus::Missing;
-    } else if (fields[1] == "ambiguous") {
-        candle.status = CandleComparisonStatus::Ambiguous;
-    } else {
-        return false;
-    }
-    if (candle.status == CandleComparisonStatus::Matched) {
-        for (std::size_t index = 2; index < 6; ++index) {
-            if (fields[index].empty()) {
-                return false;
-            }
-        }
-    } else {
-        for (std::size_t index = 2; index < 8; ++index) {
-            if (!fields[index].empty()) {
-                return false;
-            }
-        }
-    }
-
-    for (std::size_t index = 2; index < 8; ++index) {
+    for (std::size_t index = 1; index < 7; ++index) {
         if (fields[index].size() > 128) {
             return false;
         }
     }
-    candle.symbolAndDatetime.assign(fields[0]);
+    candle.candleTime.assign(fields[0]);
     for (std::size_t index = 0; index < candle.differences.size(); ++index) {
-        candle.differences[index].assign(fields[index + 2]);
+        candle.differences[index].assign(fields[index + 1]);
     }
     return true;
 }
@@ -2560,24 +2586,76 @@ bool CandleHistoryClient::fetchCandleComparisonSources(
 }
 
 /**
+ * Pobiera instrumenty mające dopasowane świece dla wybranego źródła.
+ */
+bool CandleHistoryClient::fetchCandleComparisonInstruments(
+    const std::string& sourceId,
+    std::vector<std::string>& instruments,
+    std::string& error) {
+    if (!isValidCandleComparisonSourceId(sourceId)) {
+        error = "Klucz źródła porównania jest nieprawidłowy.";
+        return false;
+    }
+
+    std::string response;
+    const std::wstring requestPath =
+        L"/api/candles/comparison/instruments?source=" +
+        std::wstring(sourceId.begin(), sourceId.end());
+    if (!fetchApiResponse(requestPath, response, error)) {
+        return false;
+    }
+
+    std::vector<std::string> receivedInstruments;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(
+            response.data() + lineStart, effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        const bool duplicateInstrument = std::any_of(
+            receivedInstruments.begin(), receivedInstruments.end(),
+            [line](const std::string& instrument) {
+                return std::string_view(instrument) == line;
+            });
+        if (!isValidCandleComparisonInstrument(line) ||
+            duplicateInstrument) {
+            error = "Lokalne API zwróciło nieprawidłową listę instrumentów.";
+            return false;
+        }
+        receivedInstruments.emplace_back(line);
+
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+
+    instruments = std::move(receivedInstruments);
+    return true;
+}
+
+/**
  * Pobiera stronę świec z IBKR i wybranego źródła, dopasowanych po UTC.
  */
 bool CandleHistoryClient::fetchCandleComparisonPage(
     const std::string& sourceId,
+    const std::string& instrument,
     std::size_t page,
     std::vector<CandleComparisonEntry>& candles,
     bool& hasNextPage,
     std::string& error) {
-    const bool validSourceId = !sourceId.empty() && sourceId.size() <= 64 &&
-        std::all_of(
-            sourceId.begin(), sourceId.end(),
-            [](char character) {
-                return (character >= 'a' && character <= 'z') ||
-                       (character >= '0' && character <= '9') ||
-                       character == '_';
-            });
-    if (!validSourceId) {
+    if (!isValidCandleComparisonSourceId(sourceId)) {
         error = "Klucz źródła porównania jest nieprawidłowy.";
+        return false;
+    }
+    if (!instrument.empty() &&
+        !isValidCandleComparisonInstrument(instrument)) {
+        error = "Instrument zestawienia jest nieprawidłowy.";
         return false;
     }
     if (page > 1000000 ||
@@ -2587,10 +2665,18 @@ bool CandleHistoryClient::fetchCandleComparisonPage(
         return false;
     }
 
-    const std::wstring requestPath =
+    std::wstring requestPath =
         L"/api/candles/comparison/report?source=" +
         std::wstring(sourceId.begin(), sourceId.end()) +
         L"&page=" + std::to_wstring(page);
+    if (!instrument.empty()) {
+        std::wstring encodedInstrument;
+        if (!encodeSymbolForUrl(instrument, encodedInstrument)) {
+            error = "Nie udało się zakodować symbolu instrumentu.";
+            return false;
+        }
+        requestPath += L"&instrument=" + encodedInstrument;
+    }
     return fetchCandleComparisonPageFromApi(
         requestPath, pageSize, candles, hasNextPage, error);
 }

@@ -151,20 +151,10 @@ struct CandleComparisonSource {
 };
 
 /**
- * Określa, czy świeca IBKR ma dokładnie jeden odpowiednik w drugim źródle.
- */
-enum class CandleComparisonStatus {
-    Matched,
-    Missing,
-    Ambiguous,
-};
-
-/**
  * Przechowuje różnice IBKR minus drugie źródło dla jednej świecy M1.
  */
 struct CandleComparisonEntry {
-    std::string symbolAndDatetime;
-    CandleComparisonStatus status = CandleComparisonStatus::Missing;
+    std::string candleTime;
     // Kolejność różnic: Open, High, Low, Close, Volume i spread.
     std::array<std::string, 6> differences;
 };
@@ -509,16 +499,30 @@ public:
         std::string& error);
 
     /**
-     * Pobiera stronę różnic IBKR i wybranego źródła, dopasowanych po UTC.
+     * Pobiera instrumenty mające dopasowane świece dla wybranego źródła.
      * @param sourceId Klucz źródła zwrócony przez katalog API.
+     * @param instruments Otrzymuje posortowaną listę symboli.
+     * @param error Otrzymuje opis błędu pobierania lub formatu odpowiedzi.
+     * @return true, jeśli API zwróciło poprawną listę.
+     */
+    static bool fetchCandleComparisonInstruments(
+        const std::string& sourceId,
+        std::vector<std::string>& instruments,
+        std::string& error);
+
+    /**
+     * Pobiera stronę dopasowanych różnic IBKR i wybranego źródła po UTC.
+     * @param sourceId Klucz źródła zwrócony przez katalog API.
+     * @param instrument Opcjonalny instrument do filtrowania.
      * @param page Numer strony liczony od zera.
-     * @param candles Otrzymuje różnice i status dopasowania świec IBKR.
+     * @param candles Otrzymuje czas i różnice dopasowanych świec.
      * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
      * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
      * @return true, jeśli API zwróciło poprawną stronę.
      */
     static bool fetchCandleComparisonPage(
         const std::string& sourceId,
+        const std::string& instrument,
         std::size_t page,
         std::vector<CandleComparisonEntry>& candles,
         bool& hasNextPage,
