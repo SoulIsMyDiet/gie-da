@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -18,9 +20,136 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import (  # noqa: E402
     GROK45_V2_STRATEGY_NAME,
     MarketDataRepository,
+    _build_signal_ai_decision_filter,
     signal_ai_verifications,
     signal_report,
+    signal_report_options,
 )
+
+
+def _create_signal_decision_connection() -> sqlite3.Connection:
+    """Tworzy małą bazę SQLite do sprawdzenia warunków filtra SQL."""
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        """
+        CREATE TABLE signals (id INTEGER PRIMARY KEY);
+        CREATE TABLE transactions (
+            id INTEGER PRIMARY KEY,
+            signal_id INTEGER NOT NULL,
+            verifier_id TEXT NOT NULL
+        );
+        CREATE TABLE ai_decisions (
+            id INTEGER PRIMARY KEY,
+            transaction_id INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            provider_id TEXT,
+            ai_name TEXT NOT NULL,
+            ai_decision TEXT NOT NULL
+        );
+        CREATE TABLE ai_verifier_summary (
+            signal_id INTEGER PRIMARY KEY,
+            decisions TEXT NOT NULL
+        );
+        """
+    )
+    connection.executemany(
+        "INSERT INTO signals (id) VALUES (?)",
+        [(signal_id,) for signal_id in range(1, 9)],
+    )
+    transaction_rows = [
+        (11, 1, "claude_sonnet55"),
+        (12, 1, "groq"),
+        (21, 2, "claude_sonnet55"),
+        (22, 2, "groq"),
+        (31, 3, "claude_sonnet55"),
+        (32, 3, "groq"),
+        (41, 4, "legacy"),
+        (61, 6, "claude_sonnet55"),
+        (62, 6, "groq"),
+        (71, 7, "claude_sonnet55"),
+        (72, 7, "claude_sonnet55"),
+        (73, 7, "groq"),
+        (81, 8, "claude_sonnet55"),
+    ]
+    connection.executemany(
+        "INSERT INTO transactions (id, signal_id, verifier_id) "
+        "VALUES (?, ?, ?)",
+        transaction_rows,
+    )
+    decision_rows = [
+        (111, 11, 1, "claude_sonnet55", "Claude", "accept"),
+        (112, 12, 1, "groq", "Qwen", "decline"),
+        (121, 21, 1, "claude_sonnet55", "Claude", "decline"),
+        (122, 22, 1, "groq", "Qwen", "decline"),
+        (131, 31, 1, "claude_sonnet55", "Claude", "accept"),
+        (132, 32, 1, "groq", "Qwen", "accept"),
+        (141, 41, 1, None, "Claude", "accept"),
+        (161, 61, 1, "claude_sonnet55", "Claude", "decline"),
+        (162, 62, 1, "groq", "Qwen", "accept"),
+        (171, 71, 1, "claude_sonnet55", "Claude", "decline"),
+        (172, 72, 1, "claude_sonnet55", "Claude", "accept"),
+        (173, 73, 1, "groq", "Qwen", "decline"),
+        (181, 81, 1, "claude_sonnet55", "Claude", "accept"),
+        (182, 81, 2, "claude_sonnet55", "Claude", "decline"),
+    ]
+    connection.executemany(
+        "INSERT INTO ai_decisions "
+        "(id, transaction_id, version, provider_id, ai_name, ai_decision) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        decision_rows,
+    )
+    summary_rows = [
+        (1, '{"Claude":"TAK","Qwen":"NIE"}'),
+        (2, '{"Claude":"NIE","Qwen":"NIE"}'),
+        (3, '{"Claude":"TAK","Qwen":"TAK"}'),
+        (4, '{"Claude":"TAK"}'),
+        (5, "{}"),
+        (6, '{"Claude":"NIE","Qwen":"TAK"}'),
+        (7, '{"Claude":"TAK","Qwen":"NIE"}'),
+        (8, '{"Claude":"NIE"}'),
+    ]
+    connection.executemany(
+        "INSERT INTO ai_verifier_summary (signal_id, decisions) "
+        "VALUES (?, ?)",
+        summary_rows,
+    )
+    connection.create_function(
+        "JSON_SEARCH",
+        3,
+        lambda value, _mode, target: (
+            "$"
+            if target in json.loads(value).values()
+            else None
+        ),
+    )
+    connection.create_function(
+        "JSON_LENGTH",
+        1,
+        lambda value: len(json.loads(value)),
+    )
+    return connection
+
+
+def _matching_signal_ids(
+    connection: sqlite3.Connection, selected_decisions: list[str]
+) -> list[int]:
+    """Wykonuje wygenerowany predykat na przykładowych decyzjach sygnałów."""
+    predicate, parameters = _build_signal_ai_decision_filter(
+        selected_decisions,
+        [
+            ("claude_sonnet55", "Claude"),
+            ("groq", "Qwen"),
+        ],
+    )
+    assert predicate is not None
+    cursor = connection.execute(
+        "SELECT s.id FROM signals AS s "
+        "LEFT JOIN ai_verifier_summary AS ai_verifier_summary "
+        "ON ai_verifier_summary.signal_id = s.id "
+        f"WHERE {predicate.replace('%s', '?')} ORDER BY s.id",
+        tuple(parameters),
+    )
+    return [int(row[0]) for row in cursor.fetchall()]
 
 
 def test_signal_report_returns_aggregated_decision_without_price() -> None:
@@ -246,6 +375,111 @@ def test_signal_report_applies_date_product_algorithm_ai_and_profit_filters() ->
     assert page_count == 1
 
 
+def test_signal_report_filters_individual_verifiers_and_latest_decisions() -> None:
+    """Rozróżnia weryfikatorów, brak odpowiedzi i najnowszą wersję decyzji."""
+    connection = _create_signal_decision_connection()
+    try:
+        assert _matching_signal_ids(
+            connection, ["verifier_accept:claude_sonnet55"]
+        ) == [1, 3, 4, 7]
+        assert _matching_signal_ids(
+            connection, ["verifier_decline:claude_sonnet55"]
+        ) == [2, 6, 8]
+        assert _matching_signal_ids(
+            connection, ["verifier_decline:groq"]
+        ) == [1, 2, 7]
+        assert _matching_signal_ids(
+            connection,
+            [
+                "verifier_decline:claude_sonnet55",
+                "verifier_decline:groq",
+            ],
+        ) == [2]
+        assert 4 not in _matching_signal_ids(
+            connection, ["verifier_decline:groq"]
+        )
+        assert 5 not in _matching_signal_ids(
+            connection, ["verifier_decline:claude_sonnet55"]
+        )
+    finally:
+        connection.close()
+
+
+def test_signal_report_combines_selected_verifier_and_legacy_options() -> None:
+    """Łączy kryteria OR-em, a wiele opcji NIE wymaga zgodnych odmów."""
+    connection = _create_signal_decision_connection()
+    try:
+        accepted_by_either = _matching_signal_ids(
+            connection,
+            ["verifier_accept:claude_sonnet55", "verifier_accept:groq"],
+        )
+        assert accepted_by_either == [1, 3, 4, 6, 7]
+
+        mixed_selection = _matching_signal_ids(
+            connection,
+            ["verifier_accept:claude_sonnet55", "verifier_decline:groq"],
+        )
+        assert mixed_selection == [1, 2, 3, 4, 7]
+        assert len(mixed_selection) == len(set(mixed_selection))
+
+        assert _matching_signal_ids(connection, ["any_yes"]) == [1, 3, 4, 6, 7]
+        assert _matching_signal_ids(connection, ["all_yes"]) == [3, 4]
+        assert _matching_signal_ids(connection, ["all_no"]) == [2, 8]
+        assert _matching_signal_ids(
+            connection, ["any_yes", "verifier_decline:claude_sonnet55"]
+        ) == [1, 2, 3, 4, 6, 7, 8]
+    finally:
+        connection.close()
+
+
+def test_signal_report_uses_parameterized_verifier_filters_in_main_query() -> None:
+    """Przekazuje dostawcę i decyzję jako parametry, bez łączenia wierszy."""
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+    repository = MarketDataRepository.__new__(MarketDataRepository)
+    repository.database_settings = {}
+
+    with patch("app.mysql.connector.connect", return_value=connection), patch.object(
+        MarketDataRepository,
+        "configured_verifier_providers",
+        return_value=[
+            ("claude_sonnet55", "Claude"),
+            ("groq", "Qwen"),
+        ],
+    ):
+        repository.fetch_signal_page(
+            0,
+            filters={
+                "ai_decision": [
+                    "verifier_accept:claude_sonnet55",
+                    "verifier_decline:groq",
+                ]
+            },
+        )
+
+    query, parameters = cursor.execute.call_args.args
+    assert "EXISTS (" in query
+    assert "selected_transaction.signal_id = s.id" in query
+    assert "selected_decision.ai_decision = %s" in query
+    assert "OR" in query
+    assert parameters == (
+        GROK45_V2_STRATEGY_NAME,
+        "claude_sonnet55",
+        "Claude",
+        "accept",
+        "groq",
+        "Qwen",
+        "decline",
+        "groq",
+        "Qwen",
+        "accept",
+        13,
+        0,
+    )
+
+
 def test_signal_report_filters_direction_and_strict_stat_signs() -> None:
     """Rozróżnia wyniki dodatnie i ujemne, pomijając zera oraz braki."""
     connection = Mock()
@@ -322,8 +556,8 @@ def test_signal_report_rejects_invalid_signal_id_filter() -> None:
     connect.assert_not_called()
 
 
-def test_signal_report_options_returns_distinct_products_and_algorithms() -> None:
-    """Udostępnia listy instrumentów i nazw algorytmów do multiselectów."""
+def test_signal_report_options_returns_dynamic_verifier_decisions() -> None:
+    """Udostępnia produkty, algorytmy i decyzje skonfigurowanych weryfikatorów."""
     connection = Mock()
     cursor = Mock()
     connection.cursor.return_value = cursor
@@ -334,14 +568,58 @@ def test_signal_report_options_returns_distinct_products_and_algorithms() -> Non
     repository = MarketDataRepository.__new__(MarketDataRepository)
     repository.database_settings = {}
 
-    with patch("app.mysql.connector.connect", return_value=connection):
+    with patch("app.mysql.connector.connect", return_value=connection), patch.object(
+        MarketDataRepository,
+        "configured_verifier_providers",
+        return_value=[
+            ("groq", "Qwen 3.8 27B (Groq)"),
+            ("claude_sonnet55", "Claude Sonnet 5.5 (Anthropic)"),
+        ],
+    ):
         options = repository.fetch_signal_report_options()
 
     assert options == {
-        "product": ["EUR/USD", "USD/MXN"],
-        "algorithm": ["Claude-sonnet55/USDJPYStrategyV1"],
+        "product": [("EUR/USD", "EUR/USD"), ("USD/MXN", "USD/MXN")],
+        "algorithm": [
+            (
+                "Claude-sonnet55/USDJPYStrategyV1",
+                "Claude-sonnet55/USDJPYStrategyV1",
+            )
+        ],
+        "ai_decision": [
+            ("verifier_accept:groq", "Qwen 3.8 27B (Groq): TAK"),
+            ("verifier_decline:groq", "Qwen 3.8 27B (Groq): NIE"),
+            (
+                "verifier_accept:claude_sonnet55",
+                "Claude Sonnet 5.5 (Anthropic): TAK",
+            ),
+            (
+                "verifier_decline:claude_sonnet55",
+                "Claude Sonnet 5.5 (Anthropic): NIE",
+            ),
+        ],
     }
     assert cursor.execute.call_count == 2
+
+
+def test_signal_report_options_endpoint_encodes_verifier_labels() -> None:
+    """Serializuje wartości i etykiety nowych opcji filtra w TSV."""
+    repository = Mock()
+    repository.fetch_signal_report_options.return_value = {
+        "product": [("EUR/USD", "EUR/USD")],
+        "algorithm": [],
+        "ai_decision": [("verifier_accept:groq", "Qwen: TAK")],
+    }
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+
+    response = signal_report_options(request)
+
+    assert response.body.decode() == (
+        "product\tEUR%2FUSD\tEUR%2FUSD\n"
+        "ai_decision\tverifier_accept%3Agroq\tQwen%3A%20TAK"
+    )
 
 
 def test_signal_potential_returns_status_and_all_60_candle_balances() -> None:

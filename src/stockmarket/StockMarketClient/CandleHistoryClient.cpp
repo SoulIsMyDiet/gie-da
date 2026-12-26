@@ -3629,7 +3629,8 @@ bool CandleHistoryClient::fetchSignalReportOptions(
         }
 
         const std::string filterName(line.substr(0, firstSeparator));
-        if (filterName != "product" && filterName != "algorithm") {
+        if (filterName != "product" && filterName != "algorithm" &&
+            filterName != "ai_decision") {
             error = "Lokalne API zwróciło nieznany filtr sygnałów.";
             return false;
         }

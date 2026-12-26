@@ -1845,6 +1845,8 @@ bool SignalsPage::loadFilterOptions() {
         ErrorLogger::error(error);
         return false;
     }
+    auto verifierDecisionOptions =
+        std::move(receivedOptions["ai_decision"]);
     receivedOptions["ai_decision"] = {
         {"waiting", "Oczekuje"},
         {"any_yes", "Jakiekolwiek: TAK"},
@@ -1852,6 +1854,11 @@ bool SignalsPage::loadFilterOptions() {
         {"all_yes", "Wszystkie: TAK"},
         {"all_no", "Wszystkie: NIE"},
     };
+    auto& aiDecisionOptions = receivedOptions["ai_decision"];
+    aiDecisionOptions.insert(
+        aiDecisionOptions.end(),
+        verifierDecisionOptions.begin(),
+        verifierDecisionOptions.end());
     receivedOptions["deal_20_sign"] = {
         {"positive", "Dodatnia (0 i więcej)"},
         {"negative", "Ujemna"},

@@ -1674,6 +1674,151 @@ def _generate_grok45_v2_signal(
     return Grok45SignalRecord.model_validate(response)
 
 
+_LATEST_AI_DECISIONS_SQL = """
+    SELECT current_decision.*
+    FROM ai_decisions AS current_decision
+    JOIN (
+        SELECT transaction_id, MAX(`version`) AS latest_version
+        FROM ai_decisions
+        GROUP BY transaction_id
+    ) AS latest
+        ON latest.transaction_id = current_decision.transaction_id
+        AND latest.latest_version = current_decision.`version`
+"""
+
+_SIGNAL_AI_DECISION_OPTIONS = frozenset(
+    {"waiting", "any_yes", "any_no", "all_yes", "all_no"}
+)
+
+
+def _build_signal_ai_decision_filter(
+    selected_decisions: list[str],
+    configured_verifiers: list[tuple[str, str]],
+) -> tuple[str | None, list[str]]:
+    """Buduje predykat SQL dla filtrów zbiorczych i decyzji per weryfikator.
+
+    Args:
+        selected_decisions: Zaznaczone wartości filtra Decyzja AI.
+        configured_verifiers: Skonfigurowane identyfikatory i nazwy weryfikatorów.
+
+    Returns:
+        Predykat SQL albo None oraz wartości do bezpiecznego parametryzowania.
+
+    Raises:
+        ValueError: Gdy filtr zawiera nieznaną opcję lub weryfikator.
+    """
+    if any(not isinstance(value, str) for value in selected_decisions):
+        raise ValueError("Filtr decyzji AI zawiera nieznaną opcję.")
+
+    provider_labels = dict(configured_verifiers)
+    known_provider_ids = set(provider_labels)
+    provider_options = {
+        f"verifier_{decision}:{provider_id}"
+        for provider_id in known_provider_ids
+        for decision in ("accept", "decline")
+    }
+    selected = set(selected_decisions)
+    if not selected.issubset(
+        _SIGNAL_AI_DECISION_OPTIONS | provider_options
+    ):
+        raise ValueError("Filtr decyzji AI zawiera nieznaną opcję.")
+    if not selected:
+        return None, []
+
+    conditions: list[str] = []
+    query_values: list[str] = []
+    if "waiting" in selected:
+        conditions.append(
+            "(verification_job.status IS NULL "
+            "OR verification_job.status <> 'completed')"
+        )
+    if "any_yes" in selected:
+        conditions.append(
+            "JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'TAK') IS NOT NULL"
+        )
+    if "any_no" in selected:
+        conditions.append(
+            "JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'NIE') IS NOT NULL"
+        )
+    if "all_yes" in selected:
+        conditions.append(
+            "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'TAK') IS NOT NULL "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'NIE') IS NULL "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'OCZEKUJE') IS NULL"
+        )
+    if "all_no" in selected:
+        conditions.append(
+            "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'NIE') IS NOT NULL "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'TAK') IS NULL "
+            "AND JSON_SEARCH(ai_verifier_summary.decisions, "
+            "'one', 'OCZEKUJE') IS NULL"
+        )
+
+    provider_exists = f"""
+        EXISTS (
+            SELECT 1
+            FROM transactions AS selected_transaction
+            JOIN ({_LATEST_AI_DECISIONS_SQL}) AS selected_decision
+                ON selected_decision.transaction_id = selected_transaction.id
+            WHERE selected_transaction.signal_id = s.id
+                AND (
+                    COALESCE(
+                        selected_decision.provider_id,
+                        selected_transaction.verifier_id
+                    ) = %s
+                    OR (
+                        selected_decision.provider_id IS NULL
+                        AND selected_transaction.verifier_id = 'legacy'
+                        AND selected_decision.ai_name = %s
+                    )
+                )
+                AND selected_decision.ai_decision = %s
+        )
+    """
+    provider_accept_conditions: list[str] = []
+    for provider_id in sorted(known_provider_ids):
+        if f"verifier_accept:{provider_id}" in selected:
+            provider_accept_conditions.append(provider_exists)
+            query_values.extend(
+                (provider_id, provider_labels[provider_id], "accept")
+            )
+    conditions.extend(provider_accept_conditions)
+
+    provider_decline_conditions: list[str] = []
+    for provider_id in sorted(known_provider_ids):
+        if f"verifier_decline:{provider_id}" in selected:
+            provider_decline_conditions.append(
+                f"({provider_exists} AND NOT {provider_exists})"
+            )
+            query_values.extend(
+                (
+                    provider_id,
+                    provider_labels[provider_id],
+                    "decline",
+                    provider_id,
+                    provider_labels[provider_id],
+                    "accept",
+                )
+            )
+    if provider_decline_conditions:
+        # Kilka opcji NIE łączy się zwykłym OR: każdy wskazany weryfikator
+        # musi odrzucić sygnał, a brak jego decyzji nie spełnia warunku.
+        conditions.append(
+            "(" + " AND ".join(provider_decline_conditions) + ")"
+        )
+
+    return "(" + " OR ".join(conditions) + ")", query_values
+
+
 class MarketDataRepository:
     """Zarządza produktami i pobranymi świecami."""
 
@@ -6499,8 +6644,10 @@ class MarketDataRepository:
         finally:
             connection.close()
 
-    def fetch_signal_report_options(self) -> dict[str, list[str]]:
-        """Pobiera unikalne instrumenty i nazwy algorytmów raportu sygnałów."""
+    def fetch_signal_report_options(
+        self,
+    ) -> dict[str, list[tuple[str, str]]]:
+        """Pobiera opcje filtrów sygnałów oraz skonfigurowane weryfikatory."""
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
@@ -6539,7 +6686,22 @@ class MarketDataRepository:
                     str(row[0]) for row in cursor.fetchall()
                     if row[0] is not None
                 ]
-                return {"product": products, "algorithm": algorithms}
+                verifier_options = [
+                    (
+                        f"verifier_{decision}:{provider_id}",
+                        f"{label}: {answer}",
+                    )
+                    for provider_id, label in self.configured_verifier_providers()
+                    for decision, answer in (
+                        ("accept", "TAK"),
+                        ("decline", "NIE"),
+                    )
+                ]
+                return {
+                    "product": [(value, value) for value in products],
+                    "algorithm": [(value, value) for value in algorithms],
+                    "ai_decision": verifier_options,
+                }
             finally:
                 cursor.close()
         finally:
@@ -6563,6 +6725,7 @@ class MarketDataRepository:
         report_filters = filters or {}
         conditions = []
         query_values: list[Any] = []
+        latest_ai_decisions = _LATEST_AI_DECISIONS_SQL
         selected_signal_ids = report_filters.get("signal_id", [])
         if selected_signal_ids:
             if any(
@@ -6610,58 +6773,23 @@ class MarketDataRepository:
                 conditions.append(f"{expression} IN ({placeholders})")
                 query_values.extend(selected_values)
 
-        decision_options = {
-            "waiting",
-            "any_yes",
-            "any_no",
-            "all_yes",
-            "all_no",
-        }
         selected_decisions = report_filters.get("ai_decision", [])
         if selected_decisions:
-            if not set(selected_decisions).issubset(decision_options):
-                raise ValueError("Filtr decyzji AI zawiera nieznaną opcję.")
-            decision_conditions = []
-            if "waiting" in selected_decisions:
-                decision_conditions.append(
-                    "(verification_job.status IS NULL "
-                    "OR verification_job.status <> 'completed')"
+            configured_verifiers: list[tuple[str, str]] = []
+            if any(
+                isinstance(value, str) and value.startswith("verifier_")
+                for value in selected_decisions
+            ):
+                configured_verifiers = self.configured_verifier_providers()
+            decision_condition, decision_values = (
+                _build_signal_ai_decision_filter(
+                    selected_decisions,
+                    configured_verifiers,
                 )
-            if "any_yes" in selected_decisions:
-                decision_conditions.append(
-                    "JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'TAK') IS NOT NULL"
-                )
-            if "any_no" in selected_decisions:
-                decision_conditions.append(
-                    "JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'NIE') IS NOT NULL"
-                )
-            if "all_yes" in selected_decisions:
-                decision_conditions.append(
-                    "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'TAK') IS NOT NULL "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'NIE') IS NULL "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'OCZEKUJE') IS NULL"
-                )
-            if "all_no" in selected_decisions:
-                decision_conditions.append(
-                    "JSON_LENGTH(ai_verifier_summary.decisions) > 0 "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'NIE') IS NOT NULL "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'TAK') IS NULL "
-                    "AND JSON_SEARCH(ai_verifier_summary.decisions, "
-                    "'one', 'OCZEKUJE') IS NULL"
-                )
-            conditions.append(
-                "(" + " OR ".join(
-                    f"({condition})" for condition in decision_conditions
-                ) + ")"
             )
+            if decision_condition is not None:
+                conditions.append(decision_condition)
+                query_values.extend(decision_values)
 
         selected_profit_signs = report_filters.get("deal_20_sign", [])
         if selected_profit_signs:
@@ -6737,17 +6865,6 @@ class MarketDataRepository:
         where_clause = (
             "WHERE " + " AND ".join(conditions) if conditions else ""
         )
-        latest_ai_decisions = """
-            SELECT current_decision.*
-            FROM ai_decisions AS current_decision
-            JOIN (
-                SELECT transaction_id, MAX(`version`) AS latest_version
-                FROM ai_decisions
-                GROUP BY transaction_id
-            ) AS latest
-                ON latest.transaction_id = current_decision.transaction_id
-                AND latest.latest_version = current_decision.`version`
-        """
         ai_verifier_summary = f"""
             LEFT JOIN (
                 SELECT verifier_results.signal_id,
@@ -10861,7 +10978,7 @@ def signal_report(
 
 @app.get("/api/signals/report/options", response_class=Response)
 def signal_report_options(request: Request) -> Response:
-    """Zwraca unikalne instrumenty i algorytmy jako opcje filtrów TSV."""
+    """Zwraca opcje produktów, algorytmów i decyzji weryfikatorów w TSV."""
     try:
         options = request.app.state.repository.fetch_signal_report_options()
     except mysql.connector.Error as error:
@@ -10871,9 +10988,11 @@ def signal_report_options(request: Request) -> Response:
         ) from error
 
     option_lines = [
-        "\t".join((field, quote(value, safe=""), quote(value, safe="")))
-        for field in ("product", "algorithm")
-        for value in options[field]
+        "\t".join(
+            (field, quote(value, safe=""), quote(label, safe=""))
+        )
+        for field in ("product", "algorithm", "ai_decision")
+        for value, label in options[field]
     ]
     return Response(
         content="\n".join(option_lines),
