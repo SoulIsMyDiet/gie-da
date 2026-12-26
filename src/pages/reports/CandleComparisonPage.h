@@ -9,22 +9,22 @@
 #include "CandleHistoryClient.h"
 
 /**
- * Wyświetla wspólne świece z Twelve Data i IBKR w jednej tabeli.
+ * Wyświetla różnice świec IBKR względem źródła wybranego z katalogu API.
  */
 class CandleComparisonPage {
 public:
     ~CandleComparisonPage();
 
     /**
-     * Tworzy przyciski paginacji należące do zestawienia.
+     * Tworzy selektor źródła i przyciski paginacji zestawienia.
      * @param instance Instancja aplikacji Windows.
      * @param parent Okno, w którym zostaną utworzone przyciski.
-     * @return true, jeśli oba przyciski utworzono poprawnie.
+     * @return true, jeśli wszystkie kontrolki utworzono poprawnie.
      */
     bool create(HINSTANCE instance, HWND parent);
 
     /**
-     * Otwiera widok i pobiera pierwszą, najnowszą stronę danych.
+     * Otwiera widok, ładuje dostępne źródła i pobiera pierwszą stronę.
      */
     void open();
 
@@ -39,7 +39,7 @@ public:
     bool isVisible() const;
 
     /**
-     * Obsługuje kliknięcia przycisków poprzedniej i następnej strony.
+     * Obsługuje wybór źródła oraz przyciski poprzedniej i następnej strony.
      * @param controlId Identyfikator klikniętej kontrolki.
      * @param notificationCode Kod powiadomienia Windows.
      * @return true, jeśli komunikat należał do tego widoku.
@@ -52,13 +52,19 @@ public:
     void positionControls();
 
     /**
-     * Rysuje tabelę dziewięciu kolumn i oznacza różnice kolorami.
+     * Rysuje tabelę różnic IBKR minus wybrane źródło.
      */
     void draw(HDC deviceContext, RECT& clientArea) const;
 
 private:
     /**
-     * Pobiera aktualną stronę i sprawdza poprawność wartości dziesiętnych.
+     * Pobiera katalog źródeł i wypełnia nim listę wyboru.
+     * @return true, jeśli API zwróciło co najmniej jedno źródło.
+     */
+    bool loadSources();
+
+    /**
+     * Pobiera stronę dla wybranego źródła i sprawdza każdą różnicę.
      */
     void loadCurrentPage();
 
@@ -68,13 +74,18 @@ private:
     void updateControls();
 
     HWND parent_ = nullptr;
+    HWND sourceLabel_ = nullptr;
+    HWND sourceSelector_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
     bool visible_ = false;
+    bool sourcesLoaded_ = false;
     bool hasNextPage_ = false;
     std::size_t currentPage_ = 0;
+    std::size_t selectedSourceIndex_ = 0;
+    std::vector<CandleComparisonSource> sources_;
     std::vector<CandleComparisonEntry> candles_;
     std::string status_;
-    HFONT buttonFont_ = nullptr;
-    int buttonFontHeight_ = 0;
+    HFONT controlFont_ = nullptr;
+    int controlFontHeight_ = 0;
 };

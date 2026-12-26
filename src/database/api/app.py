@@ -988,6 +988,14 @@ SP500_PROCESS_TIMEOUT_SECONDS = 30
 CANDLE_STRATEGY_POLL_INTERVAL_SECONDS = 1
 logger = logging.getLogger(__name__)
 
+CANDLE_COMPARISON_SOURCES = {
+    "twelve_data": {
+        "name": "Twelve Data",
+        "table": "candles",
+        "has_bid_ask": False,
+    },
+}
+
 
 def _format_api_timestamp(timestamp: datetime) -> str:
     """Formatuje czas API do 19-znakowej postaci wymaganej przez klienta C++.
@@ -999,6 +1007,53 @@ def _format_api_timestamp(timestamp: datetime) -> str:
         Tekst w formacie ``YYYY-MM-DD HH:MM:SS``.
     """
     return timestamp.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_candle_difference(
+    ibkr_value: Decimal | int | str | None,
+    comparison_value: Decimal | int | str | None,
+) -> str:
+    """Zwraca dokładną różnicę IBKR minus drugie źródło albo pusty tekst.
+
+    Args:
+        ibkr_value: Wartość świecy IBKR.
+        comparison_value: Wartość odpowiadającej świecy drugiego źródła.
+
+    Returns:
+        Różnica dziesiętna bez zaokrąglania albo pusty tekst, gdy brak wartości.
+    """
+    if ibkr_value is None or comparison_value is None:
+        return ""
+    return format(Decimal(ibkr_value) - Decimal(comparison_value), "f")
+
+
+def _format_candle_spread_difference(
+    ibkr_bid: Decimal | int | str | None,
+    ibkr_ask: Decimal | int | str | None,
+    comparison_bid: Decimal | int | str | None,
+    comparison_ask: Decimal | int | str | None,
+) -> str:
+    """Porównuje spready Ask-Bid, nie zastępując brakujących kwotowań zerem.
+
+    Args:
+        ibkr_bid: Bid świecy IBKR.
+        ibkr_ask: Ask świecy IBKR.
+        comparison_bid: Bid świecy drugiego źródła.
+        comparison_ask: Ask świecy drugiego źródła.
+
+    Returns:
+        Różnica spreadów albo pusty tekst, jeśli brakuje któregoś kwotowania.
+    """
+    if any(
+        value is None
+        for value in (ibkr_bid, ibkr_ask, comparison_bid, comparison_ask)
+    ):
+        return ""
+    ibkr_spread = Decimal(ibkr_ask) - Decimal(ibkr_bid)
+    comparison_spread = (
+        Decimal(comparison_ask) - Decimal(comparison_bid)
+    )
+    return format(ibkr_spread - comparison_spread, "f")
 
 
 def _format_warsaw_timestamp_from_unix(
@@ -5307,39 +5362,123 @@ class MarketDataRepository:
             connection.close()
 
     def fetch_candle_comparison_page(
-        self, page: int
+        self, page: int, source_id: str
     ) -> tuple[list[tuple[str, ...]], bool]:
-        """Pobiera świece o tym samym symbolu, czasie i przesunięciu UTC."""
+        """Porównuje świece M1 IBKR z wybranym źródłem po dokładnym czasie UTC.
+
+        Args:
+            page: Numer strony raportu liczony od zera.
+            source_id: Klucz źródła z katalogu porównań.
+
+        Returns:
+            Wiersze zawierające czas UTC, status dopasowania i różnice IBKR
+            minus wybrane źródło, a także informację o kolejnej stronie.
+
+        Raises:
+            ValueError: Gdy źródło nie należy do katalogu obsługiwanych źródeł.
+            mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
+        """
+        source = CANDLE_COMPARISON_SOURCES.get(source_id)
+        if source is None:
+            raise ValueError(f"Nieobsługiwane źródło porównania: {source_id}")
+
         page_size = 20
         offset = page * page_size
+        comparison_table = source["table"]
+        comparison_bid_expression = (
+            "MIN(comparison.bid)"
+            if source["has_bid_ask"]
+            else "NULL"
+        )
+        comparison_ask_expression = (
+            "MIN(comparison.ask)"
+            if source["has_bid_ask"]
+            else "NULL"
+        )
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
-                        candles.symbol,
-                        candles.datetime,
-                        CAST(candles.open AS CHAR),
-                        CAST(candles.low AS CHAR),
-                        CAST(candles.high AS CHAR),
-                        CAST(candles.close AS CHAR),
-                        CAST(candles_IBKR.open AS CHAR),
-                        CAST(candles_IBKR.low AS CHAR),
-                        CAST(candles_IBKR.high AS CHAR),
-                        CAST(candles_IBKR.close AS CHAR)
-                    FROM candles
-                    INNER JOIN candles_IBKR
-                        ON candles_IBKR.symbol = candles.symbol
-                        AND candles_IBKR.datetime = candles.datetime
-                        AND candles_IBKR.utc_offset_minutes =
-                            candles.utc_offset_minutes
+                        ibkr.symbol,
+                        ibkr.candle_time_utc,
+                        ibkr.open,
+                        ibkr.high,
+                        ibkr.low,
+                        ibkr.close,
+                        ibkr.volume,
+                        ibkr.bid,
+                        ibkr.ask,
+                        COUNT(comparison.datetime),
+                        MIN(comparison.open),
+                        MIN(comparison.high),
+                        MIN(comparison.low),
+                        MIN(comparison.close),
+                        MIN(comparison.volume),
+                        {comparison_bid_expression},
+                        {comparison_ask_expression}
+                    FROM (
+                        SELECT
+                            symbol,
+                            datetime,
+                            utc_offset_minutes,
+                            DATE_SUB(
+                                datetime,
+                                INTERVAL utc_offset_minutes MINUTE
+                            ) AS candle_time_utc,
+                            open,
+                            high,
+                            low,
+                            close,
+                            volume,
+                            bid,
+                            ask
+                        FROM candles_IBKR
+                        WHERE utc_offset_minutes BETWEEN -840 AND 840
+                        ORDER BY
+                            DATE_SUB(
+                                datetime,
+                                INTERVAL utc_offset_minutes MINUTE
+                            ) DESC,
+                            symbol ASC,
+                            datetime DESC,
+                            utc_offset_minutes DESC
+                        LIMIT %s OFFSET %s
+                    ) AS ibkr
+                    LEFT JOIN `{comparison_table}` AS comparison
+                        ON comparison.symbol = ibkr.symbol
+                        AND comparison.utc_offset_minutes
+                            BETWEEN -840 AND 840
+                        AND comparison.datetime BETWEEN
+                            DATE_SUB(
+                                ibkr.candle_time_utc, INTERVAL 14 HOUR
+                            )
+                            AND DATE_ADD(
+                                ibkr.candle_time_utc, INTERVAL 14 HOUR
+                            )
+                        AND DATE_SUB(
+                            comparison.datetime,
+                            INTERVAL comparison.utc_offset_minutes MINUTE
+                        ) = ibkr.candle_time_utc
+                    GROUP BY
+                        ibkr.symbol,
+                        ibkr.datetime,
+                        ibkr.utc_offset_minutes,
+                        ibkr.candle_time_utc,
+                        ibkr.open,
+                        ibkr.high,
+                        ibkr.low,
+                        ibkr.close,
+                        ibkr.volume,
+                        ibkr.bid,
+                        ibkr.ask
                     ORDER BY
-                        candles.datetime DESC,
-                        candles.symbol ASC,
-                        candles.utc_offset_minutes DESC
-                    LIMIT %s OFFSET %s
+                        ibkr.candle_time_utc DESC,
+                        ibkr.symbol ASC,
+                        ibkr.datetime DESC,
+                        ibkr.utc_offset_minutes DESC
                     """,
                     (page_size + 1, offset),
                 )
@@ -5347,28 +5486,60 @@ class MarketDataRepository:
                 has_next_page = len(rows) > page_size
                 return [
                     (
-                        symbol,
-                        _format_api_timestamp(candle_datetime),
-                        open_price,
-                        low_price,
-                        high_price,
-                        close_price,
-                        ibkr_open,
-                        ibkr_low,
-                        ibkr_high,
-                        ibkr_close,
+                        f"{symbol} | "
+                        f"{_format_api_timestamp(candle_time_utc)} UTC",
+                        (
+                            "matched"
+                            if match_count == 1
+                            else "missing"
+                            if match_count == 0
+                            else "ambiguous"
+                        ),
+                        *(
+                            (
+                                _format_candle_difference(
+                                    ibkr_value, comparison_value
+                                )
+                                for ibkr_value, comparison_value in (
+                                    (ibkr_open, comparison_open),
+                                    (ibkr_high, comparison_high),
+                                    (ibkr_low, comparison_low),
+                                    (ibkr_close, comparison_close),
+                                    (ibkr_volume, comparison_volume),
+                                )
+                            )
+                            if match_count == 1
+                            else ("", "", "", "", "")
+                        ),
+                        (
+                            _format_candle_spread_difference(
+                                ibkr_bid,
+                                ibkr_ask,
+                                comparison_bid,
+                                comparison_ask,
+                            )
+                            if match_count == 1 and source["has_bid_ask"]
+                            else ""
+                        ),
                     )
                     for (
                         symbol,
-                        candle_datetime,
-                        open_price,
-                        low_price,
-                        high_price,
-                        close_price,
+                        candle_time_utc,
                         ibkr_open,
-                        ibkr_low,
                         ibkr_high,
+                        ibkr_low,
                         ibkr_close,
+                        ibkr_volume,
+                        ibkr_bid,
+                        ibkr_ask,
+                        match_count,
+                        comparison_open,
+                        comparison_high,
+                        comparison_low,
+                        comparison_close,
+                        comparison_volume,
+                        comparison_bid,
+                        comparison_ask,
                     ) in rows[:page_size]
                 ], has_next_page
             finally:
@@ -9709,15 +9880,43 @@ def ibkr_candle_report(
     )
 
 
+@app.get("/api/candles/comparison/sources", response_class=Response)
+def candle_comparison_sources() -> Response:
+    """Zwraca katalog źródeł, z którymi można zestawić świece IBKR."""
+    report_lines = [
+        "\t".join(
+            (
+                source_id,
+                source["name"],
+                "1" if source["has_bid_ask"] else "0",
+            )
+        )
+        for source_id, source in CANDLE_COMPARISON_SOURCES.items()
+    ]
+    return Response(
+        content="\n".join(report_lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
 @app.get("/api/candles/comparison/report", response_class=Response)
 def candle_comparison_report(
     request: Request,
+    source: str = Query(min_length=1, max_length=64),
     page: int = Query(ge=0, le=1000000),
 ) -> Response:
-    """Zwraca wspólne świece z obu tabel w kolejności od najnowszych."""
+    """Zwraca różnice dla świec IBKR i wybranego źródła danych."""
+    if source not in CANDLE_COMPARISON_SOURCES:
+        raise HTTPException(
+            status_code=404,
+            detail="Wybrane źródło porównania nie jest obsługiwane.",
+        )
+
     try:
         rows, has_next_page = (
-            request.app.state.repository.fetch_candle_comparison_page(page)
+            request.app.state.repository.fetch_candle_comparison_page(
+                page, source
+            )
         )
     except mysql.connector.Error as error:
         raise HTTPException(
@@ -9727,8 +9926,8 @@ def candle_comparison_report(
 
     report_lines = ["1" if has_next_page else "0"]
     report_lines.extend(
-        "\t".join((f"{symbol} | {candle_datetime}", *prices))
-        for symbol, candle_datetime, *prices in rows
+        "\t".join(row)
+        for row in rows
     )
     return Response(
         content="\n".join(report_lines),

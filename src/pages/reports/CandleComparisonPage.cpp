@@ -16,6 +16,7 @@ namespace {
 
 constexpr int previousPageButtonId = 1401;
 constexpr int nextPageButtonId = 1402;
+constexpr int sourceSelectorId = 1403;
 constexpr int pageButtonWidth = 112;
 constexpr int pageButtonHeight = 36;
 
@@ -163,16 +164,36 @@ void drawCell(
  * Zwalnia czcionkę przypisaną przyciskom paginacji.
  */
 CandleComparisonPage::~CandleComparisonPage() {
-    if (buttonFont_ != nullptr) {
-        DeleteObject(buttonFont_);
+    if (controlFont_ != nullptr) {
+        DeleteObject(controlFont_);
     }
 }
 
 /**
- * Tworzy przyciski paginacji należące do zestawienia.
+ * Tworzy selektor źródła i przyciski paginacji zestawienia.
  */
 bool CandleComparisonPage::create(HINSTANCE instance, HWND parent) {
     parent_ = parent;
+    sourceLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Porównaj IBKR z:",
+        WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    if (sourceLabel_ == nullptr) {
+        return false;
+    }
+
+    sourceSelector_ = CreateWindowExW(
+        0, L"COMBOBOX", L"",
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+        0, 0, 0, 0, parent_, reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(sourceSelectorId)),
+        instance, nullptr);
+    if (sourceSelector_ == nullptr) {
+        DestroyWindow(sourceLabel_);
+        sourceLabel_ = nullptr;
+        return false;
+    }
+
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"Poprzednia",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
@@ -182,6 +203,10 @@ bool CandleComparisonPage::create(HINSTANCE instance, HWND parent) {
             static_cast<INT_PTR>(previousPageButtonId)),
         instance, nullptr);
     if (previousPageButton_ == nullptr) {
+        DestroyWindow(sourceSelector_);
+        sourceSelector_ = nullptr;
+        DestroyWindow(sourceLabel_);
+        sourceLabel_ = nullptr;
         return false;
     }
 
@@ -196,6 +221,10 @@ bool CandleComparisonPage::create(HINSTANCE instance, HWND parent) {
     if (nextPageButton_ == nullptr) {
         DestroyWindow(previousPageButton_);
         previousPageButton_ = nullptr;
+        DestroyWindow(sourceSelector_);
+        sourceSelector_ = nullptr;
+        DestroyWindow(sourceLabel_);
+        sourceLabel_ = nullptr;
         return false;
     }
 
@@ -204,13 +233,26 @@ bool CandleComparisonPage::create(HINSTANCE instance, HWND parent) {
 }
 
 /**
- * Otwiera widok i pobiera pierwszą, najnowszą stronę danych.
+ * Otwiera widok, ładuje dostępne źródła i pobiera pierwszą stronę.
  */
 void CandleComparisonPage::open() {
     visible_ = true;
     currentPage_ = 0;
+    if (!sourcesLoaded_ && !loadSources()) {
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+    if (sources_.empty()) {
+        status_ = "Lokalne API nie udostępnia źródeł porównania świec.";
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return;
+    }
+    SendMessageW(sourceSelector_, CB_SETCURSEL, selectedSourceIndex_, 0);
     loadCurrentPage();
     updateControls();
+    InvalidateRect(parent_, nullptr, TRUE);
 }
 
 /**
@@ -233,6 +275,22 @@ bool CandleComparisonPage::isVisible() const {
  */
 bool CandleComparisonPage::handleCommand(
     int controlId, int notificationCode) {
+    if (controlId == sourceSelectorId &&
+        notificationCode == CBN_SELCHANGE) {
+        const LRESULT selected =
+            SendMessageW(sourceSelector_, CB_GETCURSEL, 0, 0);
+        if (selected < 0 ||
+            static_cast<std::size_t>(selected) >= sources_.size()) {
+            return true;
+        }
+        selectedSourceIndex_ = static_cast<std::size_t>(selected);
+        currentPage_ = 0;
+        loadCurrentPage();
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return true;
+    }
+
     if (notificationCode != BN_CLICKED) {
         return false;
     }
@@ -253,7 +311,7 @@ bool CandleComparisonPage::handleCommand(
 }
 
 /**
- * Ustawia przyciski paginacji odpowiednio do rozmiaru okna.
+ * Ustawia selektor źródła i przyciski odpowiednio do rozmiaru okna.
  */
 void CandleComparisonPage::positionControls() {
     if (parent_ == nullptr) {
@@ -264,9 +322,13 @@ void CandleComparisonPage::positionControls() {
     GetClientRect(parent_, &clientArea);
     const int clientWidth = clientArea.right - clientArea.left;
     const int clientHeight = clientArea.bottom - clientArea.top;
+    const int sideMargin = WindowScale::size(parent_, 8);
+    const int labelWidth = WindowScale::size(parent_, 142);
+    const int selectorWidth = WindowScale::size(parent_, 280);
+    const int selectorHeight = WindowScale::size(parent_, 28);
+    const int selectorY = WindowScale::size(parent_, 8);
     const int buttonWidth = WindowScale::size(parent_, pageButtonWidth);
     const int buttonHeight = WindowScale::size(parent_, pageButtonHeight);
-    const int sideMargin = WindowScale::size(parent_, 8);
     const int bottomMargin = WindowScale::size(parent_, 16);
     const int previousX = sideMargin;
     const int nextX = std::max(
@@ -274,8 +336,15 @@ void CandleComparisonPage::positionControls() {
     const int buttonY = std::max(
         0, clientHeight - buttonHeight - bottomMargin);
     WindowScale::updateFont(
-        parent_, buttonFont_, buttonFontHeight_, 14,
-        {previousPageButton_, nextPageButton_});
+        parent_, controlFont_, controlFontHeight_, 14,
+        {sourceLabel_, sourceSelector_, previousPageButton_, nextPageButton_});
+
+    MoveWindow(
+        sourceLabel_, sideMargin, selectorY,
+        labelWidth, selectorHeight, TRUE);
+    MoveWindow(
+        sourceSelector_, sideMargin + labelWidth, selectorY,
+        selectorWidth, selectorHeight, TRUE);
 
     MoveWindow(
         previousPageButton_, previousX, buttonY,
@@ -286,20 +355,22 @@ void CandleComparisonPage::positionControls() {
 }
 
 /**
- * Rysuje dziewięciokolumnową tabelę wspólnych świec.
+ * Front: pokazuje różnice IBKR minus wybrane źródło oraz status dopasowania.
  */
 void CandleComparisonPage::draw(
     HDC deviceContext, RECT& clientArea) const {
     if (!status_.empty() || candles_.empty()) {
         const std::string message = status_.empty()
-            ? "Brak wspólnych świec z tabel candles i candles_IBKR."
+            ? "Brak świec IBKR do porównania."
             : status_;
         std::wstring wideMessage;
         if (!convertUtf8ToWide(message, wideMessage)) {
             wideMessage = L"Nie można wyświetlić zestawienia świec.";
         }
+        RECT messageBounds = clientArea;
+        messageBounds.top += WindowScale::size(parent_, 44);
         WindowScale::drawText(
-            deviceContext, parent_, wideMessage, clientArea,
+            deviceContext, parent_, wideMessage, messageBounds,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
@@ -318,18 +389,21 @@ void CandleComparisonPage::draw(
 
     const HGDIOBJ previousFont = SelectObject(deviceContext, tableFont);
     RECT tableArea = clientArea;
+    tableArea.top += WindowScale::size(parent_, 42);
     tableArea.bottom = std::max(
-        tableArea.top, tableArea.bottom - WindowScale::size(parent_, 20));
+        tableArea.top, tableArea.bottom - WindowScale::size(parent_, 68));
+    const LONG captionHeight = WindowScale::size(parent_, 28);
     const LONG rowHeight = std::max<LONG>(
-        1, (tableArea.bottom - tableArea.top) /
+        1, (tableArea.bottom - tableArea.top - captionHeight) /
                static_cast<LONG>(candles_.size() + 1));
-    constexpr std::array<int, 9> columnWidths{{
-        220, 100, 100, 100, 100, 95, 95, 95, 95
+    constexpr std::array<int, 8> columnWidths{{
+        230, 140, 105, 105, 105, 105, 105, 105
     }};
-    constexpr std::array<const wchar_t*, 9> columnNames{{
-        L"Symbol / godzina",
-        L"Open candles", L"Low candles", L"High candles", L"Close candles",
-        L"Open IBKR", L"Low IBKR", L"High IBKR", L"Close IBKR"
+    constexpr std::array<const wchar_t*, 8> columnNames{{
+        L"Instrument / czas świecy UTC",
+        L"Dopasowanie",
+        L"Open Δ", L"High Δ", L"Low Δ", L"Close Δ",
+        L"Volume Δ", L"Spread Δ"
     }};
     const UINT textFormat =
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
@@ -338,7 +412,24 @@ void CandleComparisonPage::draw(
 
     SetTextColor(deviceContext, RGB(0, 0, 0));
     SetBkMode(deviceContext, TRANSPARENT);
-    LONG rowTop = tableArea.top;
+    std::wstring sourceName;
+    if (!convertUtf8ToWide(
+            sources_[selectedSourceIndex_].name, sourceName)) {
+        sourceName = L"wybrane źródło";
+    }
+    const std::wstring caption =
+        L"Różnica = IBKR − " + sourceName +
+        L" | Spread = (Ask − Bid) IBKR − (Ask − Bid) " + sourceName +
+        L" | N/D = brak porównywalnych danych";
+    RECT captionBounds{
+        tableArea.left + padding, tableArea.top,
+        tableArea.right - padding, tableArea.top + captionHeight
+    };
+    DrawTextW(
+        deviceContext, caption.c_str(), -1, &captionBounds,
+        textFormat);
+
+    LONG rowTop = tableArea.top + captionHeight;
     LONG columnLeft = tableArea.left;
     for (std::size_t column = 0; column < columnNames.size(); ++column) {
         const LONG columnWidth = totalWidth * columnWidths[column] / 1000;
@@ -353,26 +444,43 @@ void CandleComparisonPage::draw(
     rowTop += rowHeight;
 
     for (const CandleComparisonEntry& candle : candles_) {
-        std::array<std::string, 9> values{};
+        std::array<std::string, 8> values{};
         values[0] = candle.symbolAndDatetime;
-        for (std::size_t index = 0; index < candle.prices.size(); ++index) {
-            values[index + 1] = candle.prices[index];
+        switch (candle.status) {
+            case CandleComparisonStatus::Matched:
+                values[1] = "Dopasowano";
+                break;
+            case CandleComparisonStatus::Missing:
+                values[1] = "Brak świecy";
+                break;
+            case CandleComparisonStatus::Ambiguous:
+                values[1] = "Niejednoznaczne dopasowanie";
+                break;
+        }
+        for (std::size_t index = 0;
+             index < candle.differences.size(); ++index) {
+            values[index + 2] = candle.differences[index].empty()
+                ? (candle.status == CandleComparisonStatus::Matched
+                       ? "N/D"
+                       : "—")
+                : candle.differences[index];
         }
 
         columnLeft = tableArea.left;
         for (std::size_t column = 0; column < values.size(); ++column) {
             COLORREF textColor = RGB(0, 0, 0);
-            if (column >= 5) {
-                const std::size_t ibkrPriceIndex = column - 1;
-                const std::size_t candlesPriceIndex = column - 5;
+            if (column >= 2 &&
+                !candle.differences[column - 2].empty()) {
                 const int comparison = *compareDecimalValues(
-                    candle.prices[ibkrPriceIndex],
-                    candle.prices[candlesPriceIndex]);
+                    candle.differences[column - 2], "0");
                 textColor = comparison < 0
                     ? RGB(200, 0, 0)
                     : comparison > 0
                         ? RGB(0, 128, 0)
-                        : RGB(0, 0, 0);
+                        : RGB(80, 80, 80);
+                if (comparison > 0) {
+                    values[column].insert(values[column].begin(), '+');
+                }
             }
 
             std::wstring wideValue;
@@ -405,14 +513,76 @@ void CandleComparisonPage::draw(
 }
 
 /**
- * Pobiera stronę i sprawdza poprawność cen przed ich porównaniem.
+ * Backend: ładuje dostępne źródła z API i przygotowuje listę wyboru.
+ */
+bool CandleComparisonPage::loadSources() {
+    std::vector<CandleComparisonSource> receivedSources;
+    std::string error;
+    if (!CandleHistoryClient::fetchCandleComparisonSources(
+            receivedSources, error)) {
+        sources_.clear();
+        candles_.clear();
+        hasNextPage_ = false;
+        status_ = std::move(error);
+        ErrorLogger::error(status_);
+        return false;
+    }
+
+    SendMessageW(sourceSelector_, CB_RESETCONTENT, 0, 0);
+    for (const CandleComparisonSource& source : receivedSources) {
+        std::wstring sourceName;
+        if (!convertUtf8ToWide(source.name, sourceName)) {
+            error = "Lokalne API zwróciło nieprawidłową nazwę źródła.";
+            SendMessageW(sourceSelector_, CB_RESETCONTENT, 0, 0);
+            status_ = error;
+            ErrorLogger::error(error);
+            return false;
+        }
+        sourceName += L" vs IBKR";
+        const LRESULT added = SendMessageW(
+            sourceSelector_, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(sourceName.c_str()));
+        if (added == CB_ERR || added == CB_ERRSPACE) {
+            error = "Nie udało się dodać źródła do listy porównania.";
+            SendMessageW(sourceSelector_, CB_RESETCONTENT, 0, 0);
+            status_ = error;
+            ErrorLogger::error(error);
+            return false;
+        }
+    }
+
+    sources_ = std::move(receivedSources);
+    sourcesLoaded_ = true;
+    selectedSourceIndex_ = 0;
+    const LRESULT selected =
+        SendMessageW(sourceSelector_, CB_SETCURSEL, 0, 0);
+    if (selected == CB_ERR) {
+        error = "Nie udało się wybrać źródła porównania.";
+        status_ = error;
+        ErrorLogger::error(error);
+        return false;
+    }
+    status_.clear();
+    return true;
+}
+
+/**
+ * Backend: pobiera stronę dla źródła i sprawdza format różnic dziesiętnych.
  */
 void CandleComparisonPage::loadCurrentPage() {
+    if (sources_.empty() || selectedSourceIndex_ >= sources_.size()) {
+        candles_.clear();
+        hasNextPage_ = false;
+        status_ = "Nie wybrano źródła porównania świec.";
+        return;
+    }
+
     std::vector<CandleComparisonEntry> receivedCandles;
     bool receivedHasNextPage = false;
     std::string error;
     if (!CandleHistoryClient::fetchCandleComparisonPage(
-            currentPage_, receivedCandles, receivedHasNextPage, error)) {
+            sources_[selectedSourceIndex_].id, currentPage_,
+            receivedCandles, receivedHasNextPage, error)) {
         candles_.clear();
         hasNextPage_ = false;
         ErrorLogger::error(error);
@@ -421,10 +591,11 @@ void CandleComparisonPage::loadCurrentPage() {
     }
 
     for (const CandleComparisonEntry& candle : receivedCandles) {
-        for (const std::string& price : candle.prices) {
-            if (!compareDecimalValues(price, price)) {
+        for (const std::string& difference : candle.differences) {
+            if (!difference.empty() &&
+                !compareDecimalValues(difference, "0")) {
                 error =
-                    "Lokalne API zestawienia zwróciło nieprawidłową cenę.";
+                    "Lokalne API zestawienia zwróciło nieprawidłową różnicę.";
                 candles_.clear();
                 hasNextPage_ = false;
                 status_ = error;
@@ -443,6 +614,13 @@ void CandleComparisonPage::loadCurrentPage() {
  * Pokazuje lub ukrywa przyciski zgodnie ze stanem paginacji.
  */
 void CandleComparisonPage::updateControls() {
+    if (sourceLabel_ != nullptr) {
+        ShowWindow(sourceLabel_, visible_ ? SW_SHOW : SW_HIDE);
+    }
+    if (sourceSelector_ != nullptr) {
+        ShowWindow(sourceSelector_, visible_ ? SW_SHOW : SW_HIDE);
+        EnableWindow(sourceSelector_, !sources_.empty());
+    }
     if (previousPageButton_ != nullptr) {
         ShowWindow(
             previousPageButton_, visible_ ? SW_SHOW : SW_HIDE);

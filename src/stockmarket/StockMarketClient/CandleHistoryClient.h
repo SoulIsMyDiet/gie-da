@@ -141,12 +141,31 @@ struct TransactionReportPage {
 };
 
 /**
- * Przechowuje wspólny czas i osiem cen świecy z obu źródeł.
+ * Przechowuje dostępne źródło porównawcze oraz informację o kwotowaniach.
+ */
+struct CandleComparisonSource {
+    std::string id;
+    std::string name;
+    bool hasBidAsk = false;
+};
+
+/**
+ * Określa, czy świeca IBKR ma dokładnie jeden odpowiednik w drugim źródle.
+ */
+enum class CandleComparisonStatus {
+    Matched,
+    Missing,
+    Ambiguous,
+};
+
+/**
+ * Przechowuje różnice IBKR minus drugie źródło dla jednej świecy M1.
  */
 struct CandleComparisonEntry {
     std::string symbolAndDatetime;
-    // Kolejność: candles open/low/high/close, potem IBKR open/low/high/close.
-    std::array<std::string, 8> prices;
+    CandleComparisonStatus status = CandleComparisonStatus::Missing;
+    // Kolejność różnic: Open, High, Low, Close, Volume i spread.
+    std::array<std::string, 6> differences;
 };
 
 /**
@@ -479,14 +498,26 @@ public:
         std::string& error);
 
     /**
-     * Pobiera stronę świec występujących jednocześnie w obu tabelach.
+     * Pobiera katalog źródeł, z którymi można porównać dane IBKR.
+     * @param sources Otrzymuje źródła i ich nazwy widoczne w widoku.
+     * @param error Otrzymuje opis błędu pobierania lub formatu odpowiedzi.
+     * @return true, jeśli API zwróciło poprawny katalog.
+     */
+    static bool fetchCandleComparisonSources(
+        std::vector<CandleComparisonSource>& sources,
+        std::string& error);
+
+    /**
+     * Pobiera stronę różnic IBKR i wybranego źródła, dopasowanych po UTC.
+     * @param sourceId Klucz źródła zwrócony przez katalog API.
      * @param page Numer strony liczony od zera.
-     * @param candles Otrzymuje porównywalne świece z obu źródeł.
+     * @param candles Otrzymuje różnice i status dopasowania świec IBKR.
      * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
-     * @param error Otrzymuje opis błędu, jeśli pobranie się nie powiedzie.
+     * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
      * @return true, jeśli API zwróciło poprawną stronę.
      */
     static bool fetchCandleComparisonPage(
+        const std::string& sourceId,
         std::size_t page,
         std::vector<CandleComparisonEntry>& candles,
         bool& hasNextPage,

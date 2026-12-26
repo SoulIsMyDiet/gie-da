@@ -1329,13 +1329,13 @@ bool fetchCandlePageFromApi(
 }
 
 /**
- * Dzieli wiersz zestawienia na etykietę czasu i osiem cen.
+ * Dzieli wiersz zestawienia na etykietę, status i sześć różnic.
  */
 bool splitCandleComparisonRow(
     std::string_view row, CandleComparisonEntry& candle) {
-    std::string_view fields[9];
+    std::string_view fields[8];
     std::size_t fieldStart = 0;
-    for (std::size_t index = 0; index < 8; ++index) {
+    for (std::size_t index = 0; index < 7; ++index) {
         const std::size_t separator = row.find('\t', fieldStart);
         if (separator == std::string_view::npos) {
             return false;
@@ -1346,23 +1346,37 @@ bool splitCandleComparisonRow(
     if (row.find('\t', fieldStart) != std::string_view::npos) {
         return false;
     }
-    fields[8] = row.substr(fieldStart);
+    fields[7] = row.substr(fieldStart);
 
-    for (const std::string_view field : fields) {
-        if (field.empty() || field.size() > 512) {
+    if (fields[0].empty() || fields[0].size() > 512 ||
+        fields[1].size() > 16) {
+        return false;
+    }
+
+    if (fields[1] == "matched") {
+        candle.status = CandleComparisonStatus::Matched;
+    } else if (fields[1] == "missing") {
+        candle.status = CandleComparisonStatus::Missing;
+    } else if (fields[1] == "ambiguous") {
+        candle.status = CandleComparisonStatus::Ambiguous;
+    } else {
+        return false;
+    }
+
+    for (std::size_t index = 2; index < fields.size(); ++index) {
+        if (fields[index].size() > 128) {
             return false;
         }
     }
-
     candle.symbolAndDatetime.assign(fields[0]);
-    for (std::size_t index = 0; index < candle.prices.size(); ++index) {
-        candle.prices[index].assign(fields[index + 1]);
+    for (std::size_t index = 0; index < candle.differences.size(); ++index) {
+        candle.differences[index].assign(fields[index + 2]);
     }
     return true;
 }
 
 /**
- * Pobiera i sprawdza wiersze dziewięciokolumnowego zestawienia świec.
+ * Pobiera i sprawdza wiersze zestawienia różnic świec.
  */
 bool fetchCandleComparisonPageFromApi(
     const std::wstring& requestPath,
@@ -2448,13 +2462,109 @@ bool CandleHistoryClient::fetchIbkrCandlePage(
 }
 
 /**
- * Pobiera stronę wspólnych świec z tabel candles i candles_IBKR.
+ * Pobiera listę porównań z katalogu dostępnego w lokalnym API.
+ */
+bool CandleHistoryClient::fetchCandleComparisonSources(
+    std::vector<CandleComparisonSource>& sources,
+    std::string& error) {
+    std::string response;
+    if (!fetchApiResponse(
+            L"/api/candles/comparison/sources", response, error)) {
+        return false;
+    }
+
+    std::vector<CandleComparisonSource> receivedSources;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(
+            response.data() + lineStart, effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        std::array<std::string_view, 3> fields{};
+        std::size_t fieldStart = 0;
+        bool validLine = true;
+        for (std::size_t index = 0; index < fields.size(); ++index) {
+            const std::size_t separator = line.find('\t', fieldStart);
+            if (index + 1 < fields.size()) {
+                if (separator == std::string_view::npos) {
+                    validLine = false;
+                    break;
+                }
+                fields[index] = line.substr(
+                    fieldStart, separator - fieldStart);
+                fieldStart = separator + 1;
+            } else {
+                fields[index] = line.substr(fieldStart);
+            }
+        }
+
+        const bool validId = !fields[0].empty() &&
+            fields[0].size() <= 64 &&
+            std::all_of(
+                fields[0].begin(), fields[0].end(),
+                [](char character) {
+                    return (character >= 'a' && character <= 'z') ||
+                           (character >= '0' && character <= '9') ||
+                           character == '_';
+                });
+        const bool duplicateId = std::any_of(
+            receivedSources.begin(), receivedSources.end(),
+            [&fields](const CandleComparisonSource& source) {
+                return source.id == fields[0];
+            });
+        if (!validLine || !validId || fields[1].empty() ||
+            fields[1].size() > 256 ||
+            (fields[2] != "0" && fields[2] != "1") || duplicateId) {
+            error = "Lokalne API zwróciło nieprawidłowy katalog porównań świec.";
+            return false;
+        }
+
+        CandleComparisonSource source;
+        source.id.assign(fields[0]);
+        source.name.assign(fields[1]);
+        source.hasBidAsk = fields[2] == "1";
+        receivedSources.push_back(std::move(source));
+
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+
+    if (receivedSources.empty()) {
+        error = "Lokalne API nie udostępnia źródeł porównania świec.";
+        return false;
+    }
+    sources = std::move(receivedSources);
+    return true;
+}
+
+/**
+ * Pobiera stronę świec z IBKR i wybranego źródła, dopasowanych po UTC.
  */
 bool CandleHistoryClient::fetchCandleComparisonPage(
+    const std::string& sourceId,
     std::size_t page,
     std::vector<CandleComparisonEntry>& candles,
     bool& hasNextPage,
     std::string& error) {
+    const bool validSourceId = !sourceId.empty() && sourceId.size() <= 64 &&
+        std::all_of(
+            sourceId.begin(), sourceId.end(),
+            [](char character) {
+                return (character >= 'a' && character <= 'z') ||
+                       (character >= '0' && character <= '9') ||
+                       character == '_';
+            });
+    if (!validSourceId) {
+        error = "Klucz źródła porównania jest nieprawidłowy.";
+        return false;
+    }
     if (page > 1000000 ||
         page > static_cast<std::size_t>(
                    std::numeric_limits<unsigned long long>::max() / pageSize)) {
@@ -2463,7 +2573,9 @@ bool CandleHistoryClient::fetchCandleComparisonPage(
     }
 
     const std::wstring requestPath =
-        L"/api/candles/comparison/report?page=" + std::to_wstring(page);
+        L"/api/candles/comparison/report?source=" +
+        std::wstring(sourceId.begin(), sourceId.end()) +
+        L"&page=" + std::to_wstring(page);
     return fetchCandleComparisonPageFromApi(
         requestPath, pageSize, candles, hasNextPage, error);
 }
