@@ -6234,7 +6234,7 @@ class MarketDataRepository:
                         ORDER BY s.product
                     """,
                     "algorithm_name": """
-                        SELECT DISTINCT s.algorithm_name
+                        SELECT DISTINCT s.algorithm_name, s.product
                         FROM signals AS s
                         JOIN `transactions` AS t ON t.signal_id = s.id
                         ORDER BY s.algorithm_name
@@ -6248,10 +6248,27 @@ class MarketDataRepository:
                 options: dict[str, list[str]] = {}
                 for column_name, query in dynamic_options.items():
                     cursor.execute(query)
-                    options[column_name] = [
-                        str(row[0]) for row in cursor.fetchall()
-                        if row[0] is not None
-                    ]
+                    rows = cursor.fetchall()
+                    if column_name == "algorithm_name":
+                        options[column_name] = []
+                        for algorithm_name, product in rows:
+                            if algorithm_name is None:
+                                continue
+                            algorithm_name = str(algorithm_name)
+                            options[column_name].append(algorithm_name)
+                            if product is not None and str(product).strip():
+                                option_key = (
+                                    "algorithm_name_for_product:"
+                                    f"{product}"
+                                )
+                                options.setdefault(option_key, []).append(
+                                    algorithm_name
+                                )
+                    else:
+                        options[column_name] = [
+                            str(row[0]) for row in rows
+                            if row[0] is not None
+                        ]
                 # Wersje promptów sortowane liczbowo (1.9 przed 1.10).
                 options["verification_prompt_version"] = (
                     VerificationPromptStore.fetch_version_options(cursor)
@@ -10582,11 +10599,15 @@ def transaction_report_options(request: Request) -> Response:
     )
 
     report_lines = []
-    for column_name in (*TRANSACTION_REPORT_COLUMNS, "signal_era"):
-        for value, label in all_options[column_name]:
+    for column_name, option_values in all_options.items():
+        for value, label in option_values:
             report_lines.append(
                 "\t".join(
-                    (column_name, quote(value, safe=""), quote(label, safe=""))
+                    (
+                        quote(column_name, safe=""),
+                        quote(value, safe=""),
+                        quote(label, safe=""),
+                    )
                 )
             )
     return Response(

@@ -751,7 +751,11 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
     connection.cursor.return_value = cursor
     cursor.fetchall.side_effect = [
         [("EUR/USD",)],
-        [("Grok 45",)],
+        [
+            ("Grok 45", "EUR/USD"),
+            ("Claude Sonnet", "USD/JPY"),
+            ("Legacy Algorithm", None),
+        ],
         [("Verifier",)],
         [(1, 0), (1, 10), (1, 9)],
         [("groq",)],
@@ -762,7 +766,13 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
 
     assert options == {
         "product": ["EUR/USD"],
-        "algorithm_name": ["Grok 45"],
+        "algorithm_name": [
+            "Grok 45",
+            "Claude Sonnet",
+            "Legacy Algorithm",
+        ],
+        "algorithm_name_for_product:EUR/USD": ["Grok 45"],
+        "algorithm_name_for_product:USD/JPY": ["Claude Sonnet"],
         "ai_name": ["Verifier"],
         "verification_prompt_version": ["1.0", "1.10", "1.9"],
         "verifier_id": ["groq"],
@@ -771,6 +781,12 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
     assert all(
         "SELECT DISTINCT" in call.args[0]
         for call in cursor.execute.call_args_list[:3]
+    )
+    assert "SELECT DISTINCT s.algorithm_name, s.product" in (
+        cursor.execute.call_args_list[1].args[0]
+    )
+    assert "JOIN `transactions` AS t ON t.signal_id = s.id" in (
+        cursor.execute.call_args_list[1].args[0]
     )
     assert all(
         "ai_decision_reason_msg" not in call.args[0]
@@ -1080,6 +1096,7 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     repository.fetch_transaction_report_options.return_value = {
         "product": ["EUR/USD"],
         "algorithm_name": ["Grok\t45\nv2"],
+        "algorithm_name_for_product:EUR/USD": ["Grok 45"],
         "ai_name": ["Verifier"],
     }
     request = SimpleNamespace(
@@ -1090,6 +1107,10 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     response_text = response.body.decode()
 
     assert "product\tEUR%2FUSD\tEUR%2FUSD" in response_text
+    assert (
+        "algorithm_name_for_product%3AEUR%2FUSD\tGrok%2045\tGrok%2045"
+        in response_text
+    )
     assert (
         "algorithm_name\tGrok%09"
         "45%0Av2\tGrok%09"

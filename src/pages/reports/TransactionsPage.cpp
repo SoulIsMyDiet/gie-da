@@ -55,6 +55,10 @@ constexpr char averageSaldo20ValueColumnKey[] =
 constexpr char averageSaldo60ValueColumnKey[] =
     "average_saldo_60_minutes_100zl";
 constexpr char selectedCandleBalanceColumnKey[] = "selected_candle_balance";
+constexpr std::string_view productFilterKey = "product";
+constexpr std::string_view algorithmFilterKey = "algorithm_name";
+constexpr std::string_view algorithmProductOptionPrefix =
+    "algorithm_name_for_product:";
 constexpr wchar_t signalDatetimeColumnLabel[] =
     L"Data utworzenia sygnału";
 constexpr int filterButtonColumns = 16;
@@ -100,7 +104,7 @@ constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
 const std::array<ReportColumnDefinition, 31> reportColumns{{
-    {"product", L"Instrument", 2, false},
+    {"product", L"Instrument", 2, true},
     {"algorithm_name", L"Algorytm", 4, true},
     {"signal_status", L"Status sygnału", 2, false},
     {"saldo_20_aggr_candles",
@@ -148,6 +152,34 @@ constexpr std::size_t filterButtonCount = reportColumnCount + 1;
 bool isAverageSaldoValueColumn(std::string_view columnKey) {
     return columnKey == averageSaldo20ValueColumnKey ||
         columnKey == averageSaldo60ValueColumnKey;
+}
+
+// Front
+/**
+ * Zwraca nazwę algorytmu do pokazania bez dokładnego prefiksu „Cloud-”.
+ * @param algorithmName Oryginalna nazwa z API.
+ * @return Widok nazwy przeznaczonej wyłącznie do prezentacji.
+ */
+std::string_view displayAlgorithmName(std::string_view algorithmName) {
+    constexpr std::string_view cloudPrefix = "Cloud-";
+    if (algorithmName.substr(0, cloudPrefix.size()) == cloudPrefix) {
+        algorithmName.remove_prefix(cloudPrefix.size());
+    }
+    return algorithmName;
+}
+
+/**
+ * Zwraca indeks konfiguracji kolumny o wskazanym kluczu.
+ * @param columnKey Klucz kolumny lub filtra.
+ * @return Indeks kolumny albo reportColumnCount, jeśli jej brak.
+ */
+std::size_t findReportColumnIndex(std::string_view columnKey) {
+    for (std::size_t index = 0; index < reportColumnCount; ++index) {
+        if (columnKey == reportColumns[index].key) {
+            return index;
+        }
+    }
+    return reportColumnCount;
 }
 
 /**
@@ -587,8 +619,17 @@ bool TransactionsPage::handleCommand(
         if (filterIndex >= 0 &&
             static_cast<std::size_t>(filterIndex) < filterButtonCount) {
             status_.clear();
-            storeFilterSelection(static_cast<std::size_t>(filterIndex));
+            const std::size_t selectedFilterIndex =
+                static_cast<std::size_t>(filterIndex);
+            storeFilterSelection(selectedFilterIndex);
             if (!status_.empty()) {
+                updateControls();
+                InvalidateRect(parent_, nullptr, TRUE);
+                return true;
+            }
+            if (
+                selectedFilterIndex == findReportColumnIndex(productFilterKey) &&
+                !refreshAlgorithmOptionsForSelectedProducts()) {
                 updateControls();
                 InvalidateRect(parent_, nullptr, TRUE);
                 return true;
@@ -809,11 +850,18 @@ bool TransactionsPage::handleCommand(
             const std::string selectionError = status_;
             filterSelected_[filterIndex] = false;
             openFilterLists_[filterIndex] = false;
+            std::string filterUpdateError = selectionError;
+            if (
+                filterIndex == findReportColumnIndex(productFilterKey) &&
+                !refreshAlgorithmOptionsForSelectedProducts() &&
+                filterUpdateError.empty()) {
+                filterUpdateError = status_;
+            }
             positionControls();
             status_.clear();
             generateReport(false);
-            if (!selectionError.empty()) {
-                status_ = selectionError;
+            if (!filterUpdateError.empty()) {
+                status_ = std::move(filterUpdateError);
                 updateControls();
                 InvalidateRect(parent_, nullptr, TRUE);
             }
@@ -825,6 +873,12 @@ bool TransactionsPage::handleCommand(
         if (filterSelected_[filterIndex] &&
             reportColumns[filterIndex].hasMultiselect) {
             filterOptionsShown = showFilterOptions(filterIndex);
+            if (
+                filterOptionsShown &&
+                filterIndex == findReportColumnIndex(productFilterKey)) {
+                filterOptionsShown =
+                    refreshAlgorithmOptionsForSelectedProducts();
+            }
         }
         const std::string filterOptionsError =
             filterOptionsShown ? "" : status_;
@@ -922,6 +976,16 @@ bool TransactionsPage::findIdLink(
     const std::size_t signalIdColumnIndex =
         static_cast<std::size_t>(
             std::distance(appliedColumns_.begin(), signalIdColumn));
+    const std::vector<std::size_t> visibleIndexes =
+        visibleColumnIndexes();
+    const auto visibleSignalIdColumn = std::find(
+        visibleIndexes.begin(), visibleIndexes.end(), signalIdColumnIndex);
+    if (visibleSignalIdColumn == visibleIndexes.end()) {
+        return false;
+    }
+    const std::size_t visibleSignalIdColumnIndex =
+        static_cast<std::size_t>(
+            std::distance(visibleIndexes.begin(), visibleSignalIdColumn));
 
     RECT clientArea{};
     if (!GetClientRect(parent_, &clientArea)) {
@@ -988,8 +1052,8 @@ bool TransactionsPage::findIdLink(
     }
 
     int totalWeight = 0;
-    for (const std::string& columnKey : appliedColumns_) {
-        totalWeight += reportColumnWidthWeight(columnKey);
+    for (const std::size_t columnIndex : visibleIndexes) {
+        totalWeight += reportColumnWidthWeight(appliedColumns_[columnIndex]);
     }
     if (totalWeight <= 0) {
         return false;
@@ -999,12 +1063,14 @@ bool TransactionsPage::findIdLink(
     LONG assignedWidth = 0;
     LONG signalIdCellLeft = tableArea.left;
     LONG signalIdCellWidth = 0;
-    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
-        const LONG width = index + 1 == appliedColumns_.size()
+    for (std::size_t index = 0; index < visibleIndexes.size(); ++index) {
+        const std::size_t sourceColumnIndex = visibleIndexes[index];
+        const LONG width = index + 1 == visibleIndexes.size()
             ? totalWidth - assignedWidth
-            : totalWidth * reportColumnWidthWeight(appliedColumns_[index]) /
-                totalWeight;
-        if (index == signalIdColumnIndex) {
+            : totalWidth *
+                reportColumnWidthWeight(
+                    appliedColumns_[sourceColumnIndex]) / totalWeight;
+        if (index == visibleSignalIdColumnIndex) {
             signalIdCellWidth = width;
             break;
         }
@@ -1559,17 +1625,21 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         DeleteObject(headerBrush);
     }
 
+    const std::vector<std::size_t> visibleIndexes =
+        visibleColumnIndexes();
     std::vector<int> columnWidths;
-    columnWidths.reserve(appliedColumns_.size());
+    columnWidths.reserve(visibleIndexes.size());
     int totalWeight = 0;
-    for (const std::string& key : appliedColumns_) {
-        totalWeight += reportColumnWidthWeight(key);
+    for (const std::size_t columnIndex : visibleIndexes) {
+        totalWeight +=
+            reportColumnWidthWeight(appliedColumns_[columnIndex]);
     }
     LONG assignedWidth = 0;
-    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+    for (std::size_t index = 0; index < visibleIndexes.size(); ++index) {
+        const std::size_t sourceColumnIndex = visibleIndexes[index];
         const int weight =
-            reportColumnWidthWeight(appliedColumns_[index]);
-        const LONG width = index + 1 == appliedColumns_.size()
+            reportColumnWidthWeight(appliedColumns_[sourceColumnIndex]);
+        const LONG width = index + 1 == visibleIndexes.size()
             ? totalWidth - assignedWidth
             : totalWidth * weight / totalWeight;
         columnWidths.push_back(static_cast<int>(width));
@@ -1581,8 +1651,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     SetTextColor(deviceContext, RGB(0, 0, 0));
     SetBkMode(deviceContext, TRANSPARENT);
 
-    for (std::size_t columnIndex = 0;
-         columnIndex < appliedColumns_.size(); ++columnIndex) {
+    for (std::size_t visibleIndex = 0;
+         visibleIndex < visibleIndexes.size(); ++visibleIndex) {
+        const std::size_t columnIndex = visibleIndexes[visibleIndex];
         const auto definition = std::find_if(
             reportColumns.begin(), reportColumns.end(),
             [this, columnIndex](const ReportColumnDefinition& column) {
@@ -1604,10 +1675,10 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         }
         RECT cell{
             columnLeft + padding, rowTop,
-            columnLeft + columnWidths[columnIndex] - padding,
+            columnLeft + columnWidths[visibleIndex] - padding,
             rowTop + rowHeight};
         drawCell(deviceContext, title, cell);
-        columnLeft += columnWidths[columnIndex];
+        columnLeft += columnWidths[visibleIndex];
     }
 
     const LONG firstDataRowTop = tableArea.top + rowHeight;
@@ -1625,15 +1696,21 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
         rowTop = firstDataRowTop +
                  static_cast<LONG>(rowIndex) * rowHeight;
         columnLeft = tableArea.left;
-        for (std::size_t columnIndex = 0;
-             columnIndex < appliedColumns_.size(); ++columnIndex) {
+        for (std::size_t visibleIndex = 0;
+             visibleIndex < visibleIndexes.size(); ++visibleIndex) {
+            const std::size_t columnIndex = visibleIndexes[visibleIndex];
             std::string value;
             if (rowIndex < report_.rows.size() &&
                 columnIndex < report_.rows[rowIndex].size()) {
                 value = report_.rows[rowIndex][columnIndex];
             }
+            const std::string& columnKey = appliedColumns_[columnIndex];
+            const std::string displayValue =
+                columnKey == algorithmFilterKey
+                    ? std::string(displayAlgorithmName(value))
+                    : value;
             std::wstring wideValue;
-            if (!convertUtf8ToWide(value, wideValue)) {
+            if (!convertUtf8ToWide(displayValue, wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
             if (
@@ -1642,10 +1719,9 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             }
             RECT cell{
                 columnLeft + padding, rowTop,
-                columnLeft + columnWidths[columnIndex] - padding,
+                columnLeft + columnWidths[visibleIndex] - padding,
                 rowTop + rowHeight};
             COLORREF valueColor = RGB(0, 0, 0);
-            const std::string& columnKey = appliedColumns_[columnIndex];
             const bool signalIdLink =
                 (columnKey == "signal_id" ||
                  columnKey == "transaction_id") &&
@@ -1712,7 +1788,7 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             }
             SelectObject(deviceContext, tableFont);
             SetTextColor(deviceContext, RGB(0, 0, 0));
-            columnLeft += columnWidths[columnIndex];
+            columnLeft += columnWidths[visibleIndex];
         }
     }
 
@@ -1932,12 +2008,43 @@ bool TransactionsPage::showFilterOptions(std::size_t filterIndex) {
     const std::string filterKey = filterIndex == legacyButtonIndex
         ? "signal_era"
         : reportColumns[filterIndex].key;
-    const auto foundOptions = filterOptions_.find(filterKey);
+    std::vector<TransactionReportFilterOption> filteredAlgorithmOptions;
+    const std::vector<TransactionReportFilterOption>* optionsToShow = nullptr;
+    if (filterKey == algorithmFilterKey) {
+        const std::size_t productIndex =
+            findReportColumnIndex(productFilterKey);
+        const auto allProductOptions = filterOptions_.find(
+            std::string(productFilterKey));
+        const bool restrictToProducts =
+            productIndex < reportColumnCount &&
+            filterSelected_[productIndex] &&
+            !selectedFilterValues_[productIndex].empty() &&
+            allProductOptions != filterOptions_.end() &&
+            std::any_of(
+                allProductOptions->second.begin(),
+                allProductOptions->second.end(),
+                [this, productIndex](const TransactionReportFilterOption& option) {
+                    return std::find(
+                        selectedFilterValues_[productIndex].begin(),
+                        selectedFilterValues_[productIndex].end(),
+                        option.value) ==
+                        selectedFilterValues_[productIndex].end();
+                });
+        filteredAlgorithmOptions = algorithmOptionsForProducts(
+            productIndex < reportColumnCount
+                ? selectedFilterValues_[productIndex]
+                : std::vector<std::string>{},
+            restrictToProducts);
+        optionsToShow = &filteredAlgorithmOptions;
+    } else {
+        const auto foundOptions = filterOptions_.find(filterKey);
+        if (foundOptions != filterOptions_.end()) {
+            optionsToShow = &foundOptions->second;
+        }
+    }
     const std::vector<TransactionReportFilterOption> emptyOptions;
     const std::vector<TransactionReportFilterOption>& filterOptions =
-        foundOptions == filterOptions_.end()
-            ? emptyOptions
-            : foundOptions->second;
+        optionsToShow == nullptr ? emptyOptions : *optionsToShow;
     const std::vector<std::string>& previousValues =
         selectedFilterValues_[filterIndex];
     std::vector<std::string> optionValues;
@@ -1948,8 +2055,13 @@ bool TransactionsPage::showFilterOptions(std::size_t filterIndex) {
     SendMessageW(
         filterLists_[filterIndex], LB_RESETCONTENT, 0, 0);
     for (const TransactionReportFilterOption& option : filterOptions) {
+        const std::string_view optionLabel =
+            filterKey == algorithmFilterKey
+                ? displayAlgorithmName(option.label)
+                : std::string_view(option.label);
+        const std::string displayLabel(optionLabel);
         std::wstring wideLabel;
-        if (!convertUtf8ToWide(option.label, wideLabel)) {
+        if (!convertUtf8ToWide(displayLabel, wideLabel)) {
             status_ = "API zwróciło nieprawidłowy tekst opcji filtra.";
             ErrorLogger::error(status_);
             updateControls();
@@ -1987,6 +2099,170 @@ bool TransactionsPage::showFilterOptions(std::size_t filterIndex) {
     updateControls();
     InvalidateRect(parent_, nullptr, TRUE);
     return true;
+}
+
+// Backend
+/**
+ * Zwraca algorytmy mające przypisanie do przynajmniej jednego wybranego instrumentu.
+ */
+std::vector<TransactionReportFilterOption>
+TransactionsPage::algorithmOptionsForProducts(
+    const std::vector<std::string>& products,
+    bool restrictToProducts) const {
+    const auto allAlgorithms = filterOptions_.find(
+        std::string(algorithmFilterKey));
+    if (allAlgorithms == filterOptions_.end()) {
+        return {};
+    }
+    if (!restrictToProducts) {
+        return allAlgorithms->second;
+    }
+
+    std::vector<TransactionReportFilterOption> matchingAlgorithms;
+    for (const TransactionReportFilterOption& algorithm :
+         allAlgorithms->second) {
+        const bool matchesSelectedProduct = std::any_of(
+            products.begin(), products.end(),
+            [this, &algorithm](const std::string& product) {
+                const std::string optionKey =
+                    std::string(algorithmProductOptionPrefix) + product;
+                const auto productAlgorithms =
+                    filterOptions_.find(optionKey);
+                return productAlgorithms != filterOptions_.end() &&
+                    std::any_of(
+                        productAlgorithms->second.begin(),
+                        productAlgorithms->second.end(),
+                        [&algorithm](
+                            const TransactionReportFilterOption& option) {
+                            return option.value == algorithm.value;
+                        });
+            });
+        if (matchesSelectedProduct) {
+            matchingAlgorithms.push_back(algorithm);
+        }
+    }
+    return matchingAlgorithms;
+}
+
+/**
+ * Aktualizuje wybór algorytmów po zmianie instrumentów.
+ */
+bool TransactionsPage::refreshAlgorithmOptionsForSelectedProducts() {
+    const std::size_t productIndex =
+        findReportColumnIndex(productFilterKey);
+    const std::size_t algorithmIndex =
+        findReportColumnIndex(algorithmFilterKey);
+    if (
+        productIndex >= reportColumnCount ||
+        algorithmIndex >= reportColumnCount) {
+        return true;
+    }
+
+    const auto allProductOptions = filterOptions_.find(
+        std::string(productFilterKey));
+    const bool restrictToProducts =
+        filterSelected_[productIndex] &&
+        !selectedFilterValues_[productIndex].empty() &&
+        allProductOptions != filterOptions_.end() &&
+        std::any_of(
+            allProductOptions->second.begin(),
+            allProductOptions->second.end(),
+            [this, productIndex](const TransactionReportFilterOption& option) {
+                return std::find(
+                    selectedFilterValues_[productIndex].begin(),
+                    selectedFilterValues_[productIndex].end(),
+                    option.value) ==
+                    selectedFilterValues_[productIndex].end();
+            });
+    const std::vector<TransactionReportFilterOption> availableAlgorithms =
+        algorithmOptionsForProducts(
+            selectedFilterValues_[productIndex], restrictToProducts);
+    auto& selectedAlgorithms = selectedFilterValues_[algorithmIndex];
+    selectedAlgorithms.erase(
+        std::remove_if(
+            selectedAlgorithms.begin(), selectedAlgorithms.end(),
+            [&availableAlgorithms](
+                const std::string& selectedAlgorithm) {
+                return std::none_of(
+                    availableAlgorithms.begin(), availableAlgorithms.end(),
+                    [&selectedAlgorithm](
+                        const TransactionReportFilterOption& option) {
+                        return option.value == selectedAlgorithm;
+                    });
+            }),
+        selectedAlgorithms.end());
+
+    if (openFilterLists_[algorithmIndex]) {
+        return showFilterOptions(algorithmIndex);
+    }
+    return true;
+}
+
+// Front
+/**
+ * Zwraca indeksy kolumn poza kolumną Instrument, gdy oba filtry zawężają wyniki.
+ */
+std::vector<std::size_t> TransactionsPage::visibleColumnIndexes() const {
+    std::vector<std::size_t> visibleIndexes;
+    visibleIndexes.reserve(appliedColumns_.size());
+    const bool hideInstrument = shouldHideInstrumentColumn();
+    for (std::size_t index = 0; index < appliedColumns_.size(); ++index) {
+        if (hideInstrument && appliedColumns_[index] == productFilterKey) {
+            continue;
+        }
+        visibleIndexes.push_back(index);
+    }
+    return visibleIndexes;
+}
+
+/**
+ * Ukrywa Instrument tylko dla konkretnych, niepełnych wyborów obu filtrów.
+ */
+bool TransactionsPage::shouldHideInstrumentColumn() const {
+    const auto selectedProducts = appliedFilters_.find(
+        std::string(productFilterKey));
+    const auto selectedAlgorithms = appliedFilters_.find(
+        std::string(algorithmFilterKey));
+    if (
+        selectedProducts == appliedFilters_.end() ||
+        selectedProducts->second.empty() ||
+        selectedAlgorithms == appliedFilters_.end() ||
+        selectedAlgorithms->second.empty()) {
+        return false;
+    }
+
+    const auto allProductOptions = filterOptions_.find(
+        std::string(productFilterKey));
+    if (allProductOptions == filterOptions_.end()) {
+        return false;
+    }
+    const bool allProductsSelected = std::all_of(
+        allProductOptions->second.begin(), allProductOptions->second.end(),
+        [&selectedProducts](const TransactionReportFilterOption& option) {
+            return std::find(
+                selectedProducts->second.begin(),
+                selectedProducts->second.end(),
+                option.value) != selectedProducts->second.end();
+        });
+    if (allProductsSelected) {
+        return false;
+    }
+
+    const std::vector<TransactionReportFilterOption> availableAlgorithms =
+        algorithmOptionsForProducts(selectedProducts->second, true);
+    if (availableAlgorithms.empty()) {
+        return false;
+    }
+    const bool allAlgorithmsSelected = std::all_of(
+        availableAlgorithms.begin(), availableAlgorithms.end(),
+        [&selectedAlgorithms](
+            const TransactionReportFilterOption& option) {
+            return std::find(
+                selectedAlgorithms->second.begin(),
+                selectedAlgorithms->second.end(),
+                option.value) != selectedAlgorithms->second.end();
+        });
+    return !allAlgorithmsSelected;
 }
 
 /**

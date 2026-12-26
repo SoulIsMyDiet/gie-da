@@ -2745,8 +2745,11 @@ bool CandleHistoryClient::fetchTransactionReportOptions(
             return false;
         }
 
+        std::string category;
         TransactionReportFilterOption option;
         if (!decodePercentEncoded(
+                line.substr(0, firstSeparator), category) ||
+            !decodePercentEncoded(
                 line.substr(firstSeparator + 1,
                             secondSeparator - firstSeparator - 1),
                 option.value) ||
@@ -2755,8 +2758,7 @@ bool CandleHistoryClient::fetchTransactionReportOptions(
             error = "Lokalne API zwróciło nieprawidłowy tekst opcji filtra.";
             return false;
         }
-        receivedOptions[std::string(line.substr(0, firstSeparator))]
-            .push_back(std::move(option));
+        receivedOptions[std::move(category)].push_back(std::move(option));
 
         if (lineEnd == std::string::npos) {
             break;

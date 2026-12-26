@@ -127,6 +127,35 @@ private:
     bool showFilterOptions(std::size_t filterIndex);
 
     /**
+     * Zwraca algorytmy zgodne z podanymi instrumentami lub pełną listę.
+     * @param products Instrumenty wybrane w filtrze Instrument.
+     * @param restrictToProducts true, aby ograniczyć wynik do tych instrumentów.
+     * @return Opcje algorytmów zachowujące oryginalne wartości i etykiety.
+     */
+    std::vector<TransactionReportFilterOption> algorithmOptionsForProducts(
+        const std::vector<std::string>& products,
+        bool restrictToProducts) const;
+
+    /**
+     * Usuwa niepasujące algorytmy z wyboru i odświeża otwartą listę.
+     * @return true, jeśli otwarta lista została poprawnie zaktualizowana.
+     */
+    bool refreshAlgorithmOptionsForSelectedProducts();
+
+    /**
+     * Zwraca indeksy kolumn, które mają być widoczne w tabeli.
+     * @return Indeksy źródłowych kolumn raportu po ukryciu instrumentu.
+     */
+    std::vector<std::size_t> visibleColumnIndexes() const;
+
+    /**
+     * Sprawdza, czy aktywne wybory konkretnych instrumentów i algorytmów
+     * pozwalają ukryć kolumnę Instrument w tabeli.
+     * @return true, jeśli kolumna Instrument jest zbędna dla bieżącego widoku.
+     */
+    bool shouldHideInstrumentColumn() const;
+
+    /**
      * Zapisuje zaznaczone wartości wskazanej listy po każdej zmianie.
      * @param filterIndex Indeks filtra, którego lista zmieniła zaznaczenie.
      * @return Brak (funkcja uaktualnia stan filtrów).
