@@ -80,6 +80,7 @@ from transaction_details_serializer import (  # noqa: E402
     encode_line,
     serialize_transaction_details,
 )
+from ctrader.schema import initialize_schema as initialize_ctrader_schema  # noqa: E402
 
 # Backend
 TRANSACTION_REPORT_COLUMNS = {
@@ -1943,6 +1944,7 @@ class MarketDataRepository:
                     ) ENGINE=InnoDB
                     """
                 )
+                initialize_ctrader_schema(cursor)
                 cursor.execute(
                     """
                     CREATE TABLE IF NOT EXISTS candle_gaps (

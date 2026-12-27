@@ -195,12 +195,76 @@ python transaction_variant_backfill.py --execute --retry-failed
 - `ai_decisions`: decyzje modeli przypisane do transakcji i profilu weryfikacji. `prompt_id` wskazuje na tożsamość promptu z `prompts`, a nullable `prompt_version_id` na dokładną, niezmienną wersję z `verification_prompt_versions`. Nieznanej historii nie uzupełnia się losową wersją; istniejące `prompts_revision.full_prompt` nadal przechowuje pełny tekst faktycznie wysłany do modelu. Treść edytowanego promptu tworzy nową wersję zamiast nadpisywać poprzednią.
 - `signal_potention`: `id`, `signal_id`, kolumny sald, wymagany `average_spread` typu `DECIMAL(20, 5)`, średnie salda `average_saldo_20_minutes` i `average_saldo_60_minutes`, `potential_calculated` oznaczające zakończenie obliczeń, `best_candle_20_minute` typu `INT` wskazująca świecę 1–20, `best_candle_60_minute` typu `INT` wskazująca świecę 1–60 oraz wyniki dla 100 zł w kolumnach `100zl_deal_20` i `100zl_deal_60`. Wszystkie pola sald pozostają nullable i domyślnie `NULL`; nowe sygnały zapisują rzeczywisty spread `ask - bid` z zamkniętej świecy IBKR, która je wywołała. Zakończone wyniki historyczne są zachowywane, a niekompletne rekordy są przeliczane po zamknięciu 60-minutowego okna. `signal_id` wskazuje na `signals.id` i jest unikalne, dlatego dla jednego sygnału może istnieć najwyżej jeden wiersz z wynikami. Istniejące wartości i nowe wyniki są obcinane (bez zaokrąglania) do pięciu miejsc po przecinku.
   Aktywne sygnały `human/randomStrategyV1` i `human/simpleStrategyV2` zapisują wynik do tej tabeli tylko wtedy, gdy dla świecy źródłowej są dostępne ceny bid i ask; bez nich sygnał pozostaje zapisany, ale jego potencjał nie jest liczony.
+
   describe signals;
 Tabela `candles` zostanie utworzona automatycznie przy uruchomieniu lokalnego API. Istniejące wpisy, które wcześniej zapisano w UTC, zostaną jednorazowo przeliczone na `Europe/Warsaw`. Po zmianach kodu API lub konfiguracji bazy przebuduj i uruchom usługę poleceniem `docker compose up -d --build`.
 
 Tabela `signals` również jest tworzona automatycznie przy starcie API. Przy obsłudze pojedynczej zamkniętej świecy z endpointu `/api/candles/ibkr` API uruchamia strategie `Chat-gpt6/EURUSDStrategyV1` oraz `Claude-sonnet55/EURUSDStrategyV1`. ChatGPT zapisuje sygnał w tej samej transakcji bazodanowej co świecę, a Claude zapisuje własną ewaluację i sygnał przez wspólne repozytorium API. Migracja startowa przenosi historyczne rekordy Claude pod nazwy kanoniczne z rejestru; każda strategia ma też osobny, trwały znacznik ewaluacji, więc ponowione żądanie nie ocenia tej samej świecy ponownie.
 
 Aktywne algorytmy wzorcowe `human/randomStrategyV1` i `human/simpleStrategyV2` oceniają zamknięte świece wszystkich monitorowanych instrumentów poza GER30 i ES. Pierwszy losuje parę LONG/SHORT z szansą 1/200 na każdą świecę, a drugi emituje tę parę po dziesięciu kolejnych świecach z nierosnącym LOW albo niemalejącym HIGH. `human/simpleStrategyV1` pozostaje w kodzie i rejestrze dla historii, ale nie jest uruchamiany i nie może zapisywać nowych danych. Każda para aktywnych strategii jest zapisywana atomowo; sygnały nie trafiają do kolejki weryfikacji AI ani powiadomień dźwiękowych. Ewaluacja obejmuje pojedyncze świece i paczki z endpointów legacy oraz IBKR.
+
+### Przygotowanie tabel i portów cTrader
+
+Przy starcie API tworzone są niezależne tabele `candles_cTrader` i
+`quotes_cTrader`; migracja nie zmienia `candles_IBKR` ani nie przenosi danych.
+Świece zachowują symbol aplikacji, interwał, początek świecy, OHLC, opcjonalny
+wolumen, nieznaną domyślnie podstawę cenową, identyfikator konta i symbolu
+cTrader, warszawski czas z offsetem oraz czas zapisu. Klucz dopasowania obejmuje
+symbol, interwał i czas świecy; offset pozwala jednoznacznie odtworzyć UTC także
+podczas zmiany czasu.
+
+Kwotowania są zapisywane osobno jako pojedyncze ticki BID lub ASK w
+`quotes_cTrader`, z rynkowym znacznikiem czasu, źródłem `LIVE_SPOT` albo
+`HISTORICAL_TICK` oraz identyfikatorami konta i symbolu cTrader. Nie dopisuje się
+brakującej strony kwotowania ani nie wylicza spreadu z OHLC. Spread można
+obliczyć dopiero po dopasowaniu rzeczywistych ticków BID i ASK; do porównania ze
+świecą należy użyć jej symbolu, interwału i czasu UTC, bez utożsamiania czasu
+zapisu z czasem rynkowym.
+
+Oficjalne [cTrader Open API](https://help.ctrader.com/open-api/) rozdziela
+źródła danych:
+
+- [`ProtoOAGetTrendbarsReq/Res`](https://help.ctrader.com/open-api/messages/#protooagettrendbarsreq)
+  zwraca historyczne trendbary OHLC; encja
+  [`ProtoOATrendbar`](https://help.ctrader.com/open-api/model-messages/#protooatrendbar)
+  udostępnia także wolumen w tickach, ale nie zawiera pól BID ani ASK. Wartości
+  OHLC są kodowane jako LOW oraz delty do OPEN, CLOSE i HIGH.
+- Historyczne notowania są dostępne przez
+  [`ProtoOAGetTickDataReq/Res`](https://help.ctrader.com/open-api/messages/#protooagettickdatareq).
+  Żądanie wymaga osobnego parametru typu BID albo ASK, dlatego strony trzeba
+  pobierać i dopasowywać jako ticki; nie są częścią historycznego trendbara.
+- Bieżące notowania dostarcza subskrypcja
+  [`ProtoOASubscribeSpotsReq`](https://help.ctrader.com/open-api/messages/#protooasubscribespotsreq)
+  i zdarzenia `ProtoOASpotEvent`, które mogą zawierać rzeczywiste BID, ASK i
+  znacznik czasu. Żadne z tych pól nie jest gwarantowane w każdym zdarzeniu.
+- cTrader ogranicza żądania historyczne do 5 na sekundę na połączenie; przyszły
+  proces pobierający musi kolejkować i ograniczać tempo osobnych żądań BID/ASK.
+
+Pakiet `database/api/ctrader` zawiera walidowane modele, konfigurację
+środowiskową, porty połączenia i pobierania danych oraz repozytorium zapisujące
+do nowych tabel. Konkretny transport Protobuf/TLS, OAuth i proces roboczy nie są
+jeszcze zaimplementowane; brak konfiguracji cTrader nie wpływa na start ani
+pracę istniejącego API. W przyszłości osobny proces pobierający może
+implementować porty i zapisywać dane do tych tabel niezależnie od procesów
+roboczych IBKR.
+
+Konfigurację przyszłego połączenia należy trzymać wyłącznie w lokalnym `.env`
+lub bezpiecznym magazynie sekretów, nie w kodzie ani plikach JSON. Wymagane
+zmienne to `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`,
+`CTRADER_ACCESS_TOKEN`, `CTRADER_REFRESH_TOKEN`, `CTRADER_ACCOUNT_ID` oraz
+`CTRADER_ENVIRONMENT` (`demo` albo `live`); `CTRADER_REDIRECT_URI` służy do
+przyszłego procesu autoryzacji. Przed rzeczywistym pobieraniem potrzebne będą
+rejestracja aplikacji Open API, tokeny OAuth z odpowiednimi uprawnieniami,
+wybór konta/środowiska oraz implementacja klienta zgodna z wersją cTrader
+Open API. Samo pobieranie notowań powinno korzystać z zakresu odczytu; zakres
+handlowy nie jest potrzebny ani używany na tym etapie.
+
+Obsługa transakcji ma już port `OrderGateway` w
+`src/stockmarket/RealTrading/TradingPorts.h`, implementowany przez
+`IBKRTradingEngine`. Konkretne szczegóły pozostają w `IBGatewayClient` i
+`IBKRTradingEngine` (socket `EClientSocket`, kontrakty, identyfikatory zleceń
+i zdarzenia IBKR). Na tym etapie nie dodano silnika zleceń cTrader, nie
+zmieniono routingu ani mechanizmu składania i monitorowania zleceń IBKR.
 
 ### Jednorazowe zasilenie sentencji dnia
 

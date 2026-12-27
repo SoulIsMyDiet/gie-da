@@ -15,6 +15,7 @@ RUN apt-get update \
 
 COPY database/api/app.py ./app.py
 COPY database/api/transaction_start_time.py ./transaction_start_time.py
+COPY database/api/ctrader/ ./ctrader/
 COPY database/api/todo_repository.py ./todo_repository.py
 COPY database/api/ai_verification.py ./ai_verification.py
 COPY database/api/ai_verification_config.json ./ai_verification_config.json
