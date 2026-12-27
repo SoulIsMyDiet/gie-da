@@ -673,6 +673,8 @@ public:
      * @param error Otrzymuje opis błędu pobierania lub odpowiedzi API.
      * @param variant Klucz wariantu TP/SL (original, safe, moderate_tp,
      * moderate_sl, risky), względem którego liczone są wartości i filtry.
+     * @param startTime Opcjonalna lokalna godzina początku zakresu HH:MM.
+     * @param endTime Opcjonalna lokalna godzina końca zakresu HH:MM.
      * @return true, jeśli API zwróciło poprawną stronę raportu.
      * @throws std::bad_alloc Gdy nie można przydzielić pamięci na odpowiedź.
      */
@@ -686,7 +688,9 @@ public:
         bool includePendingResults,
         TransactionReportPage& report,
         std::string& error,
-        const std::string& variant = "original");
+        const std::string& variant = "original",
+        const std::string& startTime = {},
+        const std::string& endTime = {});
 
     /**
      * Pobiera katalog wymiarów grupowania i analizowanych wartości eksportu.

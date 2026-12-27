@@ -239,6 +239,18 @@ std::string formatDate(const SYSTEMTIME& date) {
 }
 
 /**
+ * Formatuje czas z kontrolki Windows do lokalnego formatu HH:MM.
+ */
+std::string formatTime(const SYSTEMTIME& time) {
+    char formattedTime[6]{};
+    std::snprintf(
+        formattedTime, sizeof(formattedTime), "%02u:%02u",
+        static_cast<unsigned int>(time.wHour),
+        static_cast<unsigned int>(time.wMinute));
+    return formattedTime;
+}
+
+/**
  * Formatuje czas sygnału do krótszej postaci używanej wyłącznie w tabeli.
  * @param value Data w formacie YYYY-MM-DD HH:MM zwrócona przez API.
  * @return Data w formacie DD.MM.RR HH:MM albo tekst wejściowy przy błędzie.
@@ -325,13 +337,15 @@ int calculateTableTop(
         WindowScale::size(parent, pickerHeight / datePickerSizeDivisor);
     const int generateButtonHeightScaled =
         WindowScale::size(parent, pickerHeight);
+    const int filterFieldRowHeight =
+        labelHeightScaled + pickerHeightScaled;
     const int buttonHeight = WindowScale::size(parent, filterButtonHeight);
     const int buttonGap = WindowScale::size(parent, filterButtonGap);
     const int filterListHeightScaled = WindowScale::size(
         parent, filterListHeight / filterListHeightDivisor);
     const int formHeight = std::max(
         generateButtonHeightScaled,
-        labelHeightScaled + pickerHeightScaled);
+        filterFieldRowHeight * 2 + gap);
     const int gridTop = top + formHeight + gap;
     const int rowCount = static_cast<int>(
         (filterButtonCount + filterButtonColumns - 1) /
@@ -423,6 +437,22 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         0, DATETIMEPICK_CLASSW, L"",
         WS_CHILD | WS_TABSTOP | DTS_SHORTDATECENTURYFORMAT,
         0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    fromTimeLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Godzina od",
+        WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    fromTimePicker_ = CreateWindowExW(
+        0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_TIMEFORMAT | DTS_SHOWNONE,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    toTimeLabel_ = CreateWindowExW(
+        0, L"STATIC", L"Godzina do",
+        WS_CHILD | SS_LEFT,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    toTimePicker_ = CreateWindowExW(
+        0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_TIMEFORMAT | DTS_SHOWNONE,
+        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"←",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
@@ -494,6 +524,8 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         reportGeneratorButton_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
+        fromTimeLabel_ == nullptr || fromTimePicker_ == nullptr ||
+        toTimeLabel_ == nullptr || toTimePicker_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
         generateButton_ == nullptr || latestTransactionsButton_ == nullptr ||
         selectedCandleMinuteInput_ == nullptr ||
@@ -554,12 +586,21 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     }
 
     constexpr wchar_t dateFormat[] = L"dd.MM.yyyy";
+    constexpr wchar_t timeFormat[] = L"HH':'mm";
     if (!SendMessageW(
             fromDatePicker_, DTM_SETFORMATW, 0,
             reinterpret_cast<LPARAM>(dateFormat)) ||
         !SendMessageW(
             toDatePicker_, DTM_SETFORMATW, 0,
-            reinterpret_cast<LPARAM>(dateFormat))) {
+            reinterpret_cast<LPARAM>(dateFormat)) ||
+        !SendMessageW(
+            fromTimePicker_, DTM_SETFORMATW, 0,
+            reinterpret_cast<LPARAM>(timeFormat)) ||
+        !SendMessageW(
+            toTimePicker_, DTM_SETFORMATW, 0,
+            reinterpret_cast<LPARAM>(timeFormat)) ||
+        !SendMessageW(fromTimePicker_, DTM_SETSYSTEMTIME, GDT_NONE, 0) ||
+        !SendMessageW(toTimePicker_, DTM_SETSYSTEMTIME, GDT_NONE, 0)) {
         return false;
     }
 
@@ -1128,9 +1169,12 @@ void TransactionsPage::positionControls() {
     const int generateButtonHeightScaled =
         WindowScale::size(parent_, pickerHeight);
     const int pickerY = labelY + labelHeightScaled;
+    const int timeLabelY = pickerY + pickerHeightScaled + scaledGap;
+    const int timePickerY = timeLabelY + labelHeightScaled;
     const int formHeight = std::max(
         generateButtonHeightScaled,
-        labelHeightScaled + pickerHeightScaled);
+        labelHeightScaled + pickerHeightScaled + scaledGap +
+            labelHeightScaled + pickerHeightScaled);
     const int filterTop = labelY + formHeight + scaledGap;
     const int buttonHeight =
         WindowScale::size(parent_, filterButtonHeight);
@@ -1188,7 +1232,8 @@ void TransactionsPage::positionControls() {
 
     WindowScale::updateFont(
         parent_, controlFont_, controlFontHeight_, 4,
-        {fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_});
+        {fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
+         fromTimeLabel_, fromTimePicker_, toTimeLabel_, toTimePicker_});
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
@@ -1218,6 +1263,18 @@ void TransactionsPage::positionControls() {
         toDateLabel_, secondX, labelY, datePickerWidth, labelHeightScaled, TRUE);
     MoveWindow(
         toDatePicker_, secondX, pickerY, datePickerWidth,
+        pickerHeightScaled, TRUE);
+    MoveWindow(
+        fromTimeLabel_, firstX, timeLabelY, datePickerWidth,
+        labelHeightScaled, TRUE);
+    MoveWindow(
+        fromTimePicker_, firstX, timePickerY, datePickerWidth,
+        pickerHeightScaled, TRUE);
+    MoveWindow(
+        toTimeLabel_, secondX, timeLabelY, datePickerWidth,
+        labelHeightScaled, TRUE);
+    MoveWindow(
+        toTimePicker_, secondX, timePickerY, datePickerWidth,
         pickerHeightScaled, TRUE);
     MoveWindow(
         generateButton_, generateX, labelY, generateWidth,
@@ -1886,7 +1943,8 @@ void TransactionsPage::loadCurrentPage() {
             appliedStartDate_, appliedEndDate_, currentPage_,
             appliedColumns_, appliedFilters_,
             selectedCandleMinute_.value_or(0), showLatestTransactions_,
-            receivedReport, error, selectedVariant_)) {
+            receivedReport, error, selectedVariant_,
+            appliedStartTime_, appliedEndTime_)) {
         report_ = {};
         hasNextPage_ = false;
         ErrorLogger::error(error);
@@ -1954,20 +2012,47 @@ void TransactionsPage::generateReport(bool closeFilterLists) {
             reinterpret_cast<LPARAM>(&endDate)) != GDT_VALID) {
         status_ = "Nie udało się odczytać wybranego zakresu dat.";
     } else {
-        appliedStartDate_ = formatDate(startDate);
-        appliedEndDate_ = formatDate(endDate);
-        if (appliedEndDate_ < appliedStartDate_) {
-            status_ = "Data „do” nie może być wcześniejsza niż data „od”.";
+        SYSTEMTIME startTime{};
+        SYSTEMTIME endTime{};
+        const LRESULT startTimeResult = SendMessageW(
+            fromTimePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&startTime));
+        const LRESULT endTimeResult = SendMessageW(
+            toTimePicker_, DTM_GETSYSTEMTIME, 0,
+            reinterpret_cast<LPARAM>(&endTime));
+        if ((startTimeResult != GDT_VALID && startTimeResult != GDT_NONE) ||
+            (endTimeResult != GDT_VALID && endTimeResult != GDT_NONE)) {
+            status_ = "Nie udało się odczytać wybranego zakresu godzin.";
         } else {
-            appliedColumns_ = selectedColumnKeys();
-            appliedFilters_ = selectedFilterValues();
-            generated_ = true;
-            if (closeFilterLists) {
-                std::fill(
-                    openFilterLists_.begin(), openFilterLists_.end(), false);
+            appliedStartDate_ = formatDate(startDate);
+            appliedEndDate_ = formatDate(endDate);
+            appliedStartTime_ = startTimeResult == GDT_VALID
+                ? formatTime(startTime)
+                : "";
+            appliedEndTime_ = endTimeResult == GDT_VALID
+                ? formatTime(endTime)
+                : "";
+            if (appliedEndDate_ < appliedStartDate_) {
+                status_ = "Data „do” nie może być wcześniejsza niż data „od”.";
+            } else if (
+                startTimeResult == GDT_VALID && endTimeResult == GDT_VALID &&
+                (startTime.wHour > endTime.wHour ||
+                 (startTime.wHour == endTime.wHour &&
+                  startTime.wMinute > endTime.wMinute))) {
+                status_ =
+                    "Godzina „od” nie może być późniejsza niż godzina „do”.";
+            } else {
+                appliedColumns_ = selectedColumnKeys();
+                appliedFilters_ = selectedFilterValues();
+                generated_ = true;
+                if (closeFilterLists) {
+                    std::fill(
+                        openFilterLists_.begin(),
+                        openFilterLists_.end(), false);
+                }
+                positionControls();
+                loadCurrentPage();
             }
-            positionControls();
-            loadCurrentPage();
         }
     }
 
@@ -2356,6 +2441,7 @@ void TransactionsPage::updateControls() {
     const int visibility = visible_ ? SW_SHOW : SW_HIDE;
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
+             fromTimeLabel_, fromTimePicker_, toTimeLabel_, toTimePicker_,
              generateButton_, latestTransactionsButton_,
              reportGeneratorButton_, variantLabel_, variantSelector_}) {
         if (control != nullptr) {

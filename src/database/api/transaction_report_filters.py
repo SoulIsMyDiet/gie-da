@@ -3,6 +3,7 @@
 # Backend
 from __future__ import annotations
 
+from datetime import time
 from typing import Any, Callable
 
 from prompt_versioning import NO_PROMPT_VERSION_FILTER_VALUE, PromptVersion
@@ -48,6 +49,52 @@ def build_date_conditions(
         # Wartość 20 min jest zapisywana jednorazowo po dojrzeniu okna sygnału;
         # do tego czasu kolumna pozostaje NULL (rekord "w toku").
         conditions.append("p.`100zl_deal_20` IS NOT NULL")
+    return conditions, values
+
+
+def validate_time_range(start_time: time | None, end_time: time | None) -> None:
+    """Odrzuca zakres, w którym początkowa godzina jest późniejsza od końcowej.
+
+    :param start_time: Opcjonalna dolna granica czasu lokalnego.
+    :param end_time: Opcjonalna górna granica czasu lokalnego.
+    :raises ValueError: Gdy czas ma strefę czasową albo zakres jest odwrócony.
+    """
+    if any(
+        selected_time is not None and selected_time.tzinfo is not None
+        for selected_time in (start_time, end_time)
+    ):
+        raise ValueError(
+            "Godziny muszą być podane jako lokalny czas bez strefy czasowej."
+        )
+    if (
+        start_time is not None
+        and end_time is not None
+        and start_time > end_time
+    ):
+        raise ValueError(
+            "Godzina początkowa nie może być późniejsza niż godzina końcowa."
+        )
+
+
+def build_time_conditions(
+    start_time: time | None, end_time: time | None
+) -> tuple[list[str], list[time]]:
+    """Buduje inkluzywne warunki czasu sygnału zapisane w polu s.datetime.
+
+    :param start_time: Opcjonalna dolna granica czasu lokalnego dla każdego dnia.
+    :param end_time: Opcjonalna górna granica czasu lokalnego dla każdego dnia.
+    :return: Warunki SQL i wartości, które należy przekazać jako parametry.
+    :raises ValueError: Gdy czas ma strefę czasową albo zakres jest odwrócony.
+    """
+    validate_time_range(start_time, end_time)
+    conditions: list[str] = []
+    values: list[time] = []
+    if start_time is not None:
+        conditions.append("TIME(s.`datetime`) >= %s")
+        values.append(start_time)
+    if end_time is not None:
+        conditions.append("TIME(s.`datetime`) <= %s")
+        values.append(end_time)
     return conditions, values
 
 

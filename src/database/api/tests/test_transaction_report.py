@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,12 +80,188 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
 
     query, values = cursor.execute.call_args.args
     assert "SELECT s.`datetime`, s.id, t.id, s.product" in query
+    assert "TIME(s.`datetime`)" not in query
     assert rows == [["2026-11-01 08:30:00.000000", "5184", "992", "EUR/USD"]]
     assert summary == ["", "", "", "", "", "", ""]
     assert not has_next_page
     assert page_count == 1
     assert values == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
     connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("start_time", "end_time", "expected_conditions", "expected_time_values"),
+    [
+        (
+            time(9, 0),
+            None,
+            ["TIME(s.`datetime`) >= %s"],
+            [time(9, 0)],
+        ),
+        (
+            None,
+            time(16, 0),
+            ["TIME(s.`datetime`) <= %s"],
+            [time(16, 0)],
+        ),
+        (
+            time(9, 0),
+            time(16, 0),
+            [
+                "TIME(s.`datetime`) >= %s",
+                "TIME(s.`datetime`) <= %s",
+            ],
+            [time(9, 0), time(16, 0)],
+        ),
+    ],
+)
+def test_report_applies_optional_inclusive_time_of_day_filters(
+    start_time: time | None,
+    end_time: time | None,
+    expected_conditions: list[str],
+    expected_time_values: list[time],
+) -> None:
+    """Filtruje czas sygnału inkluzywnie, niezależnie dla każdej granicy."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [(datetime(2026, 11, 1, 9), 1)]
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime"],
+            {},
+            start_time=start_time,
+            end_time=end_time,
+        )
+
+    query, values = cursor.execute.call_args.args
+    assert all(condition in query for condition in expected_conditions)
+    assert "s.`datetime` >= %s" in query
+    assert "s.`datetime` < %s" in query
+    assert tuple(values[2:2 + len(expected_time_values)]) == tuple(
+        expected_time_values
+    )
+    assert values[-2:] == (11, 0)
+    connection.close.assert_called_once()
+
+
+def test_time_filters_combine_with_dates_other_filters_and_summaries() -> None:
+    """Zakres godzin współdziała z datami i filtrami w danych oraz podsumowaniu."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [
+        (datetime(2026, 11, 1, 12), Decimal("10"), 1)
+    ]
+    cursor.fetchone.return_value = (Decimal("10"), 1, 0)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime", "transaction_100zl_deal"],
+            {"product": ["EUR/USD"]},
+            start_time=time(9, 0),
+            end_time=time(16, 0),
+        )
+
+    data_query, data_values = cursor.execute.call_args_list[0].args
+    summary_query, summary_values = cursor.execute.call_args_list[1].args
+    for query in (data_query, summary_query):
+        assert "s.`datetime` >= %s" in query
+        assert "s.`datetime` < %s" in query
+        assert "TIME(s.`datetime`) >= %s" in query
+        assert "TIME(s.`datetime`) <= %s" in query
+        assert "s.product IN (%s)" in query
+        assert "insert_date" not in query
+    assert data_values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        time(9, 0),
+        time(16, 0),
+        "EUR/USD",
+        11,
+        0,
+    )
+    assert summary_values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        time(9, 0),
+        time(16, 0),
+        "EUR/USD",
+    )
+    connection.close.assert_called_once()
+
+
+def test_report_refetch_after_clearing_time_filters_uses_no_stale_bounds() -> None:
+    """Ponowne pobranie bez godzin usuwa poprzednie ograniczenia czasu."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connections = [Mock(), Mock()]
+    cursors = [Mock(), Mock()]
+    for connection, cursor in zip(connections, cursors):
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = []
+
+    with patch(
+        "app.mysql.connector.connect", side_effect=connections
+    ):
+        for start_time in (time(9, 0), None):
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["signal_datetime"],
+                {},
+                start_time=start_time,
+            )
+
+    first_query, first_values = cursors[0].execute.call_args.args
+    second_query, second_values = cursors[1].execute.call_args.args
+    assert "TIME(s.`datetime`) >= %s" in first_query
+    assert time(9, 0) in first_values
+    assert "TIME(s.`datetime`)" not in second_query
+    assert time(9, 0) not in second_values
+    for connection in connections:
+        connection.close.assert_called_once()
+
+
+def test_report_endpoint_rejects_reversed_time_range_without_querying() -> None:
+    """Zwraca walidację 422, zamiast wykonywać mylące filtrowanie."""
+    repository = Mock()
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(columns=["signal_datetime"])
+
+    with pytest.raises(app.HTTPException) as exception:
+        app.filtered_transaction_report(
+            request,
+            report,
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            start_time=time(17, 0),
+            end_time=time(9, 0),
+        )
+
+    assert exception.value.status_code == 422
+    assert "Godzina początkowa" in exception.value.detail
+    repository.fetch_transaction_report_page.assert_not_called()
+
+
+def test_report_rejects_timezone_offsets_for_local_time_filters() -> None:
+    """Nie miesza godzin polskich z wartościami zawierającymi offset UTC."""
+    with pytest.raises(ValueError, match="lokalny czas"):
+        app.validate_time_range(time(9, 0, tzinfo=timezone.utc), None)
 
 
 def test_report_filters_by_prompt_version_with_missing_and_other_filters() -> None:
@@ -829,6 +1005,40 @@ def test_report_endpoint_returns_encoded_rows_summary_and_pagination() -> None:
         None,
         include_pending_results=False,
         variant="original",
+    )
+
+
+def test_report_endpoint_passes_optional_time_filters_to_repository() -> None:
+    """Przekazuje obie wybrane godziny do zapytania strony raportu."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = ([], [], False, 1)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(columns=["signal_datetime"])
+
+    response = app.filtered_transaction_report(
+        request,
+        report,
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+        page=0,
+        start_time=time(9, 0),
+        end_time=time(16, 0),
+    )
+
+    assert response.status_code == 200
+    repository.fetch_transaction_report_page.assert_called_once_with(
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+        0,
+        ["signal_datetime"],
+        {},
+        None,
+        include_pending_results=False,
+        variant="original",
+        start_time=time(9, 0),
+        end_time=time(16, 0),
     )
 
 

@@ -3316,7 +3316,9 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     bool includePendingResults,
     TransactionReportPage& report,
     std::string& error,
-    const std::string& variant) {
+    const std::string& variant,
+    const std::string& startTime,
+    const std::string& endTime) {
     if (page > 1000000) {
         error = "Numer strony raportu transakcji jest poza dozwolonym zakresem.";
         return false;
@@ -3373,11 +3375,19 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     appendJsonString(requestBody, variant);
     requestBody += "}";
 
-    const std::wstring requestPath =
+    std::wstring requestPath =
         L"/api/reports/transactions/filtered?start_date=" +
         std::wstring(startDate.begin(), startDate.end()) +
         L"&end_date=" + std::wstring(endDate.begin(), endDate.end()) +
         L"&page=" + std::to_wstring(page);
+    if (!startTime.empty()) {
+        requestPath += L"&start_time=" +
+            std::wstring(startTime.begin(), startTime.end());
+    }
+    if (!endTime.empty()) {
+        requestPath += L"&end_time=" +
+            std::wstring(endTime.begin(), endTime.end());
+    }
     std::string response;
     if (!postApiResponse(requestPath, requestBody, response, error)) {
         return false;

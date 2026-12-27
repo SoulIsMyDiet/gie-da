@@ -201,6 +201,10 @@ private:
     HWND fromDatePicker_ = nullptr;
     HWND toDateLabel_ = nullptr;
     HWND toDatePicker_ = nullptr;
+    HWND fromTimeLabel_ = nullptr;
+    HWND fromTimePicker_ = nullptr;
+    HWND toTimeLabel_ = nullptr;
+    HWND toTimePicker_ = nullptr;
     HWND generateButton_ = nullptr;
     HWND latestTransactionsButton_ = nullptr;
     HWND previousPageButton_ = nullptr;
@@ -230,6 +234,8 @@ private:
     std::size_t currentPage_ = 0;
     std::string appliedStartDate_;
     std::string appliedEndDate_;
+    std::string appliedStartTime_;
+    std::string appliedEndTime_;
     std::vector<std::string> appliedColumns_;
     std::map<std::string, std::vector<std::string>> appliedFilters_;
     TransactionReportPage report_;

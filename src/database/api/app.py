@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -33,7 +33,9 @@ from transaction_variant_definitions import (  # noqa: E402
 )
 from transaction_report_filters import (  # noqa: E402
     build_date_conditions,
+    build_time_conditions,
     build_transaction_filter_conditions,
+    validate_time_range,
 )
 from transaction_report_catalog import (  # noqa: E402
     ANALYZED_METRICS,
@@ -6298,11 +6300,17 @@ class MarketDataRepository:
         candle_minute: int | None = None,
         include_pending_results: bool = False,
         variant: str = ORIGINAL_VARIANT,
+        start_time: datetime_time | None = None,
+        end_time: datetime_time | None = None,
     ) -> tuple[list[list[str]], list[str], bool, int]:
         """Pobiera stronę transakcji i podsumowanie wszystkich dopasowanych rekordów.
 
         :param start_date: Początek włącznego zakresu dat sygnału.
         :param end_date: Koniec włącznego zakresu dat sygnału.
+        :param start_time: Opcjonalna polska godzina początku każdego dnia,
+            porównywana z polem s.datetime bez konwersji strefy.
+        :param end_time: Opcjonalna polska godzina końca każdego dnia,
+            porównywana z polem s.datetime bez konwersji strefy.
         :param page: Numer strony liczony od zera.
         :param columns: Zaufane klucze wybranych kolumn raportu.
         :param filters: Wybrane wartości filtrów dla kolumn raportu.
@@ -6346,6 +6354,11 @@ class MarketDataRepository:
         conditions, query_values = build_date_conditions(
             start_date, end_exclusive, include_pending_results
         )
+        time_conditions, time_values = build_time_conditions(
+            start_time, end_time
+        )
+        conditions.extend(time_conditions)
+        query_values.extend(time_values)
         filter_conditions, filter_values = (
             build_transaction_filter_conditions(
                 filters,
@@ -10625,6 +10638,8 @@ def filtered_transaction_report(
     start_date: date,
     end_date: date,
     page: int = Query(ge=0, le=1000000),
+    start_time: datetime_time | None = None,
+    end_time: datetime_time | None = None,
 ) -> Response:
     """Zwraca stronę danych i podsumowanie dla wybranych kolumn.
 
@@ -10633,6 +10648,8 @@ def filtered_transaction_report(
     :param start_date: Początek włącznego zakresu dat sygnału.
     :param end_date: Koniec włącznego zakresu dat sygnału.
     :param page: Numer strony liczony od zera.
+    :param start_time: Opcjonalna lokalna godzina początku każdego dnia.
+    :param end_time: Opcjonalna lokalna godzina końca każdego dnia.
     :return: Maksymalnie 10 wierszy oraz wiersz podsumowania w formacie TSV.
     :raises HTTPException: Z kodem 422 dla błędnego wyboru lub 503 dla błędu MySQL.
     """
@@ -10641,6 +10658,10 @@ def filtered_transaction_report(
             status_code=422,
             detail="Data końcowa nie może być wcześniejsza niż data początkowa.",
         )
+    try:
+        validate_time_range(start_time, end_time)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
     if len(set(report.columns)) != len(report.columns):
         raise HTTPException(
@@ -10699,6 +10720,11 @@ def filtered_transaction_report(
                 )
 
     try:
+        time_parameters = (
+            {"start_time": start_time, "end_time": end_time}
+            if start_time is not None or end_time is not None
+            else {}
+        )
         rows, summary, has_next_page, page_count = (
             request.app.state.repository.fetch_transaction_report_page(
                 start_date,
@@ -10709,6 +10735,7 @@ def filtered_transaction_report(
                 report.candle_minute,
                 include_pending_results=report.include_pending_results,
                 variant=report.variant,
+                **time_parameters,
             )
         )
     except ValueError as error:
