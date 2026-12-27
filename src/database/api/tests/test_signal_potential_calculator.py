@@ -316,6 +316,25 @@ class SignalPotentialCalculatorTests(unittest.TestCase):
         self.assertEqual(legacy_update_values[-1], 5230)
         self.assertEqual(ibkr_update_values[-1], 5231)
 
+    def test_update_pending_can_be_limited_to_selected_signal_ids(self) -> None:
+        """Filtr identyfikatorów nie pozwala przeliczać sygnałów spoza migracji."""
+        cursor = Mock()
+        cursor.fetchall.return_value = []
+
+        self.calculator.update_pending(cursor, signal_ids=[5232, 5231, 5232])
+
+        query, parameters = cursor.execute.call_args.args
+        self.assertIn("p.signal_id IN (%s, %s)", query)
+        self.assertEqual(parameters, (5231, 5232))
+
+    def test_update_pending_skips_empty_signal_id_filter(self) -> None:
+        """Pusta lista sygnałów kończy działanie bez nieograniczonego zapytania."""
+        cursor = Mock()
+
+        self.calculator.update_pending(cursor, signal_ids=[])
+
+        cursor.execute.assert_not_called()
+
     def test_new_ger30_potential_waits_for_insert_minute_candle(self) -> None:
         """Nie używa świecy starszej, gdy brak dokładnej świecy z minuty INSERT."""
         cursor = Mock()

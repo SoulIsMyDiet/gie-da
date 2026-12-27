@@ -26,6 +26,7 @@ COPY database/api/prompt_templates.py ./prompt_templates.py
 COPY database/api/prompt_versioning.py ./prompt_versioning.py
 COPY database/api/verification_prompt_store.py ./verification_prompt_store.py
 COPY database/api/signal_potential_calculator.py ./signal_potential_calculator.py
+COPY database/api/signal_spread_migration.py ./signal_spread_migration.py
 COPY database/api/daily_sentences.py ./daily_sentences.py
 COPY database/api/market_products.py ./market_products.py
 COPY database/api/sound_alert.py ./sound_alert.py

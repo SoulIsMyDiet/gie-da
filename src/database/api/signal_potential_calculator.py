@@ -214,6 +214,7 @@ class SignalPotentialCalculator:
         self,
         cursor: Any,
         product_symbols: set[str] | None = None,
+        signal_ids: Sequence[int] | None = None,
     ) -> None:
         """Zapisuje wyniki raz, gdy upłynie pierwsze 60-minutowe okno sygnału.
 
@@ -225,16 +226,25 @@ class SignalPotentialCalculator:
         ``insert_date`` świecy źródłowej i czeka na dokładnie pasującą świecę M1.
         Niepoprawny czas w parametrach sygnału zastępuje czasem zapisanym
         w kolumnie ``signals.datetime``, aby pojedynczy stary rekord nie
-        blokował startu API.
+        blokował startu API. Parametr ``signal_ids`` ogranicza przeliczenie
+        do wskazanych sygnałów, na przykład podczas migracji historycznej.
         """
         product_filter = ""
-        parameters: tuple[Any, ...] = ()
+        parameters: list[Any] = []
+        signal_filter = ""
+        if signal_ids is not None:
+            target_signal_ids = tuple(sorted(set(signal_ids)))
+            if not target_signal_ids:
+                return
+            placeholders = ", ".join(["%s"] * len(target_signal_ids))
+            signal_filter = f"AND p.signal_id IN ({placeholders})"
+            parameters.extend(target_signal_ids)
         if product_symbols is not None:
             if not product_symbols:
                 return
             placeholders = ", ".join(["%s"] * len(product_symbols))
             product_filter = f"AND s.product IN ({placeholders})"
-            parameters = tuple(sorted(product_symbols))
+            parameters.extend(sorted(product_symbols))
 
         cursor.execute(
             f"""
@@ -245,10 +255,11 @@ class SignalPotentialCalculator:
             JOIN signals AS s ON s.id = p.signal_id
             WHERE p.potential_calculated = FALSE
                 AND s.`signal` IN ('long', 'short')
+                {signal_filter}
                 {product_filter}
             ORDER BY p.signal_id
             """,
-            parameters,
+            tuple(parameters),
         )
         pending_signals = cursor.fetchall()
 

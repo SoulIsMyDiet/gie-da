@@ -435,3 +435,27 @@ Klasa `CandlePromptContextBuilder` w `src/stockmarket` pobiera do 1000 zamknięt
 Przycisk „Sygnały” obok widoków świec i luk otwiera stronicowany podgląd 15 wpisów tabeli `signals` na stronę. Widok pokazuje czas, produkt, algorytm, zagregowaną decyzję AI i wynik po 20 minutach; cenę pomija. Nawigacja ma małe strzałki po przeciwnych stronach i pokazuje bieżącą oraz łączną liczbę stron. Decyzja AI to `ZGODA`, jeśli co najmniej jeden wpis powiązany z sygnałem ma wartość `accept`; `ODRZUCENIE` pojawia się wyłącznie po zakończeniu weryfikacji, gdy wszystkie wpisy są `decline` i każdy powiązany rekord transakcji ma decyzję. W pozostałych przypadkach widoczne jest `OCZEKUJE`. Przycisk „Szczegóły” pobiera zapisane wyniki sygnału, średnie salda 20 i 60 minut oraz salda `saldo1can`–`saldo60can` z `signal_potention`. Szczegóły zawierają wykres liniowy z osobnymi przyciskami dla okna 20 i 60 minut; domyślnie wyświetla się 20 minut, a obok wykresu znajduje się odpowiednia średnia. Każdy punkt odpowiada jednej świecy M1, a brakujące salda tworzą przerwę w linii.
 
 Istniejące świece zapisane wcześniej w UTC są jednorazowo przeliczane na `Europe/Warsaw`; nowe wpisy również są zapisywane w tym czasie. API jest dostępne lokalnie na `127.0.0.1:8000`, a MySQL na `127.0.0.1:3306` wyłącznie dla programów uruchomionych na tym samym komputerze; port nie jest wystawiony na interfejs sieciowy. Dalsze zmiany struktury będą wymagały migracji w `src/database/api/app.py` — samo `CREATE TABLE IF NOT EXISTS` nie zmienia już istniejących tabel.
+
+### Jednorazowa korekta spreadu potencjałów
+
+Skrypt `src/database/api/signal_spread_migration.py` obsługuje historyczne
+sygnały o ID 5231–5278. Odczytuje powiązania przez klucze obce
+`signal_potention.signal_id` i `transactions.signal_id` do `signals.id`;
+nie zakłada zgodności identyfikatorów wierszy różnych tabel. Wartość jest
+wybierana tylko wtedy, gdy wszystkie transakcje sygnału mają ten sam dostępny
+`true_spread`. Brak transakcji lub różne spready są raportowane i pomijane.
+
+Uruchom najpierw raport bez zapisu, a następnie wykonanie:
+
+```powershell
+docker compose build price-history-api
+docker compose run --rm --no-deps price-history-api python signal_spread_migration.py
+docker compose run --rm --no-deps price-history-api python signal_spread_migration.py --execute
+```
+
+Wykonanie archiwizuje pierwotne wartości w tabeli
+`signal_potential_spread_migration_backup`, a aktualizację i ponowne
+przeliczenie sald potencjału realizuje w jednej transakcji. Zmieniane są tylko
+wiersze `signal_potention` powiązane z sygnałami z zakresu; transakcje i ich
+warianty korzystają z `transactions.true_spread`, dlatego pozostają bez zmian.
+Ponowne uruchomienie nie powiela archiwum ani nie zmienia już zgodnych wartości.
