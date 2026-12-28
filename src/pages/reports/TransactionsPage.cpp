@@ -590,10 +590,10 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         }
     }
     for (HWND selector : {fromTimeSelector_, toTimeSelector_}) {
-        if (!SendMessageW(
-                selector, CB_SETMINVISIBLE, hoursPerDay, 0)) {
-            return false;
-        }
+        // Backend: CB_SETMINVISIBLE działa tylko z Common Controls 6.
+        // Bez manifestu zwraca 0, co jest jedynie kosmetyczne, więc
+        // nie przerywamy tworzenia widoku.
+        SendMessageW(selector, CB_SETMINVISIBLE, hoursPerDay, 0);
     }
     if (
         SendMessageW(fromTimeSelector_, CB_SETCURSEL, defaultHour, 0) ==
