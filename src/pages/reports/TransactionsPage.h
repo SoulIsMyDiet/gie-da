@@ -202,9 +202,9 @@ private:
     HWND toDateLabel_ = nullptr;
     HWND toDatePicker_ = nullptr;
     HWND fromTimeLabel_ = nullptr;
-    HWND fromTimePicker_ = nullptr;
+    HWND fromTimeSelector_ = nullptr;
     HWND toTimeLabel_ = nullptr;
-    HWND toTimePicker_ = nullptr;
+    HWND toTimeSelector_ = nullptr;
     HWND generateButton_ = nullptr;
     HWND latestTransactionsButton_ = nullptr;
     HWND previousPageButton_ = nullptr;

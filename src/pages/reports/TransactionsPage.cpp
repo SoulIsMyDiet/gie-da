@@ -23,6 +23,8 @@ constexpr int toDateLabelId = 1502;
 constexpr int previousPageButtonId = 1701;
 constexpr int nextPageButtonId = 1702;
 constexpr int generateButtonId = 1505;
+constexpr int fromTimeSelectorId = 1506;
+constexpr int toTimeSelectorId = 1507;
 constexpr int firstFilterButtonId = 1510;
 constexpr int firstFilterListId = 1600;
 constexpr int selectedCandleMinuteInputId = 1550;
@@ -34,6 +36,8 @@ constexpr int variantControlFontHeight = 10;
 constexpr int variantLabelBaseWidth = 72;
 constexpr int variantSelectorMinWidth = 64;
 constexpr int variantSelectorMaxWidth = 100;
+constexpr int hoursPerDay = 24;
+constexpr int defaultHour = 12;
 
 // Backend: warianty TP/SL w kolejności selektora (klucz API i etykieta).
 struct VariantOption {
@@ -120,7 +124,7 @@ const std::array<ReportColumnDefinition, 31> reportColumns{{
     {"ai_pts", L"Punkty AI", 1, false},
     {"ai_decision", L"Decyzja AI", 2, true},
     {"verification_prompt_version", L"Wersja promptu", 1, false},
-    {"ai_decision_reason_msg", L"Argumenty AI", 12, false, false},
+    {"ai_decision_reason_msg", L"Argumenty AI", 4, false},
     {"transaction_saldo", L"Saldo transakcji", 4, false},
     {"transaction_100zl_deal", L"Wartość transakcji", 2, true},
     {"time_to_open", L"Czas do otwarcia", 1, false},
@@ -239,14 +243,14 @@ std::string formatDate(const SYSTEMTIME& date) {
 }
 
 /**
- * Formatuje czas z kontrolki Windows do lokalnego formatu HH:MM.
+ * Formatuje numer godziny do zapytania API i etykiety selektora.
+ * @param hour Godzina z zakresu 0-23.
+ * @return Godzina w formacie HH:00.
  */
-std::string formatTime(const SYSTEMTIME& time) {
+std::string formatHour(int hour) {
     char formattedTime[6]{};
     std::snprintf(
-        formattedTime, sizeof(formattedTime), "%02u:%02u",
-        static_cast<unsigned int>(time.wHour),
-        static_cast<unsigned int>(time.wMinute));
+        formattedTime, sizeof(formattedTime), "%02d:00", hour);
     return formattedTime;
 }
 
@@ -441,18 +445,23 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         0, L"STATIC", L"Godzina od",
         WS_CHILD | SS_LEFT,
         0, 0, 0, 0, parent_, nullptr, instance, nullptr);
-    fromTimePicker_ = CreateWindowExW(
-        0, DATETIMEPICK_CLASSW, L"",
-        WS_CHILD | WS_TABSTOP | DTS_TIMEFORMAT | DTS_SHOWNONE,
-        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    fromTimeSelector_ = CreateWindowExW(
+        0, L"COMBOBOX", L"",
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(fromTimeSelectorId)),
+        instance, nullptr);
     toTimeLabel_ = CreateWindowExW(
         0, L"STATIC", L"Godzina do",
         WS_CHILD | SS_LEFT,
         0, 0, 0, 0, parent_, nullptr, instance, nullptr);
-    toTimePicker_ = CreateWindowExW(
-        0, DATETIMEPICK_CLASSW, L"",
-        WS_CHILD | WS_TABSTOP | DTS_TIMEFORMAT | DTS_SHOWNONE,
-        0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+    toTimeSelector_ = CreateWindowExW(
+        0, L"COMBOBOX", L"",
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(toTimeSelectorId)),
+        instance, nullptr);
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"←",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
@@ -524,8 +533,8 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     if (fromDateLabel_ == nullptr || fromDatePicker_ == nullptr ||
         reportGeneratorButton_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
-        fromTimeLabel_ == nullptr || fromTimePicker_ == nullptr ||
-        toTimeLabel_ == nullptr || toTimePicker_ == nullptr ||
+        fromTimeLabel_ == nullptr || fromTimeSelector_ == nullptr ||
+        toTimeLabel_ == nullptr || toTimeSelector_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
         generateButton_ == nullptr || latestTransactionsButton_ == nullptr ||
         selectedCandleMinuteInput_ == nullptr ||
@@ -533,6 +542,32 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         return false;
     }
     SendMessageW(selectedCandleMinuteInput_, EM_SETLIMITTEXT, 2, 0);
+
+    for (int hour = 0; hour < hoursPerDay; ++hour) {
+        const std::string option = formatHour(hour);
+        const std::wstring wideOption(option.begin(), option.end());
+        for (HWND selector : {fromTimeSelector_, toTimeSelector_}) {
+            const LRESULT itemIndex = SendMessageW(
+                selector, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(wideOption.c_str()));
+            if (itemIndex == CB_ERR || itemIndex == CB_ERRSPACE) {
+                return false;
+            }
+        }
+    }
+    for (HWND selector : {fromTimeSelector_, toTimeSelector_}) {
+        if (!SendMessageW(
+                selector, CB_SETMINVISIBLE, hoursPerDay, 0)) {
+            return false;
+        }
+    }
+    if (
+        SendMessageW(fromTimeSelector_, CB_SETCURSEL, defaultHour, 0) ==
+            CB_ERR ||
+        SendMessageW(toTimeSelector_, CB_SETCURSEL, defaultHour, 0) ==
+            CB_ERR) {
+        return false;
+    }
 
     for (std::size_t index = 0; index < filterButtonCount; ++index) {
         const bool isLegacy = index == legacyButtonIndex;
@@ -586,21 +621,12 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     }
 
     constexpr wchar_t dateFormat[] = L"dd.MM.yyyy";
-    constexpr wchar_t timeFormat[] = L"HH':'mm";
     if (!SendMessageW(
             fromDatePicker_, DTM_SETFORMATW, 0,
             reinterpret_cast<LPARAM>(dateFormat)) ||
         !SendMessageW(
             toDatePicker_, DTM_SETFORMATW, 0,
-            reinterpret_cast<LPARAM>(dateFormat)) ||
-        !SendMessageW(
-            fromTimePicker_, DTM_SETFORMATW, 0,
-            reinterpret_cast<LPARAM>(timeFormat)) ||
-        !SendMessageW(
-            toTimePicker_, DTM_SETFORMATW, 0,
-            reinterpret_cast<LPARAM>(timeFormat)) ||
-        !SendMessageW(fromTimePicker_, DTM_SETSYSTEMTIME, GDT_NONE, 0) ||
-        !SendMessageW(toTimePicker_, DTM_SETSYSTEMTIME, GDT_NONE, 0)) {
+            reinterpret_cast<LPARAM>(dateFormat))) {
         return false;
     }
 
@@ -655,6 +681,14 @@ bool TransactionsPage::isVisible() const {
  */
 bool TransactionsPage::handleCommand(
     int controlId, int notificationCode) {
+    if (
+        notificationCode == CBN_SELCHANGE &&
+        (controlId == fromTimeSelectorId ||
+         controlId == toTimeSelectorId)) {
+        status_.clear();
+        return true;
+    }
+
     if (notificationCode == LBN_SELCHANGE) {
         const int filterIndex = controlId - firstFilterListId;
         if (filterIndex >= 0 &&
@@ -1233,7 +1267,7 @@ void TransactionsPage::positionControls() {
     WindowScale::updateFont(
         parent_, controlFont_, controlFontHeight_, 4,
         {fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-         fromTimeLabel_, fromTimePicker_, toTimeLabel_, toTimePicker_});
+         fromTimeLabel_, fromTimeSelector_, toTimeLabel_, toTimeSelector_});
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
@@ -1268,13 +1302,13 @@ void TransactionsPage::positionControls() {
         fromTimeLabel_, firstX, timeLabelY, datePickerWidth,
         labelHeightScaled, TRUE);
     MoveWindow(
-        fromTimePicker_, firstX, timePickerY, datePickerWidth,
+        fromTimeSelector_, firstX, timePickerY, datePickerWidth,
         pickerHeightScaled, TRUE);
     MoveWindow(
         toTimeLabel_, secondX, timeLabelY, datePickerWidth,
         labelHeightScaled, TRUE);
     MoveWindow(
-        toTimePicker_, secondX, timePickerY, datePickerWidth,
+        toTimeSelector_, secondX, timePickerY, datePickerWidth,
         pickerHeightScaled, TRUE);
     MoveWindow(
         generateButton_, generateX, labelY, generateWidth,
@@ -2012,33 +2046,26 @@ void TransactionsPage::generateReport(bool closeFilterLists) {
             reinterpret_cast<LPARAM>(&endDate)) != GDT_VALID) {
         status_ = "Nie udało się odczytać wybranego zakresu dat.";
     } else {
-        SYSTEMTIME startTime{};
-        SYSTEMTIME endTime{};
-        const LRESULT startTimeResult = SendMessageW(
-            fromTimePicker_, DTM_GETSYSTEMTIME, 0,
-            reinterpret_cast<LPARAM>(&startTime));
-        const LRESULT endTimeResult = SendMessageW(
-            toTimePicker_, DTM_GETSYSTEMTIME, 0,
-            reinterpret_cast<LPARAM>(&endTime));
-        if ((startTimeResult != GDT_VALID && startTimeResult != GDT_NONE) ||
-            (endTimeResult != GDT_VALID && endTimeResult != GDT_NONE)) {
+        const LRESULT startHour =
+            SendMessageW(fromTimeSelector_, CB_GETCURSEL, 0, 0);
+        const LRESULT endHour =
+            SendMessageW(toTimeSelector_, CB_GETCURSEL, 0, 0);
+        if (
+            startHour < 0 || startHour >= hoursPerDay ||
+            endHour < 0 || endHour >= hoursPerDay) {
             status_ = "Nie udało się odczytać wybranego zakresu godzin.";
         } else {
             appliedStartDate_ = formatDate(startDate);
             appliedEndDate_ = formatDate(endDate);
-            appliedStartTime_ = startTimeResult == GDT_VALID
-                ? formatTime(startTime)
-                : "";
-            appliedEndTime_ = endTimeResult == GDT_VALID
-                ? formatTime(endTime)
-                : "";
+            appliedStartTime_ = startHour == endHour
+                ? ""
+                : formatHour(static_cast<int>(startHour));
+            appliedEndTime_ = startHour == endHour
+                ? ""
+                : formatHour(static_cast<int>(endHour));
             if (appliedEndDate_ < appliedStartDate_) {
                 status_ = "Data „do” nie może być wcześniejsza niż data „od”.";
-            } else if (
-                startTimeResult == GDT_VALID && endTimeResult == GDT_VALID &&
-                (startTime.wHour > endTime.wHour ||
-                 (startTime.wHour == endTime.wHour &&
-                  startTime.wMinute > endTime.wMinute))) {
+            } else if (startHour > endHour) {
                 status_ =
                     "Godzina „od” nie może być późniejsza niż godzina „do”.";
             } else {
@@ -2441,7 +2468,7 @@ void TransactionsPage::updateControls() {
     const int visibility = visible_ ? SW_SHOW : SW_HIDE;
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-             fromTimeLabel_, fromTimePicker_, toTimeLabel_, toTimePicker_,
+             fromTimeLabel_, fromTimeSelector_, toTimeLabel_, toTimeSelector_,
              generateButton_, latestTransactionsButton_,
              reportGeneratorButton_, variantLabel_, variantSelector_}) {
         if (control != nullptr) {

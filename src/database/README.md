@@ -89,11 +89,15 @@ Dane bazy są przechowywane w wolumenie Dockera `mysql_data`. Przy uruchomieniu 
 
 Widok „Transakcje” pobiera aktualne wartości list wyboru z
 `GET /api/reports/transactions/options`; instrumenty, algorytmy i nazwy oraz
-argumenty modeli AI są odczytywane z bazy, więc nowe wartości pojawiają się bez
-zmiany klienta. Raport jest generowany przez
+argumenty modeli AI są odczytywane z bazy, a uzasadnienia AI pochodzą z
+`verification_reason_symbols`, więc nowe wartości pojawiają się bez zmiany
+klienta. Raport jest generowany przez
 `POST /api/reports/transactions/filtered` z datami `start_date` i `end_date`,
 numerem strony oraz listą wybranych kolumn i filtrów. Zakres dat dotyczy
-`signals.datetime` i obejmuje oba wskazane dni.
+`signals.datetime` i obejmuje oba wskazane dni. Filtry godzinowe oferują
+pełne godziny od 00:00 do 23:00 i domyślnie mają wartość 12:00. Równe godziny
+wyłączają ograniczenie godzinowe, a godzina początkowa późniejsza od końcowej
+jest odrzucana walidacją HTTP 422; pozostałe filtry i zakres dat nadal działają.
 Domyślnie raport pomija transakcje z `signal_potention.100zl_deal_20 IS NULL`
 (wartość 20 min jeszcze niewyliczona; zero jest wartością wyliczoną). Pole
 `include_pending_results: true` w treści żądania pokazuje je również.
@@ -115,7 +119,7 @@ podsumowania obliczony dla wszystkich rekordów spełniających filtry. Wartośc
 „Dodatnie” obejmują zero; kolumny oznaczone jako średnia używają `AVG`, a
 kolumny wyniku dla 100 zł oraz salda wybranej minuty używają `SUM`. Można
 wybrać najwyżej 8 jednostek szerokości; wagi są liczone co ćwierć jednostki,
-a argumenty AI zajmują 3 jednostki. Przyciski średniego salda dodają wartości
+a argumenty AI zajmują 1 jednostkę. Przyciski średniego salda dodają wartości
 zapisane w `signal_potention`, a przycisk salda minuty odczytuje odpowiednie
 `saldoNcan` dla wskazanej świecy 1–60. Data utworzenia jest prezentowana jako
 `DD.MM.RR HH:MM`; dane i ich strefa czasowa w bazie nie są zmieniane.
@@ -467,3 +471,18 @@ bazowej rodziny promptu (ID 1), o ile jeszcze nie istnieje. Sam zapis nie
 zmienia przypisań algorytmów ani dostawców. Kody używane w `reason_msg` są
 uzupełniane idempotentnie w tabeli `verification_reason_symbols`; opisy promptu
 i rekordy tabeli pochodzą ze wspólnego katalogu w `prompt_templates.py`.
+W raporcie pozycje multi-select pokazują `explanation`, ale przesyłają
+odpowiadający mu `symbol`; kilka wybranych symboli jest łączonych jako
+alternatywy, a razem z pozostałymi filtrami jako warunek dodatkowy.
+
+Format uzasadnienia rozpoznaje się po wersji promptu przypisanej do decyzji,
+nie po długości tekstu. Dla promptu 1.3 lub nowszego tabela pokazuje
+wyłącznie rozpoznane symbole, a tekst bez rozpoznanego symbolu pozostaje
+niezmieniony. Opcja
+„Stary reason” obejmuje tylko niepuste teksty decyzji z przypisaną wersją
+starszą niż 1.3, które nie zawierają żadnego symbolu słownika. Rekordy bez
+wersji promptu, z nieznanym symbolem albo z nowszą wersją bez rozpoznanego
+symbolu nie są automatycznie przypisywane do tej opcji. Zapytania filtrujące
+używają wzorców symboli w bazie bez dołączania wierszy słownika do wyniku,
+więc nie powielają transakcji i stosują te same kryteria do strony oraz
+podsumowania.

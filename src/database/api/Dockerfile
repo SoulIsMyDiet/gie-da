@@ -42,6 +42,7 @@ COPY database/api/transaction_variant_backfill.py ./transaction_variant_backfill
 COPY database/api/transaction_variant_report_sql.py ./transaction_variant_report_sql.py
 COPY database/api/transaction_variant_export.py ./transaction_variant_export.py
 COPY database/api/transaction_report_filters.py ./transaction_report_filters.py
+COPY database/api/transaction_reason_symbols.py ./transaction_reason_symbols.py
 COPY database/api/transaction_report_catalog.py ./transaction_report_catalog.py
 COPY database/api/transaction_report_aggregator.py ./transaction_report_aggregator.py
 COPY database/api/transaction_report_context.py ./transaction_report_context.py

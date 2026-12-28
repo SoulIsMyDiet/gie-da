@@ -37,6 +37,12 @@ from transaction_report_filters import (  # noqa: E402
     build_transaction_filter_conditions,
     validate_time_range,
 )
+from transaction_reason_symbols import (  # noqa: E402
+    LEGACY_REASON_FILTER_VALUE,
+    extract_symbolic_reason_symbols,
+    fetch_reason_symbol_catalog,
+    is_symbolic_reason_prompt_version,
+)
 from transaction_report_catalog import (  # noqa: E402
     ANALYZED_METRICS,
     GROUPING_DIMENSIONS,
@@ -237,7 +243,7 @@ TRANSACTION_REPORT_COLUMNS = {
     "ai_decision_reason_msg": {
         "expression": "ad.ai_decision_reason_msg",
         "summary": None,
-        "weight": 12,
+        "weight": 4,
         "filter": "exact",
     },
     "transaction_saldo": {
@@ -531,13 +537,30 @@ def _format_transaction_report_value(value: Any) -> str:
 
 
 # Backend
-def _format_transaction_report_cell(column_name: str, value: Any) -> str:
+def _format_transaction_report_cell(
+    column_name: str,
+    value: Any,
+    *,
+    reason_symbols: set[str] | None = None,
+    prompt_version: tuple[Any, Any] | None = None,
+) -> str:
     """Formatuje komórkę tabeli zależnie od kolumny raportu.
 
     :param column_name: Klucz kolumny raportu.
     :param value: Wartość zwrócona przez MySQL dla tej kolumny.
+    :param reason_symbols: Symbole pobrane ze słownika bazy.
+    :param prompt_version: Główna i podrzędna część wersji promptu AI.
     :return: Tekst komórki; "-" dla brakujących wartości w kolumnach wyliczanych.
     """
+    if (
+        column_name == "ai_decision_reason_msg"
+        and reason_symbols
+        and prompt_version is not None
+        and is_symbolic_reason_prompt_version(*prompt_version)
+    ):
+        symbols = extract_symbolic_reason_symbols(value, reason_symbols)
+        if symbols is not None:
+            return ", ".join(symbols)
     if column_name == TP_SL_DISTANCE_COLUMN_KEY:
         return format_raw_price_distances(value)
     if column_name == "transaction_status" and value in VARIANT_STATUS_DISPLAY_NAMES:
@@ -6292,10 +6315,12 @@ class MarketDataRepository:
             legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
         )
 
-    def fetch_transaction_report_options(self) -> dict[str, list[str]]:
-        """Pobiera aktualne instrumenty, algorytmy i nazwy modeli AI.
+    def fetch_transaction_report_options(
+        self,
+    ) -> dict[str, list[tuple[str, str]]]:
+        """Pobiera dynamiczne etykiety i wartości filtrów raportu.
 
-        :return: Wartości dynamiczne zgrupowane według klucza kolumny.
+        :return: Wartości i etykiety dynamiczne zgrupowane według kolumny.
         :raises mysql.connector.Error: Gdy MySQL nie udostępni opcji.
         """
         connection = mysql.connector.connect(**self.database_settings)
@@ -6321,7 +6346,7 @@ class MarketDataRepository:
                         ORDER BY ad.ai_name
                     """,
                 }
-                options: dict[str, list[str]] = {}
+                options: dict[str, list[tuple[str, str]]] = {}
                 for column_name, query in dynamic_options.items():
                     cursor.execute(query)
                     rows = cursor.fetchall()
@@ -6331,31 +6356,39 @@ class MarketDataRepository:
                             if algorithm_name is None:
                                 continue
                             algorithm_name = str(algorithm_name)
-                            options[column_name].append(algorithm_name)
+                            option = (algorithm_name, algorithm_name)
+                            options[column_name].append(option)
                             if product is not None and str(product).strip():
                                 option_key = (
                                     "algorithm_name_for_product:"
                                     f"{product}"
                                 )
                                 options.setdefault(option_key, []).append(
-                                    algorithm_name
+                                    option
                                 )
                     else:
                         options[column_name] = [
-                            str(row[0]) for row in rows
+                            (str(row[0]), str(row[0])) for row in rows
                             if row[0] is not None
                         ]
                 # Wersje promptów sortowane liczbowo (1.9 przed 1.10).
-                options["verification_prompt_version"] = (
-                    VerificationPromptStore.fetch_version_options(cursor)
-                )
+                options["verification_prompt_version"] = [
+                    (version, version)
+                    for version in VerificationPromptStore.fetch_version_options(
+                        cursor
+                    )
+                ]
                 cursor.execute(
                     "SELECT DISTINCT verifier_id FROM `transactions` "
                     "WHERE verifier_id IS NOT NULL ORDER BY verifier_id"
                 )
                 options["verifier_id"] = [
-                    str(row[0]) for row in cursor.fetchall()
+                    (str(row[0]), str(row[0]))
+                    for row in cursor.fetchall()
                 ]
+                options["ai_decision_reason_msg"] = (
+                    fetch_reason_symbol_catalog(cursor)
+                )
                 return options
             finally:
                 cursor.close()
@@ -6423,36 +6456,74 @@ class MarketDataRepository:
             raise ValueError(
                 "Numer świecy można podać tylko dla kolumny wybranej minuty."
             )
-        conditions, query_values = build_date_conditions(
-            start_date, end_exclusive, include_pending_results
-        )
-        time_conditions, time_values = build_time_conditions(
-            start_time, end_time
-        )
-        conditions.extend(time_conditions)
-        query_values.extend(time_values)
+        filters_without_reasons = {
+            column_name: selected_values
+            for column_name, selected_values in filters.items()
+            if column_name != "ai_decision_reason_msg"
+        }
         filter_conditions, filter_values = (
             build_transaction_filter_conditions(
-                filters,
+                filters_without_reasons,
                 column_definitions=TRANSACTION_REPORT_COLUMNS,
                 static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
                 expression_for=_transaction_report_expression,
                 legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
             )
         )
-        conditions.extend(filter_conditions)
-        query_values.extend(filter_values)
-
-        where_clause = "WHERE " + " AND ".join(conditions)
-        from_clause = build_report_from_clause(variant)
+        has_selected_reason_column = "ai_decision_reason_msg" in columns
+        needs_reason_catalog = (
+            has_selected_reason_column
+            or bool(filters.get("ai_decision_reason_msg"))
+        )
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
+                reason_catalog = (
+                    fetch_reason_symbol_catalog(cursor)
+                    if needs_reason_catalog
+                    else []
+                )
+                reason_symbols = {
+                    symbol for symbol, _explanation in reason_catalog
+                }
+
+                conditions, query_values = build_date_conditions(
+                    start_date, end_exclusive, include_pending_results
+                )
+                time_conditions, time_values = build_time_conditions(
+                    start_time, end_time
+                )
+                conditions.extend(time_conditions)
+                query_values.extend(time_values)
+                reason_filter_conditions, reason_filter_values = (
+                    build_transaction_filter_conditions(
+                        {
+                            "ai_decision_reason_msg":
+                                filters.get("ai_decision_reason_msg", [])
+                        },
+                        column_definitions=TRANSACTION_REPORT_COLUMNS,
+                        static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
+                        expression_for=_transaction_report_expression,
+                        legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
+                        reason_symbols=reason_symbols,
+                    )
+                )
+                conditions.extend(filter_conditions)
+                query_values.extend(filter_values)
+                conditions.extend(reason_filter_conditions)
+                query_values.extend(reason_filter_values)
+
+                where_clause = "WHERE " + " AND ".join(conditions)
+                from_clause = build_report_from_clause(variant)
                 selected_expressions = ", ".join(
                     definition["expression"]
                     for definition in selected_definitions
                 )
+                if has_selected_reason_column:
+                    selected_expressions += (
+                        ", pv.major_version, pv.minor_version"
+                    )
                 cursor.execute(
                     f"""
                     SELECT {selected_expressions}, COUNT(*) OVER()
@@ -6471,13 +6542,24 @@ class MarketDataRepository:
                 page_count = max(
                     1, (total_count + page_size - 1) // page_size
                 )
-                rows = [
-                    [
-                        _format_transaction_report_cell(column_name, value)
-                        for column_name, value in zip(columns, row[:-1])
-                    ]
-                    for row in database_rows[:page_size]
-                ]
+                rows = []
+                for row in database_rows[:page_size]:
+                    formatted_row = []
+                    prompt_version = (
+                        (row[len(columns)], row[len(columns) + 1])
+                        if has_selected_reason_column
+                        else None
+                    )
+                    for column_index, column_name in enumerate(columns):
+                        formatted_row.append(
+                            _format_transaction_report_cell(
+                                column_name,
+                                row[column_index],
+                                reason_symbols=reason_symbols,
+                                prompt_version=prompt_version,
+                            )
+                        )
+                    rows.append(formatted_row)
 
                 aggregate_columns = [
                     (index, definition["summary"], definition["expression"])
@@ -10712,11 +10794,14 @@ def transaction_report_options(request: Request) -> Response:
     }
     for column_name, values in dynamic_options.items():
         all_options[column_name] = [
-            (value, value if value else "(pusta wartość)")
-            for value in values
+            (value, label if label else "(pusta wartość)")
+            for value, label in values
         ]
     all_options["verification_prompt_version"].append(
         (NO_PROMPT_VERSION_FILTER_VALUE, "Brak wersji")
+    )
+    all_options["ai_decision_reason_msg"].append(
+        (LEGACY_REASON_FILTER_VALUE, "Stary reason")
     )
 
     report_lines = []

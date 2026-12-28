@@ -11,6 +11,12 @@ from transaction_start_time import (
     DAX40_SIGNAL_PRODUCT_NAMES,
     LEGACY_DAX40_SIGNAL_MAX_ID,
 )
+from transaction_reason_symbols import (
+    LEGACY_REASON_FILTER_VALUE,
+    SYMBOLIC_REASON_MIN_PROMPT_MAJOR,
+    SYMBOLIC_REASON_MIN_PROMPT_MINOR,
+    build_reason_symbol_pattern,
+)
 
 # Backend: wspólne złączenia tabel; ostatnia wersja decyzji AI na transakcję.
 TRANSACTION_REPORT_FROM_CLAUSE = """
@@ -87,6 +93,14 @@ def build_time_conditions(
     :raises ValueError: Gdy czas ma strefę czasową albo zakres jest odwrócony.
     """
     validate_time_range(start_time, end_time)
+    if (
+        start_time is not None
+        and end_time is not None
+        and start_time == end_time
+    ):
+        # Równe godziny są ustawieniem wyłączającym filtr, a nie pustym zakresem.
+        return [], []
+
     conditions: list[str] = []
     values: list[time] = []
     if start_time is not None:
@@ -105,6 +119,7 @@ def build_transaction_filter_conditions(
     static_options: dict[str, list[tuple[str, str]]],
     expression_for: Callable[[str, dict[str, Any]], str],
     legacy_signal_max_id: int,
+    reason_symbols: set[str] | None = None,
 ) -> tuple[list[str], list[Any]]:
     """Zamienia filtry użytkownika na warunki SQL z parametrami.
 
@@ -113,6 +128,7 @@ def build_transaction_filter_conditions(
     :param static_options: Dozwolone wartości filtrów o stałej liście.
     :param expression_for: Funkcja zwracająca wyrażenie SQL kolumny.
     :param legacy_signal_max_id: Ostatnie ID sygnału uznawanego za legacy.
+    :param reason_symbols: Dozwolone symbole pobrane z tabeli słownikowej.
     :return: Lista warunków SQL i odpowiadające im wartości.
     :raises ValueError: Gdy filtr zawiera nieprawidłową wartość lub zakres.
     """
@@ -173,6 +189,68 @@ def build_transaction_filter_conditions(
                     query_values.append(LEGACY_DAX40_SIGNAL_MAX_ID)
                 if era_conditions:
                     conditions.append("(" + " OR ".join(era_conditions) + ")")
+            continue
+        if column_name == "ai_decision_reason_msg":
+            selected_symbols = [
+                value
+                for value in selected_values
+                if value != LEGACY_REASON_FILTER_VALUE
+            ]
+            allowed_symbols = reason_symbols or set()
+            if not set(selected_symbols).issubset(allowed_symbols):
+                raise ValueError(
+                    "Filtr zawiera symbol uzasadnienia, którego nie ma "
+                    "w tabeli verification_reason_symbols."
+                )
+
+            reason_conditions = []
+            if selected_symbols:
+                selected_symbol_pattern = build_reason_symbol_pattern(
+                    selected_symbols
+                )
+                reason_conditions.append(
+                    "("
+                    "(pv.major_version > %s OR "
+                    "(pv.major_version = %s AND "
+                    "pv.minor_version >= %s)) "
+                    "AND REGEXP_LIKE("
+                    "ad.ai_decision_reason_msg, %s, 'c')"
+                    ")"
+                )
+                query_values.extend(
+                    (
+                        SYMBOLIC_REASON_MIN_PROMPT_MAJOR,
+                        SYMBOLIC_REASON_MIN_PROMPT_MAJOR,
+                        SYMBOLIC_REASON_MIN_PROMPT_MINOR,
+                        selected_symbol_pattern,
+                    )
+                )
+            if LEGACY_REASON_FILTER_VALUE in selected_values:
+                reason_symbol_pattern = build_reason_symbol_pattern(
+                    allowed_symbols
+                )
+                reason_conditions.append(
+                    "("
+                    "ad.ai_decision_reason_msg IS NOT NULL "
+                    "AND TRIM(ad.ai_decision_reason_msg) <> '' "
+                    "AND NOT REGEXP_LIKE("
+                    "ad.ai_decision_reason_msg, %s, 'c') "
+                    "AND pv.id IS NOT NULL "
+                    "AND (pv.major_version < %s OR "
+                    "(pv.major_version = %s AND pv.minor_version < %s))"
+                    ")"
+                )
+                query_values.extend(
+                    (
+                        reason_symbol_pattern,
+                        SYMBOLIC_REASON_MIN_PROMPT_MAJOR,
+                        SYMBOLIC_REASON_MIN_PROMPT_MAJOR,
+                        SYMBOLIC_REASON_MIN_PROMPT_MINOR,
+                    )
+                )
+            if not reason_conditions:
+                raise ValueError("Filtr zawiera nieobsługiwane uzasadnienie AI.")
+            conditions.append("(" + " OR ".join(reason_conditions) + ")")
             continue
         definition = column_definitions[column_name]
         expression = expression_for(column_name, definition)

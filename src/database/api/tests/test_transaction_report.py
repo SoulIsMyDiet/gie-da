@@ -113,6 +113,18 @@ def test_repository_returns_signal_datetime_and_ids_as_report_columns() -> None:
             ],
             [time(9, 0), time(16, 0)],
         ),
+        (
+            time(12, 0),
+            time(12, 0),
+            [],
+            [],
+        ),
+        (
+            time(9, 0),
+            time(9, 0),
+            [],
+            [],
+        ),
     ],
 )
 def test_report_applies_optional_inclusive_time_of_day_filters(
@@ -144,6 +156,8 @@ def test_report_applies_optional_inclusive_time_of_day_filters(
     assert all(condition in query for condition in expected_conditions)
     assert "s.`datetime` >= %s" in query
     assert "s.`datetime` < %s" in query
+    if start_time is not None and start_time == end_time:
+        assert "TIME(s.`datetime`)" not in query
     assert tuple(values[2:2 + len(expected_time_values)]) == tuple(
         expected_time_values
     )
@@ -296,6 +310,219 @@ def test_report_filters_by_prompt_version_with_missing_and_other_filters() -> No
     assert (1, 1, 1, 10) == tuple(values[2:6])
     assert "openrouter" in values and "EUR/USD" in values
     assert rows == [["1.1"]]
+
+
+def test_repository_filters_ai_reasons_by_symbols_and_old_format() -> None:
+    """Łączy symbole i stary format jako alternatywy bez powielania transakcji."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.side_effect = [
+        [
+            ("ZT02", "Struktura potwierdza kierunek"),
+            ("ZP01", "Odbicie od poziomu"),
+        ],
+        [],
+    ]
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["ai_decision_reason_msg"],
+            {
+                "ai_decision_reason_msg": [
+                    "ZT02",
+                    "ZP01",
+                    "__legacy_reason__",
+                ]
+            },
+        )
+
+    query, values = cursor.execute.call_args_list[1].args
+    assert query.count("REGEXP_LIKE(ad.ai_decision_reason_msg, %s, 'c')") == 2
+    assert "NOT REGEXP_LIKE(ad.ai_decision_reason_msg, %s, 'c')" in query
+    assert "pv.minor_version >= %s" in query
+    assert "pv.id IS NOT NULL" in query
+    assert "pv.major_version < %s" in query
+    assert "FROM verification_reason_symbols" not in query
+    assert values[:2] == (date(2026, 11, 1), date(2026, 11, 3))
+    assert values[2:7] == (
+        1,
+        1,
+        3,
+        "(^|[^A-Za-z0-9])(ZP01|ZT02)([^A-Za-z0-9]|$)",
+        "(^|[^A-Za-z0-9])(ZP01|ZT02)([^A-Za-z0-9]|$)",
+    )
+    assert values[7:10] == (1, 1, 3)
+    assert values[-2:] == (11, 0)
+    connection.close.assert_called_once()
+
+
+def test_ai_reason_filters_are_combined_with_dates_products_pages_and_summary() -> None:
+    """Zastosowuje te same filtry do strony i podsumowania bez duplikatów."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.side_effect = [
+        [("ZT02", "Struktura potwierdza kierunek")],
+        [(datetime(2026, 11, 1, 10), Decimal("12.5"), 1)],
+    ]
+    cursor.fetchone.return_value = (Decimal("12.5"), 1, 0)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime", "transaction_100zl_deal"],
+            {
+                "product": ["EUR/USD"],
+                "ai_decision_reason_msg": ["ZT02"],
+            },
+            start_time=time(8, 0),
+            end_time=time(16, 0),
+        )
+
+    data_query, data_values = cursor.execute.call_args_list[1].args
+    summary_query, summary_values = cursor.execute.call_args_list[2].args
+    for query in (data_query, summary_query):
+        assert "s.`datetime` >= %s" in query
+        assert "s.`datetime` < %s" in query
+        assert "TIME(s.`datetime`) >= %s" in query
+        assert "TIME(s.`datetime`) <= %s" in query
+        assert "s.product IN (%s)" in query
+        assert "REGEXP_LIKE(ad.ai_decision_reason_msg, %s, 'c')" in query
+        assert "COUNT(*) OVER()" in query or "SUM(t.transaction_100zl_deal)" in query
+    assert data_values[:9] == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        time(8, 0),
+        time(16, 0),
+        "EUR/USD",
+        1,
+        1,
+        3,
+        "(^|[^A-Za-z0-9])(ZT02)([^A-Za-z0-9]|$)",
+    )
+    assert data_values[-2:] == (11, 0)
+    assert summary_values[:9] == data_values[:9]
+    assert len(data_values) == len(summary_values) + 2
+    connection.close.assert_called_once()
+
+
+def test_repository_rejects_ai_reason_symbol_missing_from_database_catalog() -> None:
+    """Nie pozwala filtrować po kodzie spoza dynamicznego słownika bazy."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("ZT02", "Opis")]
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        with pytest.raises(ValueError, match="verification_reason_symbols"):
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["ai_decision_reason_msg"],
+                {"ai_decision_reason_msg": ["UNLISTED"]},
+            )
+
+    assert cursor.execute.call_count == 1
+    connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("reason", "version", "expected"),
+    [
+        (
+            "ZT02 - Struktura potwierdza kierunek; ZP01 - Odbicie",
+            (1, 3),
+            "ZT02, ZP01",
+        ),
+        (
+            "Długi historyczny opis uzasadnienia.",
+            (1, 2),
+            "Długi historyczny opis uzasadnienia.",
+        ),
+        (
+            "Mieszany tekst ZT02 oraz dodatkowe zdanie.",
+            (1, 3),
+            "ZT02",
+        ),
+        (
+            "ZT02 - Struktura potwierdza kierunek",
+            (1, 2),
+            "ZT02 - Struktura potwierdza kierunek",
+        ),
+        (
+            "ZT02 - opis bez wersji promptu",
+            None,
+            "ZT02 - opis bez wersji promptu",
+        ),
+        ("XZT02 oraz ZP01X", (1, 3), "XZT02 oraz ZP01X"),
+    ],
+)
+def test_report_displays_catalog_symbols_only_for_symbolic_prompt_versions(
+    reason: str, version: tuple[int, int] | None, expected: str
+) -> None:
+    """Wyświetla rozpoznane kody dla promptu 1.3 i pozostawia resztę tekstu."""
+    assert app._format_transaction_report_cell(
+        "ai_decision_reason_msg",
+        reason,
+        reason_symbols={"ZT02", "ZP01"},
+        prompt_version=version,
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "version", "expected"),
+    [
+        (
+            "ZT02 - Struktura potwierdza kierunek; ZP01 - Odbicie",
+            (1, 3),
+            "ZT02, ZP01",
+        ),
+        ("Stary tekst historyczny bez symboli.", (1, 2), "Stary tekst historyczny bez symboli."),
+    ],
+)
+def test_report_page_displays_symbols_and_keeps_legacy_reason_text(
+    reason: str, version: tuple[int, int], expected: str
+) -> None:
+    """Sprawdza format w rzeczywistym wierszu raportu, nie tylko helper."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.side_effect = [
+        [
+            ("ZT02", "Struktura potwierdza kierunek"),
+            ("ZP01", "Odbicie od poziomu"),
+        ],
+        [(reason, *version, 1)],
+    ]
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, _, _, _ = repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["ai_decision_reason_msg"],
+            {},
+        )
+
+    query = cursor.execute.call_args_list[1].args[0]
+    assert "pv.major_version, pv.minor_version" in query
+    assert rows == [[expected]]
+    connection.close.assert_called_once()
 
 
 def test_report_rejects_invalid_prompt_version_filter_values() -> None:
@@ -935,25 +1162,35 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
         [("Verifier",)],
         [(1, 0), (1, 10), (1, 9)],
         [("groq",)],
+        [("ZT02", "Struktura potwierdza kierunek")],
     ]
 
     with patch("app.mysql.connector.connect", return_value=connection):
         options = repository.fetch_transaction_report_options()
 
     assert options == {
-        "product": ["EUR/USD"],
+        "product": [("EUR/USD", "EUR/USD")],
         "algorithm_name": [
-            "Grok 45",
-            "Claude Sonnet",
-            "Legacy Algorithm",
+            ("Grok 45", "Grok 45"),
+            ("Claude Sonnet", "Claude Sonnet"),
+            ("Legacy Algorithm", "Legacy Algorithm"),
         ],
-        "algorithm_name_for_product:EUR/USD": ["Grok 45"],
-        "algorithm_name_for_product:USD/JPY": ["Claude Sonnet"],
-        "ai_name": ["Verifier"],
-        "verification_prompt_version": ["1.0", "1.10", "1.9"],
-        "verifier_id": ["groq"],
+        "algorithm_name_for_product:EUR/USD": [("Grok 45", "Grok 45")],
+        "algorithm_name_for_product:USD/JPY": [
+            ("Claude Sonnet", "Claude Sonnet")
+        ],
+        "ai_name": [("Verifier", "Verifier")],
+        "verification_prompt_version": [
+            ("1.0", "1.0"),
+            ("1.10", "1.10"),
+            ("1.9", "1.9"),
+        ],
+        "verifier_id": [("groq", "groq")],
+        "ai_decision_reason_msg": [
+            ("ZT02", "Struktura potwierdza kierunek")
+        ],
     }
-    assert len(cursor.execute.call_args_list) == 5
+    assert len(cursor.execute.call_args_list) == 6
     assert all(
         "SELECT DISTINCT" in call.args[0]
         for call in cursor.execute.call_args_list[:3]
@@ -964,9 +1201,9 @@ def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
     assert "JOIN `transactions` AS t ON t.signal_id = s.id" in (
         cursor.execute.call_args_list[1].args[0]
     )
-    assert all(
-        "ai_decision_reason_msg" not in call.args[0]
-        for call in cursor.execute.call_args_list
+    assert (
+        "FROM verification_reason_symbols"
+        in cursor.execute.call_args_list[5].args[0]
     )
     connection.close.assert_called_once()
 
@@ -1288,6 +1525,8 @@ def test_report_endpoint_rejects_more_than_eight_column_units() -> None:
             "deal_60",
             "transaction_saldo",
             "ai_decision_reason_msg",
+            "average_saldo_20_minutes",
+            "average_saldo_60_minutes",
         ]
     )
 
@@ -1304,10 +1543,11 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     """Udostępnia dynamiczne opcje bez rozbijania tekstów zawierających separatory TSV."""
     repository = Mock()
     repository.fetch_transaction_report_options.return_value = {
-        "product": ["EUR/USD"],
-        "algorithm_name": ["Grok\t45\nv2"],
-        "algorithm_name_for_product:EUR/USD": ["Grok 45"],
-        "ai_name": ["Verifier"],
+        "product": [("EUR/USD", "EUR/USD"), ("", "")],
+        "algorithm_name": [("Grok\t45\nv2", "Grok\t45\nv2")],
+        "algorithm_name_for_product:EUR/USD": [("Grok 45", "Grok 45")],
+        "ai_name": [("Verifier", "Verifier")],
+        "ai_decision_reason_msg": [("ZT02", "Wyjaśnienie ZT02")],
     }
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(repository=repository))
@@ -1326,7 +1566,17 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
         "45%0Av2\tGrok%09"
         "45%0Av2"
     ) in response_text
-    assert "ai_decision_reason_msg" not in response_text
+    assert (
+        "ai_decision_reason_msg\tZT02\tWyja%C5%9Bnienie%20ZT02"
+        in response_text
+    )
+    assert (
+        "ai_decision_reason_msg\t__legacy_reason__\tStary%20reason"
+        in response_text
+    )
+    assert (
+        "product\t\t%28pusta%20warto%C5%9B%C4%87%29" in response_text
+    )
     assert "signal_era\tnew\tNowe" in response_text
     assert "signal_era\tlegacy\tLegacy%20%2812%20Data%29" in response_text
     assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text

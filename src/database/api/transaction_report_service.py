@@ -19,6 +19,9 @@ from transaction_report_filters import (
     build_date_conditions,
     build_transaction_filter_conditions,
 )
+from transaction_reason_symbols import (
+    fetch_reason_symbol_catalog,
+)
 from transaction_report_llm_export import ExtraCsvTable, build_llm_export_archive
 from transaction_report_pdf import TransactionReportPdfBuilder
 from transaction_variant_definitions import ORIGINAL_VARIANT, VARIANT_LABELS
@@ -80,6 +83,7 @@ class TransactionExportService:
         self._static_options = static_options
         self._expression_for = expression_for
         self._legacy_signal_max_id = legacy_signal_max_id
+        self._reason_symbols: set[str] | None = None
 
     def count_records(
         self, start_date: date, end_date: date, filters: dict[str, list[str]]
@@ -224,12 +228,16 @@ class TransactionExportService:
         conditions, values = build_date_conditions(
             start_date, end_date + timedelta(days=1), False
         )
+        reason_symbols = None
+        if filters.get("ai_decision_reason_msg"):
+            reason_symbols = self._fetch_reason_symbols()
         filter_conditions, filter_values = build_transaction_filter_conditions(
             filters,
             column_definitions=self._column_definitions,
             static_options=self._static_options,
             expression_for=self._expression_for,
             legacy_signal_max_id=self._legacy_signal_max_id,
+            reason_symbols=reason_symbols,
         )
         conditions.extend(filter_conditions)
         values.extend(filter_values)
@@ -237,6 +245,36 @@ class TransactionExportService:
             "WHERE " + " AND ".join(conditions), tuple(values),
             build_report_from_clause(variant),
         )
+
+    def _fetch_reason_symbols(self) -> set[str]:
+        """Pobiera raz na eksport symbole do walidacji i filtrowania reasonów.
+
+        Returns:
+            Symbole znajdujące się w tabeli słownikowej.
+
+        Raises:
+            mysql.connector.Error: Gdy MySQL nie udostępni katalogu symboli.
+            ValueError: Gdy katalog zawiera nieprawidłową pozycję.
+        """
+        if self._reason_symbols is not None:
+            return self._reason_symbols
+
+        connection = mysql.connector.connect(**self._database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                reason_symbols = {
+                    symbol
+                    for symbol, _explanation in fetch_reason_symbol_catalog(
+                        cursor
+                    )
+                }
+                self._reason_symbols = reason_symbols
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+        return reason_symbols
 
     @contextmanager
     def _snapshot_cursor(self) -> Iterator[Any]:
