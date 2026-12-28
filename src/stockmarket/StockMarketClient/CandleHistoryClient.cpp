@@ -2984,7 +2984,6 @@ bool CandleHistoryClient::fetchVerificationVersionContent(
 bool CandleHistoryClient::createVerificationPromptVersion(
     std::uint64_t baseVersionId,
     const std::string& content,
-    bool majorBump,
     std::uint64_t algorithmId,
     const std::string& providerId,
     std::string& createdVersion,
@@ -2995,7 +2994,7 @@ bool CandleHistoryClient::createVerificationPromptVersion(
     }
     std::string requestBody =
         "{\"base_version_id\":" + std::to_string(baseVersionId) +
-        ",\"bump\":\"" + (majorBump ? "major" : "minor") + "\",\"content\":";
+        ",\"bump\":\"minor\",\"content\":";
     appendJsonString(requestBody, content);
     if (algorithmId != 0 && !providerId.empty()) {
         requestBody += ",\"algorithm_id\":" + std::to_string(algorithmId) +

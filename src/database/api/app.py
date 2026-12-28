@@ -498,7 +498,7 @@ class VerificationPromptVersionRequest(BaseModel):
 
     base_version_id: int = Field(ge=1, strict=True)
     content: str = Field(min_length=1)
-    bump: Literal["minor", "major"]
+    bump: Literal["minor"]
     algorithm_id: int | None = Field(default=None, ge=1, strict=True)
     provider_id: str | None = Field(default=None, min_length=1, max_length=64)
 

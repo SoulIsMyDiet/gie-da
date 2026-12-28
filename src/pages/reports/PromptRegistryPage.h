@@ -90,6 +90,11 @@ private:
     void openVerificationVersionEditor(const VerificationPromptRow& row);
 
     /**
+     * Otwiera edytor wersji przypisanej do zaznaczonej pary algorytm + AI.
+     */
+    void editSelectedVerificationPrompt();
+
+    /**
      * Otwiera okno wyboru wersji promptu dla zaznaczonej pary algorytm + AI.
      * Lista zawiera wyłącznie wersje tej pary; po zatwierdzeniu wybrana
      * wersja jest przypisywana, a tabela odświeżana.
@@ -116,12 +121,11 @@ private:
     HWND parent_ = nullptr;
     HWND titleLabel_ = nullptr;
     HWND addPromptButton_ = nullptr;
+    HWND editPromptButton_ = nullptr;
     HWND assignPromptButton_ = nullptr;
     HWND algorithmList_ = nullptr;
     HWND modalWindow_ = nullptr;
     HWND modalText_ = nullptr;
-    HWND modalMinorRadio_ = nullptr;
-    HWND modalMajorRadio_ = nullptr;
     HWND modalAssignCheck_ = nullptr;
     HWND modalVersionList_ = nullptr;
     std::vector<VerificationPromptVersionChoice> modalChoices_;
@@ -134,7 +138,6 @@ private:
     std::uint64_t modalPromptId_ = 0;
     VerificationPromptRow modalBaseRow_;
     bool modalHasBaseVersion_ = false;
-    bool modalMajorBump_ = false;
     bool modalAssignToPair_ = true;
     bool modalConfirmed_ = false;
     bool visible_ = false;

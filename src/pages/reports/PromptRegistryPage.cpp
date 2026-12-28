@@ -24,9 +24,8 @@ constexpr int addPromptButtonId = 4101;
 constexpr int assignPromptButtonId = 4102;
 constexpr int modalSaveButtonId = 4103;
 constexpr int modalCancelButtonId = 4104;
-constexpr int modalMinorRadioId = 4106;
-constexpr int modalMajorRadioId = 4107;
 constexpr int modalAssignCheckId = 4108;
+constexpr int editPromptButtonId = 4109;
 constexpr int modalWindowWidth = 1000;
 constexpr int modalWindowHeight = 700;
 constexpr int modalMargin = 12;
@@ -109,6 +108,26 @@ bool parsePositiveId(
         result.ptr == text.data() + text.size() && value > 0;
 }
 
+/**
+ * Ujednolica końce linii, aby ich normalizacja przez kontrolkę Windows
+ * nie powodowała utworzenia wersji mimo niezmienionej treści.
+ */
+std::string normalizeLineEndings(const std::string& text) {
+    std::string normalized;
+    normalized.reserve(text.size());
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        if (text[index] == '\r') {
+            normalized.push_back('\n');
+            if (index + 1 < text.size() && text[index + 1] == '\n') {
+                ++index;
+            }
+        } else {
+            normalized.push_back(text[index]);
+        }
+    }
+    return normalized;
+}
+
 } // namespace
 
 PromptRegistryPage::PromptRegistryPage(
@@ -146,6 +165,11 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         0, 0, 0, 0, parent_,
         reinterpret_cast<HMENU>(addPromptButtonId), instance_, nullptr);
     if (promptType_ == "verification") {
+        editPromptButton_ = CreateWindowExW(
+            0, L"BUTTON", L"Edytuj", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(editPromptButtonId), instance_,
+            nullptr);
         assignPromptButton_ = CreateWindowExW(
             0, L"BUTTON", L"Przypisz wersję do pary",
             WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
@@ -158,6 +182,7 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
         0, 0, 0, 0, parent_, nullptr, instance_, nullptr);
     if (titleLabel_ == nullptr || addPromptButton_ == nullptr ||
         algorithmList_ == nullptr ||
+        (promptType_ == "verification" && editPromptButton_ == nullptr) ||
         (promptType_ == "verification" && assignPromptButton_ == nullptr)) {
         return false;
     }
@@ -204,6 +229,9 @@ void PromptRegistryPage::open() {
     visible_ = true;
     ShowWindow(titleLabel_, SW_SHOW);
     ShowWindow(addPromptButton_, SW_SHOW);
+    if (editPromptButton_ != nullptr) {
+        ShowWindow(editPromptButton_, SW_SHOW);
+    }
     if (assignPromptButton_ != nullptr) {
         ShowWindow(assignPromptButton_, SW_SHOW);
     }
@@ -220,6 +248,9 @@ void PromptRegistryPage::close() {
     if (titleLabel_ != nullptr) {
         ShowWindow(titleLabel_, SW_HIDE);
         ShowWindow(addPromptButton_, SW_HIDE);
+        if (editPromptButton_ != nullptr) {
+            ShowWindow(editPromptButton_, SW_HIDE);
+        }
         if (assignPromptButton_ != nullptr) {
             ShowWindow(assignPromptButton_, SW_HIDE);
         }
@@ -238,6 +269,11 @@ bool PromptRegistryPage::handleCommand(
     }
     if (controlId == addPromptButtonId) {
         openPromptEditor(0);
+        return true;
+    }
+    if (controlId == editPromptButtonId &&
+        promptType_ == "verification") {
+        editSelectedVerificationPrompt();
         return true;
     }
     if (controlId == assignPromptButtonId &&
@@ -302,10 +338,17 @@ void PromptRegistryPage::positionControls() {
     SetWindowPos(
         addPromptButton_, nullptr, margin, top + titleHeight,
         buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (editPromptButton_ != nullptr) {
+        SetWindowPos(
+            editPromptButton_, nullptr,
+            margin + buttonWidth + margin, top + titleHeight,
+            buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     if (assignPromptButton_ != nullptr) {
         SetWindowPos(
-            assignPromptButton_, nullptr, margin + buttonWidth + margin,
-            top + titleHeight, buttonWidth, buttonHeight,
+            assignPromptButton_, nullptr,
+            margin + 2 * (buttonWidth + margin), top + titleHeight,
+            buttonWidth, buttonHeight,
             SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetWindowPos(
@@ -463,12 +506,11 @@ void PromptRegistryPage::openVerificationVersionEditor(
     modalPromptId_ = row.promptId;
     modalBaseRow_ = row;
     modalHasBaseVersion_ = true;
-    modalMajorBump_ = false;
     modalAssignToPair_ = true;
     std::wstring wideVersion;
     convertUtf8ToWide(row.version, wideVersion);
-    modalTitle_ = L"Nowa wersja na bazie " + wideVersion +
-        L" (stara wersja pozostaje bez zmian)";
+    modalTitle_ = L"Edytuj prompt — bieżąca wersja " + wideVersion +
+        L" (zapis utworzy nową wersję MINOR)";
     modalConfirmed_ = false;
     runModalWindow();
     modalMode_ = ModalMode::None;
@@ -477,6 +519,30 @@ void PromptRegistryPage::openVerificationVersionEditor(
     if (modalConfirmed_) {
         refreshRegistry();
     }
+}
+
+void PromptRegistryPage::editSelectedVerificationPrompt() {
+    const int selectedRow = ListView_GetNextItem(
+        algorithmList_, -1, LVNI_SELECTED);
+    if (selectedRow < 0 ||
+        static_cast<std::size_t>(selectedRow) >=
+            registry_.verificationRows.size()) {
+        MessageBoxW(
+            parent_,
+            L"Zaznacz wiersz promptu, który chcesz edytować.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    const VerificationPromptRow& row =
+        registry_.verificationRows[static_cast<std::size_t>(selectedRow)];
+    if (!row.assigned) {
+        MessageBoxW(
+            parent_,
+            L"Zaznaczona para nie ma przypisanej wersji promptu.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    openVerificationVersionEditor(row);
 }
 
 void PromptRegistryPage::assignSelectedVersion() {
@@ -661,34 +727,17 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                 }
                 SetWindowTextW(page->modalText_, widePrompt.c_str());
                 if (page->modalHasBaseVersion_) {
-                    // Front: wybór rodzaju zmiany wersji i przypisania do pary.
-                    page->modalMinorRadio_ = CreateWindowExW(
-                        0, L"BUTTON", L"Zmiana podrzędna (np. 1.0 → 1.1)",
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP |
-                            BS_AUTORADIOBUTTON | WS_GROUP,
-                        modalMargin, 620, 260, 24, window,
-                        reinterpret_cast<HMENU>(modalMinorRadioId),
-                        page->instance_, nullptr);
-                    page->modalMajorRadio_ = CreateWindowExW(
-                        0, L"BUTTON", L"Zmiana główna (np. 1.1 → 2.0)",
-                        WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                        modalMargin + 270, 620, 260, 24, window,
-                        reinterpret_cast<HMENU>(modalMajorRadioId),
-                        page->instance_, nullptr);
+                    // Front: edycja zawsze tworzy wersję MINOR.
                     page->modalAssignCheck_ = CreateWindowExW(
                         0, L"BUTTON", L"Przypisz do tej pary",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP |
                             BS_AUTOCHECKBOX,
-                        modalMargin + 540, 620, 200, 24, window,
+                        modalMargin, 620, 220, 24, window,
                         reinterpret_cast<HMENU>(modalAssignCheckId),
                         page->instance_, nullptr);
-                    if (page->modalMinorRadio_ == nullptr ||
-                        page->modalMajorRadio_ == nullptr ||
-                        page->modalAssignCheck_ == nullptr) {
+                    if (page->modalAssignCheck_ == nullptr) {
                         return -1;
                     }
-                    SendMessageW(page->modalMinorRadio_, BM_SETCHECK,
-                                 BST_CHECKED, 0);
                     SendMessageW(page->modalAssignCheck_, BM_SETCHECK,
                                  BST_CHECKED, 0);
                 }
@@ -733,9 +782,7 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                         SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             };
-            placeOption(page->modalMinorRadio_, modalMargin, 260);
-            placeOption(page->modalMajorRadio_, modalMargin + 270, 260);
-            placeOption(page->modalAssignCheck_, modalMargin + 540, 200);
+            placeOption(page->modalAssignCheck_, modalMargin, 220);
             HWND saveButton = GetDlgItem(window, modalSaveButtonId);
             HWND cancelButton = GetDlgItem(window, modalCancelButtonId);
             if (saveButton != nullptr && cancelButton != nullptr) {
@@ -795,9 +842,6 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
             if (LOWORD(wParam) == modalSaveButtonId &&
                 HIWORD(wParam) == BN_CLICKED) {
                 if (page->modalHasBaseVersion_) {
-                    page->modalMajorBump_ = SendMessageW(
-                        page->modalMajorRadio_, BM_GETCHECK, 0, 0) ==
-                        BST_CHECKED;
                     page->modalAssignToPair_ = SendMessageW(
                         page->modalAssignCheck_, BM_GETCHECK, 0, 0) ==
                         BST_CHECKED;
@@ -815,6 +859,17 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                         L"Rejestr promptów", MB_ICONERROR);
                     return 0;
                 }
+                if (page->modalHasBaseVersion_ &&
+                    normalizeLineEndings(promptContent) ==
+                        normalizeLineEndings(page->modalInitialContent_)) {
+                    MessageBoxW(
+                        window,
+                        L"Treść promptu nie uległa zmianie. "
+                        L"Nie utworzono nowej wersji.",
+                        L"Rejestr promptów", MB_ICONINFORMATION);
+                    page->closeModalWindow();
+                    return 0;
+                }
                 std::uint64_t savedPromptId = 0;
                 std::string error;
                 if (page->modalHasBaseVersion_) {
@@ -823,7 +878,6 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                     const bool assign = page->modalAssignToPair_;
                     if (!CandleHistoryClient::createVerificationPromptVersion(
                             page->modalBaseRow_.versionId, promptContent,
-                            page->modalMajorBump_,
                             assign ? page->modalBaseRow_.algorithmId : 0,
                             assign ? page->modalBaseRow_.providerId
                                    : std::string(),
@@ -831,6 +885,26 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                         showPromptError(window, error);
                         return 0;
                     }
+                    std::wstring wideCreatedVersion;
+                    if (!convertUtf8ToWide(
+                            createdVersion, wideCreatedVersion)) {
+                        wideCreatedVersion = L"(nieznana)";
+                    }
+                    std::wstring wideBaseVersion;
+                    if (!convertUtf8ToWide(
+                            page->modalBaseRow_.version, wideBaseVersion)) {
+                        wideBaseVersion = L"(nieznana)";
+                    }
+                    std::wstring successMessage =
+                        L"Utworzono nową wersję " + wideCreatedVersion +
+                        L".\nPoprzednia wersja " + wideBaseVersion +
+                        L" pozostała zachowana.";
+                    successMessage += assign
+                        ? L"\nNowa wersja została przypisana tylko do tej pary."
+                        : L"\nPrzypisanie tej pary nie zostało zmienione.";
+                    MessageBoxW(
+                        window, successMessage.c_str(),
+                        L"Rejestr promptów", MB_ICONINFORMATION);
                     page->modalConfirmed_ = true;
                     page->closeModalWindow();
                     return 0;
@@ -866,8 +940,6 @@ void PromptRegistryPage::closeModalWindow() {
     HWND window = modalWindow_;
     modalWindow_ = nullptr;
     modalText_ = nullptr;
-    modalMinorRadio_ = nullptr;
-    modalMajorRadio_ = nullptr;
     modalAssignCheck_ = nullptr;
     modalVersionList_ = nullptr;
     if (window != nullptr && IsWindow(window)) {

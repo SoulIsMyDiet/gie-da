@@ -615,7 +615,6 @@ public:
      * Tworzy nową wersję promptu weryfikującego (nigdy nie nadpisuje starej).
      * @param baseVersionId Wersja, z której wywodzi się nowa.
      * @param content Pełna treść nowej wersji.
-     * @param majorBump true tworzy wersję główną (np. 2.0), false podrzędną (np. 1.1).
      * @param algorithmId Algorytm pary do przypisania albo 0 bez przypisania.
      * @param providerId ID dostawcy AI pary (puste bez przypisania).
      * @param createdVersion Otrzymuje numer utworzonej wersji, np. "1.1".
@@ -625,7 +624,6 @@ public:
     static bool createVerificationPromptVersion(
         std::uint64_t baseVersionId,
         const std::string& content,
-        bool majorBump,
         std::uint64_t algorithmId,
         const std::string& providerId,
         std::string& createdVersion,

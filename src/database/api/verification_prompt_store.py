@@ -355,7 +355,7 @@ class VerificationPromptStore:
             raise ValueError("Treść promptu nie może być pusta.")
         cursor.execute(
             """
-            SELECT prompt_id, major_version, minor_version
+            SELECT prompt_id, major_version, minor_version, prompt
             FROM verification_prompt_versions WHERE id = %s
             """,
             (base_version_id,),
@@ -363,6 +363,15 @@ class VerificationPromptStore:
         base = cursor.fetchone()
         if base is None:
             raise LookupError("Nie znaleziono wersji bazowej promptu.")
+        base_content = str(base[3])
+        normalized_content = content.replace("\r\n", "\n").replace("\r", "\n")
+        normalized_base_content = (
+            base_content.replace("\r\n", "\n").replace("\r", "\n")
+        )
+        if normalized_content == normalized_base_content:
+            raise ValueError(
+                "Treść promptu nie uległa zmianie; nowa wersja nie została utworzona."
+            )
         prompt_id = int(base[0])
         cursor.execute(
             "SELECT id FROM prompts WHERE id = %s FOR UPDATE", (prompt_id,)

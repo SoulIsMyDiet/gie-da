@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from pydantic import ValidationError
 
 os.environ.setdefault("MYSQL_HOST", "localhost")
 os.environ.setdefault("MYSQL_USER", "test")
@@ -107,7 +108,7 @@ def test_algorithm_prompt_edit_still_adds_an_immutable_version() -> None:
 def test_create_version_inserts_new_row_and_never_updates_old_content() -> None:
     """Nowa wersja to nowy rekord; istniejące wiersze nie są aktualizowane."""
     cursor = Mock()
-    cursor.fetchone.side_effect = [(3, 1, 1), (3,)]
+    cursor.fetchone.side_effect = [(3, 1, 1, "Treść 1.1"), (3,), (3,)]
     cursor.fetchall.return_value = [(1, 0), (1, 1)]
     cursor.lastrowid = 99
 
@@ -120,6 +121,91 @@ def test_create_version_inserts_new_row_and_never_updates_old_content() -> None:
     assert any("INSERT INTO verification_prompt_versions" in q for q in queries)
     assert not any("UPDATE verification_prompt_versions" in q for q in queries)
     assert not any("UPDATE prompts" in q for q in queries)
+    assert not any("ai_decisions" in q for q in queries)
+    lock_index = next(i for i, query in enumerate(queries) if "FOR UPDATE" in query)
+    version_scan_index = next(
+        i for i, query in enumerate(queries)
+        if "SELECT major_version, minor_version" in query
+    )
+    insert_index = next(
+        i for i, query in enumerate(queries)
+        if "INSERT INTO verification_prompt_versions" in query
+    )
+    assert lock_index < version_scan_index < insert_index
+
+
+@pytest.mark.parametrize(
+    ("base_version", "existing_versions", "expected"),
+    [
+        (PromptVersion(1, 0), [], PromptVersion(1, 1)),
+        (
+            PromptVersion(1, 1),
+            [PromptVersion(1, 0), PromptVersion(1, 1)],
+            PromptVersion(1, 2),
+        ),
+        (
+            PromptVersion(2, 4),
+            [PromptVersion(2, 0), PromptVersion(2, 1),
+             PromptVersion(2, 2), PromptVersion(2, 3),
+             PromptVersion(2, 4)],
+            PromptVersion(2, 5),
+        ),
+    ],
+)
+def test_minor_edit_increments_only_minor_version(
+    base_version: PromptVersion,
+    existing_versions: list[PromptVersion],
+    expected: PromptVersion,
+) -> None:
+    """Edycja wersji 1.0, 1.1 i 2.4 zwiększa tylko część MINOR."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [
+        (3, base_version.major, base_version.minor, "Poprzednia treść"),
+        (3,),
+        (len(existing_versions) + 1,),
+    ]
+    cursor.fetchall.return_value = [
+        (version.major, version.minor) for version in existing_versions
+    ]
+    cursor.lastrowid = 100
+
+    version_id, created = VerificationPromptStore.create_version(
+        cursor, 5, "Nowa treść", "minor"
+    )
+
+    assert version_id == 100
+    assert created == expected
+    insert = next(
+        call for call in cursor.execute.call_args_list
+        if "INSERT INTO verification_prompt_versions" in call.args[0]
+    )
+    assert insert.args[1][2:4] == (expected.major, expected.minor)
+
+
+def test_unchanged_version_content_is_rejected_without_insert() -> None:
+    """Taka sama treść (także przy różnych końcach linii) nie tworzy wersji."""
+    cursor = Mock()
+    cursor.fetchone.return_value = (3, 1, 0, "Ten sam prompt\r\nDruga linia")
+
+    with pytest.raises(ValueError, match="nie uległa zmianie"):
+        VerificationPromptStore.create_version(
+            cursor, 5, "Ten sam prompt\nDruga linia", "minor"
+        )
+
+    assert not any(
+        "INSERT INTO verification_prompt_versions" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
+
+
+def test_version_request_rejects_major_bumps() -> None:
+    """Endpoint tworzenia wersji akceptuje edycję wyłącznie jako MINOR."""
+    with pytest.raises(ValidationError):
+        app.VerificationPromptVersionRequest(
+            base_version_id=1,
+            content="Nowa treść",
+            bump="major",
+        )
 
 
 def test_create_version_rejects_empty_content_and_missing_base() -> None:
@@ -376,6 +462,7 @@ def test_migration_backfills_versions_without_touching_content() -> None:
     assert "DROP" not in statements
     assert "DELETE" not in statements
     assert "SET prompt" not in statements
+    assert "ADD UNIQUE KEY uq_verification_prompt_semver" in statements
 
 
 def test_default_assignments_only_for_algorithms_without_any_pair() -> None:
