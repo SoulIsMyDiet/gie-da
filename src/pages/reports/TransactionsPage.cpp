@@ -439,7 +439,8 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     for (std::size_t rowIndex = 0;
          rowIndex < spreadTooltipRowCount; ++rowIndex) {
         TOOLINFOW toolInfo{};
-        toolInfo.cbSize = sizeof(toolInfo);
+        // Backend: bez Common Controls 6 Windows przyjmuje tylko rozmiar V2.
+        toolInfo.cbSize = TTTOOLINFOW_V2_SIZE;
         toolInfo.uFlags = TTF_SUBCLASS;
         toolInfo.hwnd = parent_;
         toolInfo.uId = static_cast<UINT_PTR>(
@@ -1861,7 +1862,8 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
             }
 
             TOOLINFOW toolInfo{};
-            toolInfo.cbSize = sizeof(toolInfo);
+            // Backend: bez Common Controls 6 Windows przyjmuje tylko rozmiar V2.
+            toolInfo.cbSize = TTTOOLINFOW_V2_SIZE;
             toolInfo.uFlags = TTF_SUBCLASS;
             toolInfo.hwnd = parent_;
             toolInfo.uId = static_cast<UINT_PTR>(
