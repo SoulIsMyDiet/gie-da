@@ -96,7 +96,8 @@ struct PromptRegistryAlgorithm {
 
 /**
  * Jeden wiersz rejestru promptów weryfikujących: para algorytm + AI wraz
- * z aktualnie przypisaną wersją promptu (brak przypisania: assigned == false).
+ * z aktualnie przypisaną wersją. Przy braku przypisania promptId wskazuje
+ * domyślną rodzinę algorytmu, jeśli została zdefiniowana.
  */
 struct VerificationPromptRow {
     std::uint64_t algorithmId = 0;
@@ -655,6 +656,20 @@ public:
         std::uint64_t algorithmId,
         const std::string& providerId,
         std::uint64_t versionId,
+        std::string& error);
+
+    /**
+     * Przypisuje jedną wersję atomowo do wszystkich wskazanych par.
+     * @param rows Pary algorytm + dostawca wybrane w rejestrze.
+     * @param versionId ID wspólnej wersji promptu.
+     * @param updatedCount Otrzymuje liczbę zatwierdzonych przypisań.
+     * @param error Otrzymuje opis błędu API lub odpowiedzi.
+     * @return true, jeśli API potwierdziło wszystkie przypisania.
+     */
+    static bool assignVerificationPromptVersions(
+        const std::vector<VerificationPromptRow>& rows,
+        std::uint64_t versionId,
+        std::uint64_t& updatedCount,
         std::string& error);
 
     /**

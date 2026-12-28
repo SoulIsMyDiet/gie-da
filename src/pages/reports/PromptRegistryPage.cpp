@@ -26,6 +26,8 @@ constexpr int modalSaveButtonId = 4103;
 constexpr int modalCancelButtonId = 4104;
 constexpr int modalAssignCheckId = 4108;
 constexpr int editPromptButtonId = 4109;
+constexpr int selectAllButtonId = 4110;
+constexpr int deselectAllButtonId = 4111;
 constexpr int modalWindowWidth = 1000;
 constexpr int modalWindowHeight = 700;
 constexpr int modalMargin = 12;
@@ -171,10 +173,24 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
             reinterpret_cast<HMENU>(editPromptButtonId), instance_,
             nullptr);
         assignPromptButton_ = CreateWindowExW(
-            0, L"BUTTON", L"Przypisz wersję do pary",
+            0, L"BUTTON", L"Przypisz do zaznaczonych",
             WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
             reinterpret_cast<HMENU>(assignPromptButtonId), instance_,
             nullptr);
+        selectAllButton_ = CreateWindowExW(
+            0, L"BUTTON", L"Zaznacz wszystkie",
+            WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(selectAllButtonId), instance_,
+            nullptr);
+        deselectAllButton_ = CreateWindowExW(
+            0, L"BUTTON", L"Odznacz wszystkie",
+            WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(deselectAllButtonId), instance_,
+            nullptr);
+        selectionCountLabel_ = CreateWindowExW(
+            0, L"STATIC", L"Zaznaczono: 0 / 0 par (pełna lista)",
+            WS_CHILD | SS_LEFT, 0, 0, 0, 0, parent_, nullptr,
+            instance_, nullptr);
     }
     algorithmList_ = CreateWindowExW(
         WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
@@ -183,7 +199,10 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
     if (titleLabel_ == nullptr || addPromptButton_ == nullptr ||
         algorithmList_ == nullptr ||
         (promptType_ == "verification" && editPromptButton_ == nullptr) ||
-        (promptType_ == "verification" && assignPromptButton_ == nullptr)) {
+        (promptType_ == "verification" && assignPromptButton_ == nullptr) ||
+        (promptType_ == "verification" && selectAllButton_ == nullptr) ||
+        (promptType_ == "verification" && deselectAllButton_ == nullptr) ||
+        (promptType_ == "verification" && selectionCountLabel_ == nullptr)) {
         return false;
     }
 
@@ -220,7 +239,9 @@ bool PromptRegistryPage::create(HINSTANCE instance, HWND parent) {
     // Front: podwójne buforowanie usuwa migotanie i zacinanie przy przewijaniu.
     ListView_SetExtendedListViewStyle(
         algorithmList_,
-        LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+        LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER |
+            (verificationView ? LVS_EX_CHECKBOXES : 0));
+    updateSelectionStatus();
     positionControls();
     return true;
 }
@@ -234,6 +255,9 @@ void PromptRegistryPage::open() {
     }
     if (assignPromptButton_ != nullptr) {
         ShowWindow(assignPromptButton_, SW_SHOW);
+        ShowWindow(selectAllButton_, SW_SHOW);
+        ShowWindow(deselectAllButton_, SW_SHOW);
+        ShowWindow(selectionCountLabel_, SW_SHOW);
     }
     ShowWindow(algorithmList_, SW_SHOW);
     refreshRegistry();
@@ -253,6 +277,9 @@ void PromptRegistryPage::close() {
         }
         if (assignPromptButton_ != nullptr) {
             ShowWindow(assignPromptButton_, SW_HIDE);
+            ShowWindow(selectAllButton_, SW_HIDE);
+            ShowWindow(deselectAllButton_, SW_HIDE);
+            ShowWindow(selectionCountLabel_, SW_HIDE);
         }
         ShowWindow(algorithmList_, SW_HIDE);
     }
@@ -278,7 +305,17 @@ bool PromptRegistryPage::handleCommand(
     }
     if (controlId == assignPromptButtonId &&
         promptType_ == "verification") {
-        assignSelectedVersion();
+        assignSelectedVersions();
+        return true;
+    }
+    if (controlId == selectAllButtonId &&
+        promptType_ == "verification") {
+        setAllVerificationRowsChecked(true);
+        return true;
+    }
+    if (controlId == deselectAllButtonId &&
+        promptType_ == "verification") {
+        setAllVerificationRowsChecked(false);
         return true;
     }
     return false;
@@ -286,9 +323,26 @@ bool PromptRegistryPage::handleCommand(
 
 bool PromptRegistryPage::handleNotify(const NMHDR* notification) {
     if (!visible_ || notification == nullptr ||
-        notification->hwndFrom != algorithmList_ ||
-        (notification->code != NM_CLICK &&
-         notification->code != NM_DBLCLK)) {
+        notification->hwndFrom != algorithmList_) {
+        return false;
+    }
+    if (notification->code == LVN_ITEMCHANGED &&
+        promptType_ == "verification") {
+        const auto* change =
+            reinterpret_cast<const NMLISTVIEW*>(notification);
+        const bool checkboxChanged =
+            (change->uChanged & LVIF_STATE) != 0 &&
+            ((change->uOldState ^ change->uNewState) &
+             LVIS_STATEIMAGEMASK) != 0;
+        if (checkboxChanged && !suppressSelectionNotifications_) {
+            synchronizeSelectedVerificationPairs();
+            updateSelectionStatus();
+            return true;
+        }
+        return false;
+    }
+    if (notification->code != NM_CLICK &&
+        notification->code != NM_DBLCLK) {
         return false;
     }
     const auto* item = reinterpret_cast<const NMITEMACTIVATE*>(notification);
@@ -329,7 +383,8 @@ void PromptRegistryPage::positionControls() {
     const int top = WindowScale::size(parent_, 12);
     const int titleHeight = WindowScale::size(parent_, 24);
     const int buttonHeight = WindowScale::size(parent_, 30);
-    const int buttonWidth = WindowScale::size(parent_, 150);
+    const int buttonGap = WindowScale::size(parent_, 8);
+    const int addButtonWidth = WindowScale::size(parent_, 150);
     const int listTop = top + titleHeight + buttonHeight + margin;
     SetWindowPos(
         titleLabel_, nullptr, margin, top,
@@ -337,19 +392,37 @@ void PromptRegistryPage::positionControls() {
         SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(
         addPromptButton_, nullptr, margin, top + titleHeight,
-        buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+        addButtonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    int nextButtonLeft = margin + addButtonWidth + buttonGap;
     if (editPromptButton_ != nullptr) {
         SetWindowPos(
-            editPromptButton_, nullptr,
-            margin + buttonWidth + margin, top + titleHeight,
-            buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+            editPromptButton_, nullptr, nextButtonLeft, top + titleHeight,
+            WindowScale::size(parent_, 90), buttonHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        nextButtonLeft += WindowScale::size(parent_, 90) + buttonGap;
     }
     if (assignPromptButton_ != nullptr) {
         SetWindowPos(
-            assignPromptButton_, nullptr,
-            margin + 2 * (buttonWidth + margin), top + titleHeight,
-            buttonWidth, buttonHeight,
+            assignPromptButton_, nullptr, nextButtonLeft, top + titleHeight,
+            WindowScale::size(parent_, 200), buttonHeight,
             SWP_NOZORDER | SWP_NOACTIVATE);
+        nextButtonLeft += WindowScale::size(parent_, 200) + buttonGap;
+        SetWindowPos(
+            selectAllButton_, nullptr, nextButtonLeft, top + titleHeight,
+            WindowScale::size(parent_, 150), buttonHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        nextButtonLeft += WindowScale::size(parent_, 150) + buttonGap;
+        SetWindowPos(
+            deselectAllButton_, nullptr, nextButtonLeft, top + titleHeight,
+            WindowScale::size(parent_, 155), buttonHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        nextButtonLeft += WindowScale::size(parent_, 155) + buttonGap;
+        const int selectionCountWidth = static_cast<int>(std::max<LONG>(
+            0, clientArea.right - margin - nextButtonLeft));
+        SetWindowPos(
+            selectionCountLabel_, nullptr, nextButtonLeft, top + titleHeight,
+            selectionCountWidth,
+            buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetWindowPos(
         algorithmList_, nullptr, margin, listTop,
@@ -393,9 +466,26 @@ void PromptRegistryPage::refreshRegistry() {
         showPromptError(parent_, error);
         return;
     }
+    const bool verificationView = promptType_ == "verification";
+    if (verificationView) {
+        for (auto selected = selectedVerificationPairs_.begin();
+             selected != selectedVerificationPairs_.end();) {
+            const bool pairStillExists = std::any_of(
+                receivedRegistry.verificationRows.begin(),
+                receivedRegistry.verificationRows.end(),
+                [&](const VerificationPromptRow& row) {
+                    return selected->first == row.algorithmId &&
+                        selected->second == row.providerId;
+                });
+            if (pairStillExists) {
+                ++selected;
+            } else {
+                selected = selectedVerificationPairs_.erase(selected);
+            }
+        }
+    }
     registry_ = std::move(receivedRegistry);
     ListView_DeleteAllItems(algorithmList_);
-    const bool verificationView = promptType_ == "verification";
     const std::size_t rowCount = verificationView
         ? registry_.verificationRows.size() : registry_.algorithms.size();
     for (std::size_t index = 0; index < rowCount; ++index) {
@@ -462,6 +552,21 @@ void PromptRegistryPage::refreshRegistry() {
                 algorithmList_, LVM_SETITEMW, 0,
                 reinterpret_cast<LPARAM>(&subItemData));
         }
+    }
+    if (verificationView) {
+        suppressSelectionNotifications_ = true;
+        for (std::size_t index = 0;
+             index < registry_.verificationRows.size(); ++index) {
+            const VerificationPromptRow& row =
+                registry_.verificationRows[index];
+            const bool checked = selectedVerificationPairs_.find(
+                {row.algorithmId, row.providerId}) !=
+                selectedVerificationPairs_.end();
+            ListView_SetCheckState(
+                algorithmList_, static_cast<int>(index), checked);
+        }
+        suppressSelectionNotifications_ = false;
+        updateSelectionStatus();
     }
     positionControls();
 }
@@ -545,25 +650,117 @@ void PromptRegistryPage::editSelectedVerificationPrompt() {
     openVerificationVersionEditor(row);
 }
 
-void PromptRegistryPage::assignSelectedVersion() {
-    // Backend: wybór dotyczy wyłącznie pary z zaznaczonego wiersza.
-    const int selectedRow = ListView_GetNextItem(
-        algorithmList_, -1, LVNI_SELECTED);
-    if (selectedRow < 0 ||
-        static_cast<std::size_t>(selectedRow) >=
-            registry_.verificationRows.size()) {
+void PromptRegistryPage::setAllVerificationRowsChecked(bool checked) {
+    if (promptType_ != "verification") {
+        return;
+    }
+    suppressSelectionNotifications_ = true;
+    selectedVerificationPairs_.clear();
+    for (std::size_t index = 0;
+         index < registry_.verificationRows.size(); ++index) {
+        const VerificationPromptRow& row =
+            registry_.verificationRows[index];
+        ListView_SetCheckState(
+            algorithmList_, static_cast<int>(index), checked);
+        if (checked) {
+            selectedVerificationPairs_.emplace(
+                row.algorithmId, row.providerId);
+        }
+    }
+    suppressSelectionNotifications_ = false;
+    updateSelectionStatus();
+}
+
+void PromptRegistryPage::synchronizeSelectedVerificationPairs() {
+    selectedVerificationPairs_.clear();
+    const int itemCount = ListView_GetItemCount(algorithmList_);
+    for (int index = 0;
+         index < itemCount &&
+             static_cast<std::size_t>(index) <
+                 registry_.verificationRows.size();
+         ++index) {
+        if (!ListView_GetCheckState(algorithmList_, index)) {
+            continue;
+        }
+        const VerificationPromptRow& row =
+            registry_.verificationRows[static_cast<std::size_t>(index)];
+        selectedVerificationPairs_.emplace(
+            row.algorithmId, row.providerId);
+    }
+}
+
+void PromptRegistryPage::updateSelectionStatus() {
+    if (selectionCountLabel_ == nullptr ||
+        assignPromptButton_ == nullptr) {
+        return;
+    }
+    const std::vector<VerificationPromptRow> selectedRows =
+        selectedVerificationRows();
+    const bool onePromptFamily =
+        selectedPairsSharePromptFamily(selectedRows);
+    std::wstring status =
+        L"Zaznaczenie: " +
+        std::to_wstring(selectedRows.size()) + L" / " +
+        std::to_wstring(registry_.verificationRows.size()) +
+        L" (pełna lista)";
+    if (!selectedRows.empty() && !onePromptFamily) {
+        status += L" — wybierz jedną rodzinę promptu";
+    }
+    SetWindowTextW(selectionCountLabel_, status.c_str());
+    EnableWindow(
+        assignPromptButton_,
+        !selectedRows.empty() && onePromptFamily);
+}
+
+std::vector<VerificationPromptRow>
+PromptRegistryPage::selectedVerificationRows() const {
+    std::vector<VerificationPromptRow> selectedRows;
+    for (const VerificationPromptRow& row : registry_.verificationRows) {
+        if (selectedVerificationPairs_.find(
+                {row.algorithmId, row.providerId}) !=
+            selectedVerificationPairs_.end()) {
+            selectedRows.push_back(row);
+        }
+    }
+    return selectedRows;
+}
+
+bool PromptRegistryPage::selectedPairsSharePromptFamily(
+    const std::vector<VerificationPromptRow>& rows) const {
+    if (rows.empty() || rows.front().promptId == 0) {
+        return false;
+    }
+    const std::uint64_t promptId = rows.front().promptId;
+    return std::all_of(
+        rows.begin(), rows.end(),
+        [promptId](const VerificationPromptRow& row) {
+            return row.promptId == promptId;
+        });
+}
+
+void PromptRegistryPage::assignSelectedVersions() {
+    const std::vector<VerificationPromptRow> selectedRows =
+        selectedVerificationRows();
+    if (selectedRows.empty()) {
         MessageBoxW(
             parent_,
-            L"Zaznacz wiersz pary algorytm + AI, której chcesz przypisać wersję.",
+            L"Zaznacz co najmniej jedną parę algorytm + AI checkboxem.",
             L"Rejestr promptów", MB_ICONINFORMATION);
         return;
     }
-    const VerificationPromptRow row =
-        registry_.verificationRows[static_cast<std::size_t>(selectedRow)];
+    if (!selectedPairsSharePromptFamily(selectedRows)) {
+        MessageBoxW(
+            parent_,
+            L"Jedna wersja może być przypisana tylko parom z tej samej "
+            L"rodziny promptu. Odznacz pary należące do innych rodzin.",
+            L"Rejestr promptów", MB_ICONINFORMATION);
+        return;
+    }
+    const VerificationPromptRow& firstRow = selectedRows.front();
     std::vector<VerificationPromptVersionChoice> choices;
     std::string error;
     if (!CandleHistoryClient::fetchVerificationPairVersions(
-            row.algorithmId, row.providerId, choices, error)) {
+            firstRow.algorithmId, firstRow.providerId, choices, error)) {
         showPromptError(parent_, error);
         return;
     }
@@ -575,17 +772,18 @@ void PromptRegistryPage::assignSelectedVersion() {
         return;
     }
     modalChoices_ = std::move(choices);
-    modalBaseRow_ = row;
+    modalAssignmentRows_ = selectedRows;
+    modalBaseRow_ = firstRow;
     modalMode_ = ModalMode::AssignVersion;
-    std::wstring wideAlgorithm;
-    std::wstring wideProvider;
-    convertUtf8ToWide(row.algorithmName, wideAlgorithm);
-    convertUtf8ToWide(row.providerLabel, wideProvider);
-    modalTitle_ = L"Przypisz wersję: " + wideAlgorithm + L" + " + wideProvider;
+    modalTitle_ =
+        L"Wybierz wersję dla " +
+        std::to_wstring(modalAssignmentRows_.size()) +
+        L" zaznaczonych par";
     modalConfirmed_ = false;
     runModalWindow();
     modalMode_ = ModalMode::None;
     modalChoices_.clear();
+    modalAssignmentRows_.clear();
     if (modalConfirmed_) {
         refreshRegistry();
     }
@@ -661,10 +859,10 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
     switch (message) {
         case WM_CREATE:
             if (page->modalMode_ == ModalMode::AssignVersion) {
-                // Front: lista wersji wyłącznie dla wybranej pary.
+                // Front: lista wspólnych wersji dla zaznaczonych par.
                 CreateWindowExW(
                     0, L"STATIC",
-                    L"Wybierz wersję promptu dostępną dla tej pary:",
+                    L"Wybierz wersję promptu dostępną dla wszystkich par:",
                     WS_CHILD | WS_VISIBLE | SS_LEFT,
                     modalMargin, modalMargin, 420, 24, window, nullptr,
                     page->instance_, nullptr);
@@ -685,9 +883,25 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                     std::wstring label;
                     convertUtf8ToWide(choice.version, label);
                     label = L"Wersja " + label;
-                    if (choice.current) {
+                    const std::size_t alreadyAssignedCount =
+                        static_cast<std::size_t>(std::count_if(
+                            page->modalAssignmentRows_.begin(),
+                            page->modalAssignmentRows_.end(),
+                            [&](const VerificationPromptRow& row) {
+                                return row.versionId == choice.versionId;
+                            }));
+                    if (page->modalAssignmentRows_.size() == 1 &&
+                        choice.current) {
                         label += L"  — aktualnie przypisana";
                         currentIndex = static_cast<int>(index);
+                    } else if (alreadyAssignedCount > 0) {
+                        label += L"  (obecna dla " +
+                            std::to_wstring(alreadyAssignedCount) +
+                            L" zaznaczonych par)";
+                        if (alreadyAssignedCount ==
+                            page->modalAssignmentRows_.size()) {
+                            currentIndex = static_cast<int>(index);
+                        }
                     } else if (index == 0) {
                         label += L"  (najnowsza)";
                     }
@@ -820,21 +1034,56 @@ LRESULT CALLBACK PromptRegistryPage::modalWindowProcedure(
                 }
                 const VerificationPromptVersionChoice& choice =
                     page->modalChoices_[static_cast<std::size_t>(selected)];
-                if (choice.current) {
+                std::wstring wideVersion;
+                if (!convertUtf8ToWide(choice.version, wideVersion)) {
                     MessageBoxW(
                         window,
-                        L"Ta wersja jest już przypisana do wybranej pary.",
-                        L"Rejestr promptów", MB_ICONINFORMATION);
+                        L"Nie udało się odczytać wybranej wersji promptu.",
+                        L"Rejestr promptów", MB_ICONERROR);
+                    return 0;
+                }
+                const std::size_t selectedCount =
+                    page->modalAssignmentRows_.size();
+                const std::wstring confirmation =
+                    L"Wybrana wersja promptu: " + wideVersion +
+                    L"\nLiczba zaznaczonych par: " +
+                    std::to_wstring(selectedCount) +
+                    L"\nPrzypisanie obejmie wszystkie zaznaczone pozycje."
+                    L"\nCzy kontynuować?";
+                if (MessageBoxW(
+                        window, confirmation.c_str(),
+                        L"Potwierdź masowe przypisanie",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
                     return 0;
                 }
                 std::string error;
-                if (!CandleHistoryClient::assignVerificationPromptVersion(
-                        page->modalBaseRow_.algorithmId,
-                        page->modalBaseRow_.providerId, choice.versionId,
-                        error)) {
-                    showPromptError(window, error);
+                std::uint64_t updatedCount = 0;
+                if (!CandleHistoryClient::assignVerificationPromptVersions(
+                        page->modalAssignmentRows_, choice.versionId,
+                        updatedCount, error)) {
+                    const std::size_t confirmedCount =
+                        static_cast<std::size_t>(std::min<std::uint64_t>(
+                            updatedCount, selectedCount));
+                    const std::size_t failedCount =
+                        selectedCount - confirmedCount;
+                    const std::string result =
+                        "Pomyślnie przypisano: " +
+                        std::to_string(confirmedCount) +
+                        ". Niepotwierdzone: " +
+                        std::to_string(failedCount) +
+                        ". Przyczyna: " + error;
+                    showPromptError(window, result);
+                    page->modalConfirmed_ = true;
+                    page->closeModalWindow();
                     return 0;
                 }
+                const std::wstring successMessage =
+                    L"Pomyślnie przypisano wybraną wersję do " +
+                    std::to_wstring(updatedCount) +
+                    L" par. Niepowodzenia: 0.";
+                MessageBoxW(
+                    window, successMessage.c_str(),
+                    L"Rejestr promptów", MB_ICONINFORMATION);
                 page->modalConfirmed_ = true;
                 page->closeModalWindow();
                 return 0;

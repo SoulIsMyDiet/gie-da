@@ -256,11 +256,84 @@ def test_repository_rejects_unknown_provider_id() -> None:
             repository.assign_verification_prompt_version(1, "Groq", 1)
 
 
+def test_bulk_assignment_commits_every_pair_in_deterministic_order() -> None:
+    """Masowe przypisanie zatwierdza wszystkie pary w jednej transakcji."""
+    repository = _repository()
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+
+    with patch.object(
+        app.MarketDataRepository,
+        "configured_verifier_providers",
+        return_value=[("groq", "Groq"), ("gemini", "Gemini")],
+    ) as configured_providers, patch(
+        "app.mysql.connector.connect", return_value=connection
+    ), patch.object(
+        VerificationPromptStore, "assign"
+    ) as assign:
+        updated_count = repository.assign_verification_prompt_versions(
+            [(2, "gemini"), (1, "groq"), (3, "groq")], 12
+        )
+
+    assert updated_count == 3
+    assert [call.args[1:] for call in assign.call_args_list] == [
+        (1, "groq", 12), (2, "gemini", 12), (3, "groq", 12),
+    ]
+    assert configured_providers.call_count == 2
+    connection.start_transaction.assert_called_once()
+    connection.commit.assert_called_once()
+    connection.rollback.assert_not_called()
+
+
+def test_bulk_assignment_rolls_back_every_pair_if_one_fails() -> None:
+    """Błąd jednej pary wycofuje całą paczkę bez częściowego zapisu."""
+    repository = _repository()
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+
+    with patch.object(
+        app.MarketDataRepository,
+        "configured_verifier_providers",
+        return_value=[("groq", "Groq"), ("gemini", "Gemini")],
+    ), patch("app.mysql.connector.connect", return_value=connection), patch.object(
+        VerificationPromptStore,
+        "assign",
+        side_effect=[None, ValueError("Rodzina promptu jest inna.")],
+    ) as assign:
+        with pytest.raises(ValueError, match="Rodzina promptu"):
+            repository.assign_verification_prompt_versions(
+                [(1, "groq"), (2, "gemini")], 12
+            )
+
+    assert assign.call_count == 2
+    connection.commit.assert_not_called()
+    connection.rollback.assert_called_once()
+    cursor.close.assert_called_once()
+    connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [[], [(1, "groq"), (1, "groq")]],
+)
+def test_bulk_assignment_rejects_empty_or_duplicate_pairs(
+    pairs: list[tuple[int, str]],
+) -> None:
+    """Pusta lista i powtórzona para są odrzucane przed połączeniem z bazą."""
+    repository = _repository()
+    with patch("app.mysql.connector.connect") as connect:
+        with pytest.raises(ValueError):
+            repository.assign_verification_prompt_versions(pairs, 12)
+    connect.assert_not_called()
+
+
 def test_registry_has_one_row_per_pair_with_assigned_version_or_none() -> None:
     """Jeden wiersz na parę; wersja przypisana albo None (brak przypisania)."""
     cursor = Mock()
     cursor.fetchall.side_effect = [
-        [(1, "Alg/A"), (2, "Alg/B")],
+        [(1, "Alg/A", 1), (2, "Alg/B", None)],
         [(1, "groq", 10, 1, 1, 0), (1, "gemini", 11, 1, 1, 1),
          (2, "groq", 11, 1, 1, 1)],
     ]
@@ -278,6 +351,13 @@ def test_registry_has_one_row_per_pair_with_assigned_version_or_none() -> None:
     assert versions == {
         (1, "groq"): "1.0", (1, "gemini"): "1.1",
         (2, "groq"): "1.1", (2, "gemini"): None,
+    }
+    assert {
+        (row.algorithm_id, row.provider_id): row.prompt_id
+        for row in rows
+    } == {
+        (1, "groq"): 1, (1, "gemini"): 1,
+        (2, "groq"): 1, (2, "gemini"): None,
     }
 
 
@@ -330,16 +410,19 @@ def test_assign_never_touches_historical_ai_decisions() -> None:
     assert "UPDATE verification_prompt_versions" not in sql
 
 
-def test_assignment_route_is_declared_before_generic_prompt_update() -> None:
-    """Przyczyna HTTP 422: stała trasa musi poprzedzać /{prompt_type}/{prompt_id}."""
+def test_assignment_routes_are_declared_before_generic_prompt_update() -> None:
+    """Trasy przypisań muszą poprzedzać /{prompt_type}/{prompt_id}."""
     paths = [
         (route.path, tuple(sorted(route.methods or ())))
         for route in app.app.routes
         if hasattr(route, "methods")
     ]
     specific = paths.index(("/api/prompts/verification/assignments", ("PUT",)))
+    bulk = paths.index(
+        ("/api/prompts/verification/assignments/bulk", ("PUT",))
+    )
     generic = paths.index(("/api/prompts/{prompt_type}/{prompt_id}", ("PUT",)))
-    assert specific < generic
+    assert specific < bulk < generic
     pair_get = paths.index(("/api/prompts/verification/pair-versions", ("GET",)))
     generic_get = paths.index(("/api/prompts/{prompt_type}/{prompt_id}", ("GET",)))
     assert pair_get < generic_get

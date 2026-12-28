@@ -5,7 +5,9 @@
 #include <commctrl.h>
 
 #include <cstdint>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "CandleHistoryClient.h"
@@ -47,7 +49,7 @@ public:
     bool isVisible() const;
 
     /**
-     * Obsługuje przyciski dodawania i zmiany przypisania promptu.
+     * Obsługuje przyciski rejestru promptów i masowego przypisywania wersji.
      * @param controlId Identyfikator kontrolki.
      * @param notificationCode Kod powiadomienia Windows.
      * @return true, jeśli komunikat należał do tego widoku.
@@ -55,9 +57,9 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
-     * Otwiera edycję po kliknięciu ID promptu w tabeli.
+     * Obsługuje kliknięcia w tabeli i zmiany checkboxów par.
      * @param notification Powiadomienie kontrolki listy.
-     * @return true, jeśli powiadomienie należało do tabeli rejestru.
+     * @return true, jeśli powiadomienie zostało obsłużone przez rejestr.
      */
     bool handleNotify(const NMHDR* notification);
 
@@ -95,11 +97,40 @@ private:
     void editSelectedVerificationPrompt();
 
     /**
-     * Otwiera okno wyboru wersji promptu dla zaznaczonej pary algorytm + AI.
-     * Lista zawiera wyłącznie wersje tej pary; po zatwierdzeniu wybrana
-     * wersja jest przypisywana, a tabela odświeżana.
+     * Otwiera wybór wersji dla zaznaczonych par tej samej rodziny promptu.
+     * Po zatwierdzeniu serwer przypisuje ją atomowo wszystkim wskazanym parom.
      */
-    void assignSelectedVersion();
+    void assignSelectedVersions();
+
+    /**
+     * Zaznacza albo odznacza checkboxy wszystkich wierszy widocznej listy.
+     * @param checked true zaznacza wszystkie wiersze, false je odznacza.
+     */
+    void setAllVerificationRowsChecked(bool checked);
+
+    /**
+     * Odczytuje checkboxy listy do zbioru identyfikatorów par.
+     */
+    void synchronizeSelectedVerificationPairs();
+
+    /**
+     * Odświeża licznik zaznaczenia i dostępność przycisku przypisywania.
+     */
+    void updateSelectionStatus();
+
+    /**
+     * Zwraca zaznaczone wiersze w kolejności widocznej na liście.
+     * @return Kopie danych wszystkich zaznaczonych par.
+     */
+    std::vector<VerificationPromptRow> selectedVerificationRows() const;
+
+    /**
+     * Sprawdza, czy wszystkie pary wskazują tę samą rodzinę promptu.
+     * @param rows Wiersze zaznaczonych par.
+     * @return true, gdy każda para ma identyczne, dodatnie ID rodziny.
+     */
+    bool selectedPairsSharePromptFamily(
+        const std::vector<VerificationPromptRow>& rows) const;
 
     /**
      * Tworzy okno modalne i obsługuje jego pętlę komunikatów.
@@ -123,12 +154,18 @@ private:
     HWND addPromptButton_ = nullptr;
     HWND editPromptButton_ = nullptr;
     HWND assignPromptButton_ = nullptr;
+    HWND selectAllButton_ = nullptr;
+    HWND deselectAllButton_ = nullptr;
+    HWND selectionCountLabel_ = nullptr;
     HWND algorithmList_ = nullptr;
     HWND modalWindow_ = nullptr;
     HWND modalText_ = nullptr;
     HWND modalAssignCheck_ = nullptr;
     HWND modalVersionList_ = nullptr;
     std::vector<VerificationPromptVersionChoice> modalChoices_;
+    std::vector<VerificationPromptRow> modalAssignmentRows_;
+    std::set<std::pair<std::uint64_t, std::string>>
+        selectedVerificationPairs_;
     std::string promptType_;
     std::wstring title_;
     std::wstring modalTitle_;
@@ -140,5 +177,6 @@ private:
     bool modalHasBaseVersion_ = false;
     bool modalAssignToPair_ = true;
     bool modalConfirmed_ = false;
+    bool suppressSelectionNotifications_ = false;
     bool visible_ = false;
 };

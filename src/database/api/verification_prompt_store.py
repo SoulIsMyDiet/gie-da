@@ -32,7 +32,8 @@ class PromptVersionRecord:
 class PromptAssignmentRow:
     """Opisuje jeden wiersz widoku: para algorytm + dostawca i jej wersja.
 
-    Pola wersji są puste (None), gdy para nie ma jeszcze przypisania.
+    Pola wersji są puste (None), gdy para nie ma przypisania. Wtedy prompt_id
+    wskazuje domyślną rodzinę algorytmu, jeśli jest dostępna.
     """
 
     algorithm_id: int
@@ -524,7 +525,8 @@ class VerificationPromptStore:
     ) -> list[PromptAssignmentRow]:
         """Buduje widok: jeden wiersz na parę algorytm × dostawca.
 
-        Wiersz zawiera wyłącznie aktualnie przypisaną wersję (albo brak).
+        Wiersz zawiera aktualnie przypisaną wersję albo domyślną rodzinę
+        promptu algorytmu dla pary bez przypisania.
 
         Args:
             cursor: Kursor połączenia MySQL.
@@ -534,7 +536,9 @@ class VerificationPromptStore:
             Wiersze posortowane po algorytmie i dostawcy (kolejność konfiguracji).
         """
         provider_list = list(providers)
-        cursor.execute("SELECT id, name FROM algorithms ORDER BY id")
+        cursor.execute(
+            "SELECT id, name, verification_prompt_id FROM algorithms ORDER BY id"
+        )
         algorithms = cursor.fetchall()
         cursor.execute(
             """
@@ -553,9 +557,18 @@ class VerificationPromptStore:
             for row in cursor.fetchall()
         }
         rows: list[PromptAssignmentRow] = []
-        for algorithm_id, algorithm_name in algorithms:
+        for algorithm_id, algorithm_name, default_prompt_id in algorithms:
             for provider_id, provider_label in provider_list:
                 current = assigned.get((int(algorithm_id), provider_id))
+                prompt_id = (
+                    current[1]
+                    if current is not None
+                    else (
+                        None
+                        if default_prompt_id is None
+                        else int(default_prompt_id)
+                    )
+                )
                 rows.append(
                     PromptAssignmentRow(
                         int(algorithm_id),
@@ -563,7 +576,7 @@ class VerificationPromptStore:
                         provider_id,
                         provider_label,
                         None if current is None else current[0],
-                        None if current is None else current[1],
+                        prompt_id,
                         None if current is None else current[2],
                     )
                 )

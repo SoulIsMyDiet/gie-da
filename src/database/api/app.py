@@ -493,6 +493,20 @@ class VerificationPromptPairAssignmentRequest(BaseModel):
     prompt_version_id: int = Field(ge=1, strict=True)
 
 
+class VerificationPromptPairIdentityRequest(BaseModel):
+    """Wskazuje jedną parę algorytm + dostawca AI bez wersji."""
+
+    algorithm_id: int = Field(ge=1, strict=True)
+    provider_id: str = Field(min_length=1, max_length=64)
+
+
+class VerificationPromptBulkAssignmentRequest(BaseModel):
+    """Wskazuje jedną wersję i wszystkie pary objęte przypisaniem."""
+
+    prompt_version_id: int = Field(ge=1, strict=True)
+    pairs: list[VerificationPromptPairIdentityRequest]
+
+
 class VerificationPromptVersionRequest(BaseModel):
     """Opisuje nową wersję promptu tworzoną na bazie istniejącej."""
 
@@ -6037,6 +6051,63 @@ class MarketDataRepository:
         finally:
             connection.close()
 
+    def assign_verification_prompt_versions(
+        self, pairs: list[tuple[int, str]], version_id: int
+    ) -> int:
+        """Przypisuje jedną wersję wszystkim parom w jednej transakcji.
+
+        Pary są blokowane w stałej kolejności, aby ograniczyć ryzyko zakleszczeń
+        przy równoczesnych operacjach obejmujących częściowo te same pozycje.
+
+        Args:
+            pairs: Identyfikatory algorytmów i dostawców do zmiany.
+            version_id: ID wspólnej wersji promptu.
+
+        Returns:
+            Liczba przypisań zatwierdzonych w transakcji.
+
+        Raises:
+            ValueError: Gdy lista jest pusta, zawiera duplikaty lub
+                nieprawidłowego dostawcę.
+            LookupError: Gdy para albo wersja nie istnieje lub nie pasuje.
+            mysql.connector.Error: Gdy transakcja MySQL się nie powiedzie.
+        """
+        if version_id < 1:
+            raise ValueError("ID wersji promptu musi być dodatnie.")
+        if not pairs:
+            raise ValueError("Zaznacz co najmniej jedną parę algorytm + AI.")
+        if len(set(pairs)) != len(pairs):
+            raise ValueError("Lista par zawiera powtórzone pozycje.")
+
+        ordered_pairs = sorted(pairs)
+        for algorithm_id, provider_id in ordered_pairs:
+            if algorithm_id < 1 or not provider_id:
+                raise ValueError("Dane pary algorytm + AI są nieprawidłowe.")
+        provider_ids = sorted(
+            {provider_id for _, provider_id in ordered_pairs}
+        )
+        for provider_id in provider_ids:
+            self._require_known_provider(provider_id)
+
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                connection.start_transaction()
+                for algorithm_id, provider_id in ordered_pairs:
+                    VerificationPromptStore.assign(
+                        cursor, algorithm_id, provider_id, version_id
+                    )
+                connection.commit()
+                return len(ordered_pairs)
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     def _require_known_provider(self, provider_id: str) -> None:
         """Odrzuca identyfikator, którego nie ma w konfiguracji dostawców.
 
@@ -10290,7 +10361,8 @@ def verification_prompt_registry(request: Request) -> Response:
     Format wiersza (pola zakodowane procentowo, rozdzielone tabulatorem):
     V, id algorytmu, nazwa algorytmu, id dostawcy, nazwa dostawcy,
     id promptu, id wersji, numer wersji, przypisana (1/0).
-    Dla pary bez przypisania pola id promptu, id wersji i numer są puste.
+    Dla pary bez przypisania id promptu oznacza domyślną rodzinę algorytmu,
+    a pola ID wersji i numeru są puste.
     """
     try:
         rows = request.app.state.repository.fetch_verification_prompt_registry()
@@ -10308,7 +10380,7 @@ def verification_prompt_registry(request: Request) -> Response:
             row.algorithm_name,
             row.provider_id,
             row.provider_label,
-            str(row.prompt_id) if assigned else "",
+            "" if row.prompt_id is None else str(row.prompt_id),
             str(row.version_id) if assigned else "",
             str(row.version) if assigned else "",
             "1" if assigned else "0",
@@ -10393,6 +10465,39 @@ def assign_verification_prompt_version(
             detail="Nie udało się zmienić przypisania promptu.",
         ) from error
     return Response(content="ok", media_type="text/plain")
+
+
+@app.put(
+    "/api/prompts/verification/assignments/bulk",
+    response_class=Response,
+)
+def assign_verification_prompt_versions(
+    assignment: VerificationPromptBulkAssignmentRequest,
+    request: Request,
+) -> Response:
+    """Przypisuje jedną wersję promptu wskazanym parom atomowo."""
+    try:
+        updated_count = (
+            request.app.state.repository.assign_verification_prompt_versions(
+                [
+                    (pair.algorithm_id, pair.provider_id)
+                    for pair in assignment.pairs
+                ],
+                assignment.prompt_version_id,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się atomowo zmienić przypisań promptów.",
+        ) from error
+    return Response(
+        content=str(updated_count), media_type="text/plain"
+    )
 
 
 @app.get(

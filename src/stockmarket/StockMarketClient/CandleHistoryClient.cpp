@@ -2860,10 +2860,13 @@ bool CandleHistoryClient::fetchPromptRegistry(
             };
             // Pusta wersja oznacza parę bez przypisania ("Brak przypisania").
             row.assigned = activeText == "1";
+            const bool validPromptFamily = promptIdText.empty() ||
+                parseId(promptIdText, row.promptId);
             if (!parseId(algorithmIdText, row.algorithmId) ||
                 row.providerId.empty() ||
+                !validPromptFamily ||
                 (row.assigned &&
-                 (!parseId(promptIdText, row.promptId) ||
+                 (row.promptId == 0 ||
                   !parseId(versionIdText, row.versionId) ||
                   row.version.empty()))) {
                 error = "Lokalne API zwróciło nieprawidłowe ID w rejestrze.";
@@ -3119,6 +3122,53 @@ bool CandleHistoryClient::assignVerificationPromptVersion(
     }
     if (response != "ok") {
         error = "Lokalne API nie potwierdziło zmiany przypisania promptu.";
+        return false;
+    }
+    return true;
+}
+
+bool CandleHistoryClient::assignVerificationPromptVersions(
+    const std::vector<VerificationPromptRow>& rows,
+    std::uint64_t versionId,
+    std::uint64_t& updatedCount,
+    std::string& error) {
+    updatedCount = 0;
+    if (rows.empty() || versionId == 0) {
+        error = "Zaznacz pary i wybierz dodatnie ID wersji promptu.";
+        return false;
+    }
+
+    std::string requestBody =
+        "{\"prompt_version_id\":" + std::to_string(versionId) +
+        ",\"pairs\":[";
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        const VerificationPromptRow& row = rows[index];
+        if (row.algorithmId == 0 || row.providerId.empty()) {
+            error = "Zaznaczona para algorytm + dostawca jest nieprawidłowa.";
+            return false;
+        }
+        if (index > 0) {
+            requestBody.push_back(',');
+        }
+        requestBody += "{\"algorithm_id\":" +
+            std::to_string(row.algorithmId) + ",\"provider_id\":";
+        appendJsonString(requestBody, row.providerId);
+        requestBody.push_back('}');
+    }
+    requestBody += "]}";
+
+    std::string response;
+    if (!sendApiRequest(
+            L"/api/prompts/verification/assignments/bulk", requestBody, 200,
+            response, error, nullptr, false, true, L"PUT")) {
+        return false;
+    }
+    const auto result = std::from_chars(
+        response.data(), response.data() + response.size(), updatedCount);
+    if (result.ec != std::errc{} ||
+        result.ptr != response.data() + response.size() ||
+        updatedCount != rows.size()) {
+        error = "Lokalne API nie potwierdziło wszystkich przypisań.";
         return false;
     }
     return true;
