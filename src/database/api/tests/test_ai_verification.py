@@ -96,6 +96,53 @@ def _history(count: int = 200) -> list[dict[str, object]]:
     return history
 
 
+def test_signal_verification_trigger_uses_matching_algorithm_collation() -> None:
+    """Chroni zapis sygnału przed konfliktem kolacji w wyzwalaczu MySQL."""
+    cursor = Mock()
+    cursor.fetchone.return_value = ("calculation_start_utc",)
+
+    with (
+        patch.object(
+            market_data_api.MarketDataRepository,
+            "_migrate_ai_decisions_prompt_id",
+        ),
+        patch.object(
+            market_data_api.MarketDataRepository,
+            "_migrate_ai_decisions_prompt_version_id",
+        ),
+        patch.object(
+            market_data_api.transaction_variant_repository,
+            "ensure_schema",
+        ),
+        patch.object(
+            market_data_api.MarketDataRepository,
+            "_migrate_transactions_verifier_schema",
+        ),
+        patch.object(
+            market_data_api.MarketDataRepository,
+            "_migrate_ai_verification_metadata",
+        ),
+        patch.object(
+            market_data_api.MarketDataRepository,
+            "_migrate_ai_verification_attempt_diagnostics",
+        ),
+    ):
+        market_data_api.MarketDataRepository._initialize_ai_verification_schema(
+            cursor
+        )
+
+    trigger_statement = next(
+        execution.args[0]
+        for execution in cursor.execute.call_args_list
+        if execution.args[0].lstrip().startswith("CREATE TRIGGER")
+    )
+    normalized_statement = " ".join(trigger_statement.split())
+    assert (
+        "signal_algorithm.name = NEW.algorithm_name "
+        "COLLATE utf8mb4_unicode_ci"
+    ) in normalized_statement
+
+
 class _MemoryCursor:
     """Imituje identyfikatory INSERT bez połączenia z bazą MySQL."""
 

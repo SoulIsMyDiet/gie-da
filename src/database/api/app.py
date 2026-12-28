@@ -3158,7 +3158,8 @@ class MarketDataRepository:
                     AND NOT EXISTS (
                         SELECT 1
                         FROM algorithms AS signal_algorithm
-                        WHERE signal_algorithm.name = NEW.algorithm_name
+                        WHERE signal_algorithm.name =
+                            NEW.algorithm_name COLLATE utf8mb4_unicode_ci
                             AND signal_algorithm.ai_verification_enabled = FALSE
                     ) THEN
                     INSERT IGNORE INTO ai_verification_jobs (signal_id)
