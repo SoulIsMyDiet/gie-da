@@ -3499,13 +3499,32 @@ bool CandleHistoryClient::fetchTransactionReportPage(
     receivedReport.hasNextPage = hasNextPageText == "1";
     receivedReport.pageCount = pageCount;
     receivedReport.rows.reserve(rowCount);
+    const bool hasSpreadColumn =
+        std::find(columns.begin(), columns.end(), "spread") != columns.end();
+    if (hasSpreadColumn) {
+        receivedReport.spreadSources.reserve(rowCount);
+    }
     for (std::size_t index = 0; index < rowCount; ++index) {
         std::string_view rowText;
         std::vector<std::string> row;
         if (!readLine(rowText) ||
-            !parseEncodedTsvRow(rowText, columns.size(), row)) {
+            !parseEncodedTsvRow(
+                rowText, columns.size() + (hasSpreadColumn ? 1 : 0), row)) {
             error = "Lokalne API zwróciło nieprawidłowy wiersz raportu.";
             return false;
+        }
+        if (hasSpreadColumn) {
+            const std::string& source = row.back();
+            if (
+                source != "transactions" &&
+                source != "signal_potential" &&
+                source != "missing") {
+                error =
+                    "Lokalne API zwróciło nieprawidłowe źródło spreadu.";
+                return false;
+            }
+            receivedReport.spreadSources.push_back(source);
+            row.pop_back();
         }
         receivedReport.rows.push_back(std::move(row));
     }

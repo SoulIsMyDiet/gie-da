@@ -297,6 +297,28 @@ TRANSACTION_REPORT_COLUMNS = {
     },
 }
 
+# Backend: tabela Transakcje łączy spready, a pozostałe raporty zachowują
+# osobne surowe pola average_spread i true_spread.
+TRANSACTION_PAGE_COLUMNS = {
+    column_name: definition
+    for column_name, definition in TRANSACTION_REPORT_COLUMNS.items()
+    if column_name not in {"average_spread", "true_spread"}
+}
+TRANSACTION_PAGE_COLUMNS["spread"] = {
+    "expression": "COALESCE(t.true_spread, p.average_spread)",
+    "summary": "AVG",
+    "weight": 4,
+    "filter": "exact",
+}
+# Backend: klient odróżnia źródła bez dodawania widocznej kolumny.
+TRANSACTION_SPREAD_SOURCE_EXPRESSION = """
+    CASE
+        WHEN t.true_spread IS NOT NULL THEN 'transactions'
+        WHEN p.average_spread IS NOT NULL THEN 'signal_potential'
+        ELSE 'missing'
+    END
+"""
+
 TRANSACTION_REPORT_STATIC_OPTIONS = {
     "signal_era": [
         ("new", "Nowe"),
@@ -6424,14 +6446,16 @@ class MarketDataRepository:
             wartość sygnału (20 min) nie została jeszcze wyliczona (NULL);
             zero jest prawidłową, wyliczoną wartością i zostaje pokazane.
         :param variant: Wariant TP/SL, z którego pochodzą wartości zależne od TP/SL.
-        :return: Wiersze, podsumowanie, informacja o kolejnej stronie i liczba stron.
+        :return: Wiersze, podsumowanie, informacja o kolejnej stronie i liczba
+            stron. Gdy wybrano kolumnę spread, każdy wiersz ma na końcu
+            wewnętrzne pole źródła używane przez klienta do podpowiedzi.
         :raises ValueError: Gdy filtr zawiera nieprawidłowy zakres.
         :raises mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
         """
         page_size = 10
         end_exclusive = end_date + timedelta(days=1)
         selected_definitions = [
-            dict(TRANSACTION_REPORT_COLUMNS[column_name])
+            dict(TRANSACTION_PAGE_COLUMNS[column_name])
             for column_name in columns
         ]
         for column_name, definition in zip(columns, selected_definitions):
@@ -6464,13 +6488,14 @@ class MarketDataRepository:
         filter_conditions, filter_values = (
             build_transaction_filter_conditions(
                 filters_without_reasons,
-                column_definitions=TRANSACTION_REPORT_COLUMNS,
+                column_definitions=TRANSACTION_PAGE_COLUMNS,
                 static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
                 expression_for=_transaction_report_expression,
                 legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
             )
         )
         has_selected_reason_column = "ai_decision_reason_msg" in columns
+        has_selected_spread_column = "spread" in columns
         needs_reason_catalog = (
             has_selected_reason_column
             or bool(filters.get("ai_decision_reason_msg"))
@@ -6502,7 +6527,7 @@ class MarketDataRepository:
                             "ai_decision_reason_msg":
                                 filters.get("ai_decision_reason_msg", [])
                         },
-                        column_definitions=TRANSACTION_REPORT_COLUMNS,
+                        column_definitions=TRANSACTION_PAGE_COLUMNS,
                         static_options=TRANSACTION_REPORT_STATIC_OPTIONS,
                         expression_for=_transaction_report_expression,
                         legacy_signal_max_id=LEGACY_SIGNAL_MAX_ID,
@@ -6523,6 +6548,10 @@ class MarketDataRepository:
                 if has_selected_reason_column:
                     selected_expressions += (
                         ", pv.major_version, pv.minor_version"
+                    )
+                if has_selected_spread_column:
+                    selected_expressions += (
+                        f", {TRANSACTION_SPREAD_SOURCE_EXPRESSION}"
                     )
                 cursor.execute(
                     f"""
@@ -6557,6 +6586,15 @@ class MarketDataRepository:
                                 row[column_index],
                                 reason_symbols=reason_symbols,
                                 prompt_version=prompt_version,
+                            )
+                        )
+                    if has_selected_spread_column:
+                        source_index = len(columns) + (
+                            2 if has_selected_reason_column else 0
+                        )
+                        formatted_row.append(
+                            _format_transaction_report_value(
+                                row[source_index]
                             )
                         )
                     rows.append(formatted_row)
@@ -10788,7 +10826,7 @@ def transaction_report_options(request: Request) -> Response:
             TRANSACTION_REPORT_STATIC_OPTIONS.get(column_name, [])
         )
         for column_name in (
-            *TRANSACTION_REPORT_COLUMNS,
+            *TRANSACTION_PAGE_COLUMNS,
             "signal_era",
         )
     }
@@ -10859,14 +10897,14 @@ def filtered_transaction_report(
             status_code=422,
             detail="Raport nie może zawierać powtórzonych kolumn.",
         )
-    unknown_columns = set(report.columns) - set(TRANSACTION_REPORT_COLUMNS)
+    unknown_columns = set(report.columns) - set(TRANSACTION_PAGE_COLUMNS)
     if unknown_columns:
         raise HTTPException(
             status_code=422,
             detail="Raport zawiera nieobsługiwane kolumny.",
         )
     selected_weight = sum(
-        TRANSACTION_REPORT_COLUMNS[column_name]["weight"]
+        TRANSACTION_PAGE_COLUMNS[column_name]["weight"]
         for column_name in report.columns
     )
     if selected_weight > 32:

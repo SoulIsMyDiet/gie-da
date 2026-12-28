@@ -123,9 +123,13 @@ a argumenty AI zajmują 1 jednostkę. Przyciski średniego salda dodają wartoś
 zapisane w `signal_potention`, a przycisk salda minuty odczytuje odpowiednie
 `saldoNcan` dla wskazanej świecy 1–60. Data utworzenia jest prezentowana jako
 `DD.MM.RR HH:MM`; dane i ich strefa czasowa w bazie nie są zmieniane.
-Paginacja raportów pokazuje bieżącą i łączną liczbę stron. Kolumna
-`signal_potention.average_spread` nie jest podsumowywana, a
-`transactions.true_spread` ma wiersz podsumowania ze średnią.
+Paginacja raportów pokazuje bieżącą i łączną liczbę stron. Przycisk „Spread”
+pokazuje `transactions.true_spread`, jeśli wartość nie jest `NULL`; w
+przeciwnym razie używa `signal_potention.average_spread` powiązanego przez
+`signal_id`. Zero jest prawidłową wartością i nie uruchamia fallbacku. Gdy
+brakuje obu wartości, komórka pozostaje pusta. Podpowiedź komórki wskazuje
+źródło spreadu, a podsumowanie liczy średnią wartości po zastosowaniu tej
+kolejności źródeł. Eksport raportu zachowuje osobne surowe pola spreadu.
 Kolumna „TP / SL / TP-SL” (`tp_sl_distance`) to jedna pozycja z trzema
 odległościami liczonymi z `open_price`, `take_profit_price` i
 `stop_loss_price`: |wejście−TP|, |wejście−SL| i |TP−SL|. Jednostkę wyznacza

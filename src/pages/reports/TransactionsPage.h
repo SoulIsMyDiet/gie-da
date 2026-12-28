@@ -222,8 +222,10 @@ private:
     std::vector<bool> filterSelected_;
     std::vector<std::vector<std::string>> filterOptionValues_;
     std::vector<std::vector<std::string>> selectedFilterValues_;
+    mutable std::vector<std::wstring> spreadTooltipTexts_;
     std::map<std::string, std::vector<TransactionReportFilterOption>>
         filterOptions_;
+    HWND spreadTooltip_ = nullptr;
     bool filterOptionsLoaded_ = false;
     bool visible_ = false;
     bool generated_ = false;

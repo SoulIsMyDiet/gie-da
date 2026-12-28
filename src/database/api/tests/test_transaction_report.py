@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
@@ -776,15 +777,15 @@ def test_repository_filters_transactions_and_summarizes_all_matches() -> None:
     connection.close.assert_called_once()
 
 
-def test_report_returns_both_spreads_and_averages_only_true_spread() -> None:
-    """Nie podsumowuje stałego spreadu, ale liczy średnią spreadu transakcji."""
+def test_report_returns_unified_spread_and_averages_selected_source() -> None:
+    """Pokazuje spread transakcji i dołącza źródło dla podpowiedzi UI."""
     repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
     repository.database_settings = {}
     connection = Mock()
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [
-        (Decimal("0.00100"), Decimal("0.00200"), 1)
+        (Decimal("0.00200"), "transactions", 1)
     ]
     cursor.fetchone.return_value = (Decimal("0.00300"),)
 
@@ -794,23 +795,135 @@ def test_report_returns_both_spreads_and_averages_only_true_spread() -> None:
                 date(2026, 11, 1),
                 date(2026, 11, 2),
                 0,
-                ["average_spread", "true_spread"],
+                ["spread"],
                 {},
             )
         )
 
     data_query, data_values = cursor.execute.call_args_list[0].args
     summary_query, summary_values = cursor.execute.call_args_list[1].args
-    assert "SELECT p.average_spread, t.true_spread" in data_query
-    assert "AVG(t.true_spread)" in summary_query
-    assert "AVG(p.average_spread)" not in summary_query
+    assert "COALESCE(t.true_spread, p.average_spread)" in data_query
+    assert "THEN 'transactions'" in data_query
+    assert "THEN 'signal_potential'" in data_query
+    assert "AVG(COALESCE(t.true_spread, p.average_spread))" in summary_query
     assert data_values == (date(2026, 11, 1), date(2026, 11, 3), 11, 0)
     assert summary_values == data_values[:-2]
-    assert rows == [["0.00100", "0.00200"]]
-    assert summary == ["", "Średnia: 0.00300", "", "", ""]
+    assert rows == [["0.00200", "transactions"]]
+    assert summary == ["Średnia: 0.00300", "", "", ""]
     assert not has_next_page
     assert page_count == 1
     connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("transaction_spread", "potential_spread", "resolved", "source"),
+    [
+        (Decimal("0.10"), Decimal("0.20"), Decimal("0.10"), "transactions"),
+        (Decimal("0.10"), None, Decimal("0.10"), "transactions"),
+        (None, Decimal("0.20"), Decimal("0.20"), "signal_potential"),
+        (None, None, None, "missing"),
+        (Decimal("0.30"), Decimal("0.20"), Decimal("0.30"), "transactions"),
+        (Decimal("0"), Decimal("0.20"), Decimal("0"), "transactions"),
+        (None, Decimal("0"), Decimal("0"), "signal_potential"),
+    ],
+)
+def test_report_spread_source_handles_null_zero_and_priority(
+    transaction_spread: Decimal | None,
+    potential_spread: Decimal | None,
+    resolved: Decimal | None,
+    source: str,
+) -> None:
+    """Zachowuje priorytet źródeł i nie utożsamia zera z NULL."""
+    sql_connection = sqlite3.connect(":memory:")
+    try:
+        sql_cursor = sql_connection.cursor()
+        sql_cursor.execute(
+            f"""
+            SELECT
+                {app.TRANSACTION_PAGE_COLUMNS["spread"]["expression"]},
+                {app.TRANSACTION_SPREAD_SOURCE_EXPRESSION}
+            FROM (SELECT ? AS true_spread) AS t
+            CROSS JOIN (SELECT ? AS average_spread) AS p
+            """,
+            (
+                None if transaction_spread is None else str(transaction_spread),
+                None if potential_spread is None else str(potential_spread),
+            ),
+        )
+        database_value, database_source = sql_cursor.fetchone()
+    finally:
+        sql_connection.close()
+    database_value = (
+        None if database_value is None else Decimal(str(database_value))
+    )
+    assert database_value == resolved
+    assert database_source == source
+
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [(database_value, database_source, 1)]
+    cursor.fetchone.return_value = (database_value,)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, _summary, _has_next_page, _page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                0,
+                ["spread"],
+                {},
+            )
+        )
+
+    data_query = cursor.execute.call_args_list[0].args[0]
+    assert "COALESCE(t.true_spread, p.average_spread)" in data_query
+    assert "LEFT JOIN signal_potention AS p ON p.signal_id = s.id" in data_query
+    assert rows == [
+        ["" if database_value is None else str(database_value), database_source]
+    ]
+
+
+def test_report_spread_filter_uses_fallback_and_keeps_stable_pagination() -> None:
+    """Filtruje po wartości końcowej i zachowuje kolejność oraz paginację."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = [
+        (Decimal("0.20"), "signal_potential", 21)
+    ] * 11
+    cursor.fetchone.return_value = (Decimal("0.20"),)
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        rows, _summary, has_next_page, page_count = (
+            repository.fetch_transaction_report_page(
+                date(2026, 11, 1),
+                date(2026, 11, 2),
+                1,
+                ["spread"],
+                {"spread": ["0.20"]},
+            )
+        )
+
+    data_query, data_values = cursor.execute.call_args_list[0].args
+    assert "COALESCE(t.true_spread, p.average_spread) IN (%s)" in data_query
+    assert "ORDER BY s.`datetime` DESC, s.id DESC, t.id DESC" in data_query
+    assert "LIMIT %s OFFSET %s" in data_query
+    assert data_values == (
+        date(2026, 11, 1),
+        date(2026, 11, 3),
+        "0.20",
+        11,
+        10,
+    )
+    assert len(cursor.execute.call_args_list) == 2
+    assert rows == [["0.20", "signal_potential"]] * 10
+    assert has_next_page
+    assert page_count == 3
 
 
 def test_report_averages_new_windows_and_sums_selected_candle_balance() -> None:
@@ -1315,8 +1428,8 @@ def test_report_endpoint_accepts_signal_era_without_a_display_column() -> None:
         ["average_saldo_20_minutes"],
         ["average_saldo_60_minutes"],
         ["average_saldo_20_minutes", "average_saldo_60_minutes"],
-        ["average_saldo_20_minutes", "average_spread"],
-        ["average_saldo_60_minutes", "true_spread"],
+        ["average_saldo_20_minutes", "spread"],
+        ["average_saldo_60_minutes", "spread"],
     ],
 )
 def test_report_endpoint_accepts_average_balance_column_combinations(
@@ -1358,6 +1471,38 @@ def test_report_endpoint_accepts_average_balance_column_combinations(
     )
 
 
+def test_transaction_page_exposes_one_spread_key_and_rejects_old_keys() -> None:
+    """Tabela używa jednego klucza Spread, nie starych dwóch kolumn."""
+    assert "spread" in app.TRANSACTION_PAGE_COLUMNS
+    assert "average_spread" not in app.TRANSACTION_PAGE_COLUMNS
+    assert "true_spread" not in app.TRANSACTION_PAGE_COLUMNS
+    assert "average_spread" in app.TRANSACTION_REPORT_COLUMNS
+    assert "true_spread" in app.TRANSACTION_REPORT_COLUMNS
+
+
+def test_filtered_report_transmits_spread_source_as_hidden_metadata() -> None:
+    """Dołącza źródło do protokołu, nie tworząc widocznej kolumny."""
+    repository = Mock()
+    repository.fetch_transaction_report_page.return_value = (
+        [["0.20", "signal_potential"]],
+        ["", "", "", ""],
+        False,
+        1,
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(repository=repository))
+    )
+    report = app.TransactionReportRequest(columns=["spread"])
+
+    response = app.filtered_transaction_report(
+        request, report, date(2026, 11, 1), date(2026, 11, 2), page=0
+    )
+
+    response_lines = response.body.decode("utf-8").splitlines()
+    assert response_lines[3] == "0.20\tsignal_potential"
+    assert len(response_lines[3].split("\t")) == 2
+
+
 @pytest.mark.parametrize(
     "columns",
     [
@@ -1388,7 +1533,7 @@ def test_report_summary_length_matches_the_cpp_client_contract(
     cursor = Mock()
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = []
-    definitions = [app.TRANSACTION_REPORT_COLUMNS[name] for name in columns]
+    definitions = [app.TRANSACTION_PAGE_COLUMNS[name] for name in columns]
     extra_sums = sum(1 for d in definitions if d.get("additional_summary"))
     aggregate_count = (
         sum(1 for d in definitions if d["summary"] is not None)

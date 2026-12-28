@@ -32,6 +32,8 @@ constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr int latestTransactionsButtonId = 1552;
 constexpr int reportGeneratorButtonId = 1553;
 constexpr int variantSelectorId = 1710;
+constexpr int spreadTooltipFirstId = 1800;
+constexpr std::size_t spreadTooltipRowCount = 10;
 constexpr int variantControlFontHeight = 10;
 constexpr int variantLabelBaseWidth = 72;
 constexpr int variantSelectorMinWidth = 64;
@@ -107,7 +109,7 @@ constexpr COLORREF defaultSummaryColor = RGB(139, 69, 19);
 constexpr COLORREF signalIdLinkColor = RGB(0, 0, 255);
 
 // Front
-const std::array<ReportColumnDefinition, 31> reportColumns{{
+const std::array<ReportColumnDefinition, 30> reportColumns{{
     {"product", L"Instrument", 2, true},
     {"algorithm_name", L"Algorytm", 4, true},
     {"signal_status", L"Status sygnału", 2, false},
@@ -132,8 +134,7 @@ const std::array<ReportColumnDefinition, 31> reportColumns{{
     {"transaction_status", L"Status transakcji", 2, false},
     {"signal_id", L"ID sygnału", 2, false, false},
     {"transaction_id", L"ID transakcji", 2, false, false},
-    {"average_spread", L"Spread stały", 4, false, false},
-    {"true_spread", L"Spread rzeczywisty", 4, false, false},
+    {"spread", L"Spread", 4, false, false},
     {averageSaldo20ColumnKey, L"Średnie saldo 20 min", 4, false, false},
     {averageSaldo60ColumnKey, L"Średnie saldo 60 min", 4, false, false},
     {averageSaldo20ValueColumnKey,
@@ -382,9 +383,12 @@ int calculateTableTop(
 } // namespace
 
 /**
- * Zwalnia czcionki przypisane kontrolkom widoku transakcji.
+ * Zwalnia czcionki i podpowiedzi utworzone dla widoku transakcji.
  */
 TransactionsPage::~TransactionsPage() {
+    if (spreadTooltip_ != nullptr) {
+        DestroyWindow(spreadTooltip_);
+    }
     if (controlFont_ != nullptr) {
         DeleteObject(controlFont_);
     }
@@ -419,6 +423,36 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
     commonControls.dwICC = ICC_DATE_CLASSES | ICC_WIN95_CLASSES;
     if (!InitCommonControlsEx(&commonControls)) {
         return false;
+    }
+
+    spreadTooltip_ = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        parent_, nullptr, instance, nullptr);
+    if (spreadTooltip_ == nullptr) {
+        ErrorLogger::error(
+            "Nie udało się utworzyć podpowiedzi źródła spreadu.");
+        return false;
+    }
+    spreadTooltipTexts_.resize(spreadTooltipRowCount);
+    for (std::size_t rowIndex = 0;
+         rowIndex < spreadTooltipRowCount; ++rowIndex) {
+        TOOLINFOW toolInfo{};
+        toolInfo.cbSize = sizeof(toolInfo);
+        toolInfo.uFlags = TTF_SUBCLASS;
+        toolInfo.hwnd = parent_;
+        toolInfo.uId = static_cast<UINT_PTR>(
+            spreadTooltipFirstId + static_cast<int>(rowIndex));
+        toolInfo.rect = RECT{0, 0, 1, 1};
+        toolInfo.lpszText = const_cast<LPWSTR>(L"");
+        if (!SendMessageW(
+                spreadTooltip_, TTM_ADDTOOLW, 0,
+                reinterpret_cast<LPARAM>(&toolInfo))) {
+            ErrorLogger::error(
+                "Nie udało się zarejestrować podpowiedzi źródła spreadu.");
+            return false;
+        }
     }
 
     fromDateLabel_ = CreateWindowExW(
@@ -640,6 +674,9 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
  */
 void TransactionsPage::open() {
     visible_ = true;
+    if (spreadTooltip_ != nullptr) {
+        SendMessageW(spreadTooltip_, TTM_ACTIVATE, TRUE, 0);
+    }
     selectedCandleMinuteInputVisible_ = false;
     std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
     filterOptionsLoaded_ = false;
@@ -659,6 +696,10 @@ void TransactionsPage::open() {
  */
 void TransactionsPage::close() {
     visible_ = false;
+    if (spreadTooltip_ != nullptr) {
+        SendMessageW(spreadTooltip_, TTM_POP, 0, 0);
+        SendMessageW(spreadTooltip_, TTM_ACTIVATE, FALSE, 0);
+    }
     selectedCandleMinuteInputVisible_ = false;
     std::fill(openFilterLists_.begin(), openFilterLists_.end(), false);
     filterOptionsLoaded_ = false;
@@ -1385,6 +1426,14 @@ void TransactionsPage::positionControls() {
  * @param clientArea Obszar dostępny dla widoku.
  */
 void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
+    if (spreadTooltip_ != nullptr) {
+        const bool showReport = generated_ && status_.empty();
+        SendMessageW(spreadTooltip_, TTM_ACTIVATE, showReport, 0);
+        if (!showReport) {
+            SendMessageW(spreadTooltip_, TTM_POP, 0, 0);
+        }
+    }
+
     RECT tableArea = clientArea;
     tableArea.top += calculateTableTop(parent_, openFilterLists_);
     tableArea.bottom = std::max(
@@ -1773,6 +1822,69 @@ void TransactionsPage::draw(HDC deviceContext, RECT& clientArea) const {
     }
 
     const LONG firstDataRowTop = tableArea.top + rowHeight;
+    // Front: źródło pozostaje w podpowiedzi, bez dodatkowej kolumny tabeli.
+    if (spreadTooltip_ != nullptr) {
+        std::size_t spreadVisibleIndex = visibleIndexes.size();
+        for (std::size_t visibleIndex = 0;
+             visibleIndex < visibleIndexes.size(); ++visibleIndex) {
+            if (
+                appliedColumns_[visibleIndexes[visibleIndex]] == "spread") {
+                spreadVisibleIndex = visibleIndex;
+                break;
+            }
+        }
+        LONG spreadColumnLeft = tableArea.left;
+        for (std::size_t index = 0;
+             index < spreadVisibleIndex; ++index) {
+            spreadColumnLeft += columnWidths[index];
+        }
+        const bool spreadIsVisible =
+            spreadVisibleIndex < visibleIndexes.size();
+        for (std::size_t rowIndex = 0;
+             rowIndex < spreadTooltipRowCount; ++rowIndex) {
+            std::wstring& tooltipText = spreadTooltipTexts_[rowIndex];
+            tooltipText.clear();
+            if (
+                spreadIsVisible &&
+                rowIndex < report_.spreadSources.size()) {
+                const std::string& source =
+                    report_.spreadSources[rowIndex];
+                if (source == "transactions") {
+                    tooltipText =
+                        L"Transactions – spread rzeczywisty";
+                } else if (source == "signal_potential") {
+                    tooltipText =
+                        L"Signal Potential – wartość użyta jako fallback";
+                } else if (source == "missing") {
+                    tooltipText = L"Brak danych";
+                }
+            }
+
+            TOOLINFOW toolInfo{};
+            toolInfo.cbSize = sizeof(toolInfo);
+            toolInfo.uFlags = TTF_SUBCLASS;
+            toolInfo.hwnd = parent_;
+            toolInfo.uId = static_cast<UINT_PTR>(
+                spreadTooltipFirstId + static_cast<int>(rowIndex));
+            toolInfo.rect = spreadIsVisible
+                ? RECT{
+                      spreadColumnLeft,
+                      firstDataRowTop +
+                          static_cast<LONG>(rowIndex) * rowHeight,
+                      spreadColumnLeft + columnWidths[spreadVisibleIndex],
+                      firstDataRowTop +
+                          static_cast<LONG>(rowIndex + 1) * rowHeight}
+                : RECT{0, 0, 0, 0};
+            toolInfo.lpszText =
+                const_cast<LPWSTR>(tooltipText.c_str());
+            SendMessageW(
+                spreadTooltip_, TTM_UPDATETIPTEXTW, 0,
+                reinterpret_cast<LPARAM>(&toolInfo));
+            SendMessageW(
+                spreadTooltip_, TTM_NEWTOOLRECTW, 0,
+                reinterpret_cast<LPARAM>(&toolInfo));
+        }
+    }
     if (report_.rows.empty()) {
         RECT emptyBounds{
             tableArea.left + padding, firstDataRowTop,

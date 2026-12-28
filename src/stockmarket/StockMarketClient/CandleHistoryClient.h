@@ -135,6 +135,8 @@ struct TransactionReportPage {
     bool hasNextPage = false;
     std::size_t pageCount = 1;
     std::vector<std::vector<std::string>> rows;
+    // Źródło spreadu każdego wiersza, gdy wybrano kolumnę Spread.
+    std::vector<std::string> spreadSources;
     std::vector<std::string> summary;
     std::string signalStatusSummary;
     std::string signalStatus60Summary;
