@@ -20,6 +20,8 @@ import app  # noqa: E402
 from prompt_templates import (  # noqa: E402
     INITIAL_SIGNAL_REVIEW_PROMPT,
     TP_SL_ABSOLUTE_PRICE_CLARIFICATION,
+    VERIFICATION_PROMPT_V13,
+    VERIFICATION_REASON_SYMBOLS,
 )
 from prompt_versioning import PromptVersion  # noqa: E402
 from verification_prompt_store import (  # noqa: E402
@@ -460,6 +462,78 @@ def test_tp_sl_clarification_is_added_without_changing_prompt_body() -> None:
         remainder
     ) >= len(INITIAL_SIGNAL_REVIEW_PROMPT) - 4
     assert "bezwzględne poziomy cenowe" in TP_SL_ABSOLUTE_PRICE_CLARIFICATION
+
+
+def test_v13_prompt_contains_all_reason_codes_and_response_shape() -> None:
+    """Prompt 1.3 zawiera katalog opisów oraz wymagany kształt odpowiedzi JSON."""
+    symbols = [symbol for symbol, _description in VERIFICATION_REASON_SYMBOLS]
+
+    assert len(symbols) == 60
+    assert len(symbols) == len(set(symbols))
+    for symbol, description in VERIFICATION_REASON_SYMBOLS:
+        assert f"- {symbol}: {description}" in VERIFICATION_PROMPT_V13
+    assert (
+        '{"aggressive":{"transaction":"","open_price":0,"take_profit":0,'
+        '"stop_loss":0,"pts":0,"decision":"","reason_msg":""},'
+        '"moderate":{"transaction":"","open_price":0,"take_profit":0,'
+        '"stop_loss":0,"pts":0,"decision":"","reason_msg":""}}'
+    ) in VERIFICATION_PROMPT_V13
+
+
+def test_reason_symbol_table_is_created_and_seeded_idempotently() -> None:
+    """Tabela kodów reason_msg dostaje wpisy z katalogu wersji 1.3."""
+    cursor = Mock()
+
+    VerificationPromptStore._initialize_reason_symbol_table(cursor)
+
+    assert "CREATE TABLE IF NOT EXISTS verification_reason_symbols" in (
+        _statements(cursor)[0]
+    )
+    cursor.executemany.assert_called_once()
+    insert_query, symbols = cursor.executemany.call_args.args
+    assert "INSERT IGNORE INTO verification_reason_symbols" in insert_query
+    assert symbols == VERIFICATION_REASON_SYMBOLS
+
+
+def test_v13_prompt_is_inserted_without_changing_assignments() -> None:
+    """Nowa wersja 1.3 jest zapisywana, ale nie jest automatycznie przypisywana."""
+    cursor = Mock()
+    cursor.lastrowid = 101
+    cursor.fetchone.side_effect = [None, (1,), (3,)]
+
+    VerificationPromptStore._ensure_v13_prompt_version(cursor)
+
+    insert = next(
+        call
+        for call in cursor.execute.call_args_list
+        if "INSERT INTO verification_prompt_versions" in call.args[0]
+    )
+    assert insert.args[1][2:4] == (1, 3)
+    assert insert.args[1][4] == VERIFICATION_PROMPT_V13
+    assert not any(
+        "verification_prompt_assignments" in str(call.args[0])
+        for call in cursor.execute.call_args_list
+    )
+
+
+def test_v13_prompt_seed_is_idempotent() -> None:
+    """Ponowna inicjalizacja nie dodaje drugiego rekordu wersji 1.3."""
+    cursor = Mock()
+    cursor.fetchone.return_value = (101,)
+
+    VerificationPromptStore._ensure_v13_prompt_version(cursor)
+
+    assert len(cursor.execute.call_args_list) == 1
+    assert "INSERT" not in cursor.execute.call_args.args[0]
+
+
+def test_v13_prompt_seed_requires_base_version() -> None:
+    """Brak wersji bazowej 1.0 jest jawnie zgłaszany zamiast pominięcia migracji."""
+    cursor = Mock()
+    cursor.fetchone.side_effect = [None, None]
+
+    with pytest.raises(RuntimeError, match="bazowej wersji 1.0"):
+        VerificationPromptStore._ensure_v13_prompt_version(cursor)
 
 
 def _fix_cursor(

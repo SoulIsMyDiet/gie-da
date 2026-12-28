@@ -6,7 +6,11 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-from prompt_templates import TP_SL_ABSOLUTE_PRICE_CLARIFICATION
+from prompt_templates import (
+    TP_SL_ABSOLUTE_PRICE_CLARIFICATION,
+    VERIFICATION_PROMPT_V13,
+    VERIFICATION_REASON_SYMBOLS,
+)
 from prompt_versioning import PromptVersion, VersionBump
 
 LOGGER = logging.getLogger("gieda.verification_prompts")
@@ -15,6 +19,8 @@ LOGGER = logging.getLogger("gieda.verification_prompts")
 TP_SL_FIX_ALGORITHM_NAME = "Grok-45/USDMXNStrategyV1"
 TP_SL_FIX_PROVIDER_ID = "openrouter"
 TP_SL_FIX_VERSION = PromptVersion(1, 1)
+PROMPT_V13_FAMILY_ID = 1
+PROMPT_V13_VERSION = PromptVersion(1, 3)
 _PARAMETERS_SECTION_END = "nie z arbitralnych wartości."
 _PROFILES_SECTION_HEADER = "\n\nDWA NIEZALEŻNE PROFILE"
 
@@ -104,6 +110,90 @@ class VerificationPromptStore:
         )
         VerificationPromptStore._assign_defaults(cursor, provider_ids)
         VerificationPromptStore._ensure_tp_sl_fix_version(cursor)
+        VerificationPromptStore._initialize_reason_symbol_table(cursor)
+        VerificationPromptStore._ensure_v13_prompt_version(cursor)
+
+    @staticmethod
+    def _initialize_reason_symbol_table(cursor: Any) -> None:
+        """Tworzy katalog kodów reason_msg i uzupełnia brakujące pozycje.
+
+        Args:
+            cursor: Kursor aktywnego połączenia MySQL.
+
+        Raises:
+            mysql.connector.Error: Gdy utworzenie tabeli lub zapis kodów się nie powiedzie.
+        """
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS verification_reason_symbols (
+                symbol VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin
+                    NOT NULL PRIMARY KEY,
+                explanation VARCHAR(255) NOT NULL
+            ) ENGINE=InnoDB
+            DEFAULT CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci
+            """
+        )
+        cursor.executemany(
+            """
+            INSERT IGNORE INTO verification_reason_symbols
+                (symbol, explanation)
+            VALUES (%s, %s)
+            """,
+            VERIFICATION_REASON_SYMBOLS,
+        )
+
+    @staticmethod
+    def _ensure_v13_prompt_version(cursor: Any) -> None:
+        """Dodaje pełny prompt 1.3 do bazowej rodziny bez zmiany przypisań.
+
+        Wersja powstaje tylko raz. Istniejące wersje i przypisania pozostają
+        niezmienione, a powtórne uruchomienie nie tworzy duplikatu.
+
+        Args:
+            cursor: Kursor aktywnego połączenia MySQL.
+
+        Raises:
+            RuntimeError: Gdy bazowa wersja promptu 1.0 nie istnieje.
+            mysql.connector.Error: Gdy odczyt lub zapis wersji się nie powiedzie.
+        """
+        cursor.execute(
+            """
+            SELECT id FROM verification_prompt_versions
+            WHERE prompt_id = %s AND major_version = %s AND minor_version = %s
+            """,
+            (
+                PROMPT_V13_FAMILY_ID,
+                PROMPT_V13_VERSION.major,
+                PROMPT_V13_VERSION.minor,
+            ),
+        )
+        if cursor.fetchone() is not None:
+            return
+
+        cursor.execute(
+            """
+            SELECT id FROM verification_prompt_versions
+            WHERE prompt_id = %s AND major_version = 1 AND minor_version = 0
+            """,
+            (PROMPT_V13_FAMILY_ID,),
+        )
+        if cursor.fetchone() is None:
+            raise RuntimeError(
+                "Nie znaleziono bazowej wersji 1.0 promptu do utworzenia wersji 1.3."
+            )
+
+        VerificationPromptStore._insert_version(
+            cursor,
+            PROMPT_V13_FAMILY_ID,
+            PROMPT_V13_VERSION,
+            VERIFICATION_PROMPT_V13,
+        )
+        LOGGER.info(
+            "Utworzono prompt %s w bazowej rodzinie %s bez zmiany przypisań.",
+            PROMPT_V13_VERSION,
+            PROMPT_V13_FAMILY_ID,
+        )
 
     @staticmethod
     def _migrate_version_columns(cursor: Any) -> None:

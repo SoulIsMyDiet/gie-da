@@ -459,3 +459,11 @@ przeliczenie sald potencjału realizuje w jednej transakcji. Zmieniane są tylko
 wiersze `signal_potention` powiązane z sygnałami z zakresu; transakcje i ich
 warianty korzystają z `transactions.true_spread`, dlatego pozostają bez zmian.
 Ponowne uruchomienie nie powiela archiwum ani nie zmienia już zgodnych wartości.
+
+### Prompt weryfikujący 1.3 i kody powodów
+
+Przy inicjalizacji API prompt 1.3 jest dopisywany jako niezmienna wersja do
+bazowej rodziny promptu (ID 1), o ile jeszcze nie istnieje. Sam zapis nie
+zmienia przypisań algorytmów ani dostawców. Kody używane w `reason_msg` są
+uzupełniane idempotentnie w tabeli `verification_reason_symbols`; opisy promptu
+i rekordy tabeli pochodzą ze wspólnego katalogu w `prompt_templates.py`.
