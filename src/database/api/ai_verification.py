@@ -51,7 +51,7 @@ OPENROUTER_CHAT_COMPLETIONS_URL = (
     "https://openrouter.ai/api/v1/chat/completions"
 )
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
-ANTHROPIC_API_VERSION = "2023-06-01"
+ANTHROPIC_API_VERSION = "2026-10-21"
 ANTHROPIC_EFFORT = "medium"
 MAX_COMPLETION_TOKENS = 900
 DIAGNOSTIC_MAX_TOKENS = 128

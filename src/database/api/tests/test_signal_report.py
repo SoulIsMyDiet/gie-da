@@ -631,7 +631,7 @@ def test_signal_report_options_returns_dynamic_verifier_decisions() -> None:
         "configured_verifier_providers",
         return_value=[
             ("groq", "Qwen 3.8 27B (Groq)"),
-            ("claude_sonnet55", "Claude Sonnet 5.5 (Anthropic)"),
+            ("claude_sonnet55", "Claude Sonnet 5.6 (Anthropic)"),
         ],
     ):
         options = repository.fetch_signal_report_options()
@@ -649,11 +649,11 @@ def test_signal_report_options_returns_dynamic_verifier_decisions() -> None:
             ("verifier_decline:groq", "Qwen 3.8 27B (Groq): NIE"),
             (
                 "verifier_accept:claude_sonnet55",
-                "Claude Sonnet 5.5 (Anthropic): TAK",
+                "Claude Sonnet 5.6 (Anthropic): TAK",
             ),
             (
                 "verifier_decline:claude_sonnet55",
-                "Claude Sonnet 5.5 (Anthropic): NIE",
+                "Claude Sonnet 5.6 (Anthropic): NIE",
             ),
         ],
     }
@@ -750,7 +750,7 @@ def test_signal_ai_verifications_returns_latest_result_for_each_mode() -> None:
     expected_verifications = [
         (provider_name, mode, decision, "Powód decyzji.")
         for provider_name in (
-            "Claude Sonnet 5.5 (Anthropic)",
+            "Claude Sonnet 5.6 (Anthropic)",
             "Gemini 3.8 Flash (Google)",
             "GPT OSS 120B (Cloudflare)",
             "NVIDIA Nemotron 3.5 Lightning (OpenRouter)",

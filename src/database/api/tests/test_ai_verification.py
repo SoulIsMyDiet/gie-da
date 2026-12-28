@@ -647,7 +647,8 @@ def test_router_keeps_claude_as_a_usdmxn_supplement_to_global_rotation() -> None
     )
     claude_client = router.supplemental_clients_for("USD/MXN")[0][1]
     assert isinstance(claude_client, AnthropicMessagesClient)
-    assert claude_client.display_name == "Claude Sonnet 5.5 (Anthropic)"
+    assert claude_client.model_id == "claude-sonnet-5-6"
+    assert claude_client.display_name == "Claude Sonnet 5.6 (Anthropic)"
 
 
 def test_provider_config_uses_requested_models_and_service_endpoints() -> None:
@@ -924,8 +925,8 @@ def test_anthropic_client_uses_messages_api_and_claude_key() -> None:
     )
     opener = Mock(return_value=response)
     client = AnthropicMessagesClient(
-        model="claude-sonnet-5-5",
-        display_name="Claude Sonnet 5.5 (Anthropic)",
+        model="claude-sonnet-5-6",
+        display_name="Claude Sonnet 5.6 (Anthropic)",
         api_key_env="CLAUDE_API_KEY",
         api_key="test-key",
         opener=opener,
@@ -938,8 +939,8 @@ def test_anthropic_client_uses_messages_api_and_claude_key() -> None:
     request_body = json.loads(request.data.decode("utf-8"))
     assert request.full_url == "https://api.anthropic.com/v1/messages"
     assert request.get_header("X-api-key") == "test-key"
-    assert request.get_header("Anthropic-version") == "2023-06-01"
-    assert request_body["model"] == "claude-sonnet-5-5"
+    assert request.get_header("Anthropic-version") == "2026-10-21"
+    assert request_body["model"] == "claude-sonnet-5-6"
     assert request_body["max_tokens"] == 900
     assert request_body["output_config"] == {"effort": "medium"}
     assert request_body["messages"] == [{"role": "user", "content": "prompt"}]
@@ -950,8 +951,8 @@ def test_anthropic_client_rejects_missing_key_without_sending_a_request() -> Non
     """Nie próbuje użyć Claude, jeśli nie ma klucza API."""
     opener = Mock()
     client = AnthropicMessagesClient(
-        model="claude-sonnet-5-5",
-        display_name="Claude Sonnet 5.5 (Anthropic)",
+        model="claude-sonnet-5-6",
+        display_name="Claude Sonnet 5.6 (Anthropic)",
         api_key_env="CLAUDE_API_KEY",
         api_key="",
         opener=opener,
@@ -966,8 +967,8 @@ def test_anthropic_client_rejects_missing_key_without_sending_a_request() -> Non
 def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
     """Odpytuje Claude i Groq dla sygnału USD/MXN i zapisuje oba wyniki."""
     claude_client = Mock()
-    claude_client.display_name = "Claude Sonnet 5.5 (Anthropic)"
-    claude_client.model_id = "claude-sonnet-5-5"
+    claude_client.display_name = "Claude Sonnet 5.6 (Anthropic)"
+    claude_client.model_id = "claude-sonnet-5-6"
     groq_client = Mock()
     groq_client.display_name = MODEL_DISPLAY_NAME
     groq_client.model_id = "qwen/qwen3.8-27b"
@@ -1031,7 +1032,7 @@ def test_worker_requests_all_models_assigned_to_the_signal_product() -> None:
     ]
     assert worker._save_success.call_args.args[7] == 7
     assert [result.ai_name for result in results] == [
-        "Claude Sonnet 5.5 (Anthropic)",
+        "Claude Sonnet 5.6 (Anthropic)",
         MODEL_DISPLAY_NAME,
     ]
     assert worker._save_success.call_args.args[9] == Decimal("0.0002")
@@ -1047,8 +1048,8 @@ def test_successful_claude_result_is_saved_when_assigned_provider_fails() -> Non
         "Dostawca zwrócił pustą treść.", "invalid_response"
     )
     claude_client = Mock()
-    claude_client.display_name = "Claude Sonnet 5.5 (Anthropic)"
-    claude_client.model_id = "claude-sonnet-5-5"
+    claude_client.display_name = "Claude Sonnet 5.6 (Anthropic)"
+    claude_client.model_id = "claude-sonnet-5-6"
     claude_client.complete.return_value = json.dumps(
         _valid_response(), ensure_ascii=False
     )
@@ -1494,10 +1495,10 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
         verifier_results = (
             VerifierResult(
                 provider_id="claude_sonnet55",
-                ai_name="Claude Sonnet 5.5 (Anthropic)",
+                ai_name="Claude Sonnet 5.6 (Anthropic)",
                 response=response,
                 response_text=response_text,
-                model_id="claude-sonnet-5-5",
+                model_id="claude-sonnet-5-6",
                 attempt_id=51,
             ),
             VerifierResult(
@@ -1563,14 +1564,14 @@ def test_success_persists_each_model_and_both_modes_even_when_decision_is_no() -
         "groq",
     ]
     assert [decision[4] for decision in decisions] == [
-        "claude-sonnet-5-5",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-6",
         "qwen/qwen3.8-27b",
         "qwen/qwen3.8-27b",
     ]
     assert [decision[5] for decision in decisions] == [
-        "Claude Sonnet 5.5 (Anthropic)",
-        "Claude Sonnet 5.5 (Anthropic)",
+        "Claude Sonnet 5.6 (Anthropic)",
+        "Claude Sonnet 5.6 (Anthropic)",
         MODEL_DISPLAY_NAME,
         MODEL_DISPLAY_NAME,
     ]

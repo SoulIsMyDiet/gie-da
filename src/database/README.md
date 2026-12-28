@@ -288,7 +288,7 @@ Każdy nowy sygnał LONG lub SHORT jest dopisywany przez trigger MySQL do `ai_ve
 
 ### Przypisywanie instrumentów do dodatkowego modelu
 
-Routing jest zapisany w `src/database/api/ai_verification_config.json`. Globalny cykl używa Groq (`qwen/qwen3.8-27b`), Gemini (`gemini-3.8-flash`), OpenRouter (`nvidia/nemotron-3.5-lightning:free`) i Cloudflare (`@cf/openai/gpt-oss-120b`). Gemini korzysta z natywnego GenerateContent API; pozostałe trzy usługi korzystają ze swoich endpointów chat completions. Klucze są pobierane ze zmiennych `GROK_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` i `CLAUDEFLARE_API_KEY`. Claude Sonnet 5.5 zachowuje dotychczasowe, dodatkowe sprawdzanie USD/MXN. Każdy błąd kończy próbę przypisanego dostawcy bez automatycznego przejścia dalej; ręczne ponowienie także używa tego samego dostawcy.
+Routing jest zapisany w `src/database/api/ai_verification_config.json`. Globalny cykl używa Groq (`qwen/qwen3.8-27b`), Gemini (`gemini-3.8-flash`), OpenRouter (`nvidia/nemotron-3.5-lightning:free`) i Cloudflare (`@cf/openai/gpt-oss-120b`). Gemini korzysta z natywnego GenerateContent API; pozostałe trzy usługi korzystają ze swoich endpointów chat completions. Klucze są pobierane ze zmiennych `GROK_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` i `CLAUDEFLARE_API_KEY`. Claude Sonnet 5.6 (`claude-sonnet-5-6`) zachowuje dotychczasowe, dodatkowe sprawdzanie USD/MXN. Każdy błąd kończy próbę przypisanego dostawcy bez automatycznego przejścia dalej; ręczne ponowienie także używa tego samego dostawcy.
 
 Przypisanie instrumentu ma postać:
 
