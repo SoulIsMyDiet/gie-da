@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from transaction_start_time import (
     find_insert_minute_utc,
     market_candle_exists,
+    resolve_signal_close_utc,
     uses_insert_time_anchor,
 )
 
@@ -273,27 +274,38 @@ class SignalPotentialCalculator:
             stored_signal_datetime,
             source_timestamp,
         ) in pending_signals:
-            try:
-                signal_timestamp = self._signal_timestamp(signal_parameters)
-            except (TypeError, ValueError) as error:
-                if not isinstance(stored_signal_datetime, datetime):
-                    raise ValueError(
-                        f"Sygnał {signal_id} ma nieprawidłowy czas "
-                        "w parametrach i w kolumnie datetime."
-                    ) from error
-                logger.warning(
-                    "Sygnał %s ma nieprawidłowy czas w signal_parameters; "
-                    "używam signals.datetime jako źródła zapasowego.",
-                    signal_id,
-                )
-                if stored_signal_datetime.tzinfo is None:
-                    stored_signal_datetime = stored_signal_datetime.replace(
-                        tzinfo=WARSAW_TIME_ZONE
+            # Okno zaczyna się po zamknięciu świecy sygnałowej, inaczej
+            # liczyłoby ceny sprzed chwili, w której dało się wejść.
+            signal_close = resolve_signal_close_utc(source_timestamp)
+            if signal_close is not None:
+                signal_timestamp = signal_close.replace(tzinfo=None)
+            else:
+                try:
+                    signal_timestamp = self._signal_timestamp(
+                        signal_parameters
                     )
-                signal_timestamp = (
-                    stored_signal_datetime.astimezone(timezone.utc)
-                    .replace(tzinfo=None)
-                )
+                except (TypeError, ValueError) as error:
+                    if not isinstance(stored_signal_datetime, datetime):
+                        raise ValueError(
+                            f"Sygnał {signal_id} ma nieprawidłowy czas "
+                            "w parametrach i w kolumnie datetime."
+                        ) from error
+                    logger.warning(
+                        "Sygnał %s ma nieprawidłowy czas w "
+                        "signal_parameters; używam signals.datetime jako "
+                        "źródła zapasowego.",
+                        signal_id,
+                    )
+                    if stored_signal_datetime.tzinfo is None:
+                        stored_signal_datetime = (
+                            stored_signal_datetime.replace(
+                                tzinfo=WARSAW_TIME_ZONE
+                            )
+                        )
+                    signal_timestamp = (
+                        stored_signal_datetime.astimezone(timezone.utc)
+                        .replace(tzinfo=None)
+                    )
             if uses_insert_time_anchor(signal_id, product):
                 insert_minute = find_insert_minute_utc(
                     cursor, product, source_timestamp

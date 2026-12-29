@@ -1365,6 +1365,17 @@ def test_signal_payload_timestamp_takes_precedence_over_local_database_time() ->
     ) == datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)
 
 
+def test_signal_cutoff_uses_candle_close_from_source_timestamp() -> None:
+    """Payload z czasem otwarcia ?wiecy nie cofa wej?cia przed jej zamkni?cie."""
+    candle_open = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+
+    assert _signal_datetime_to_utc(
+        datetime(2026, 1, 15, 13, 1),
+        {"timestamp": "2026-01-15T12:00:00Z"},
+        int(candle_open.timestamp()),
+    ) == datetime(2026, 1, 15, 12, 1, tzinfo=timezone.utc)
+
+
 def test_retry_endpoint_requeues_a_failed_job() -> None:
     """Ponawia zadanie failed po ręcznym żądaniu bez bezpośredniego wywołania AI."""
     cursor = Mock()

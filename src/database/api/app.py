@@ -3897,8 +3897,8 @@ class MarketDataRepository:
                     low = VALUES(low),
                     close = VALUES(close),
                     volume = VALUES(volume),
-                    bid = VALUES(bid),
-                    ask = VALUES(ask)
+                    bid = COALESCE(VALUES(bid), bid),
+                    ask = COALESCE(VALUES(ask), ask)
                 """,
                 (
                     candle.symbol,
@@ -3951,6 +3951,9 @@ class MarketDataRepository:
     def has_ibkr_candle(self, candle: IBKRCandleRecord) -> bool:
         """Sprawdza, czy baza zawiera dokładnie przekazaną świecę IBKR.
 
+        Brak bid/ask w przekazanej świecy nie jest różnicą, bo zapis zachowuje
+        wtedy wcześniej zebrane kwotowania.
+
         Args:
             candle: Świeca, której trwały zapis ma zostać zweryfikowany.
 
@@ -3985,8 +3988,8 @@ class MarketDataRepository:
                         AND low = %s
                         AND close = %s
                         AND volume <=> %s
-                        AND bid <=> %s
-                        AND ask <=> %s
+                        AND (%s IS NULL OR bid <=> %s)
+                        AND (%s IS NULL OR ask <=> %s)
                     LIMIT 1
                     """,
                     (
@@ -3999,6 +4002,8 @@ class MarketDataRepository:
                         candle.close,
                         candle.volume,
                         candle.bid,
+                        candle.bid,
+                        candle.ask,
                         candle.ask,
                     ),
                 )
@@ -4164,8 +4169,8 @@ class MarketDataRepository:
                     low = VALUES(low),
                     close = VALUES(close),
                     volume = VALUES(volume),
-                    bid = VALUES(bid),
-                    ask = VALUES(ask)
+                    bid = COALESCE(VALUES(bid), bid),
+                    ask = COALESCE(VALUES(ask), ask)
                 """,
                 candle_values,
             )

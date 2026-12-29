@@ -3,10 +3,12 @@
 # Backend
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+# Długość świecy M1: tyle upływa od jej otwarcia do zamknięcia.
+CANDLE_DURATION = timedelta(minutes=1)
 LEGACY_DAX40_SIGNAL_MAX_ID = 7744
 DAX40_SIGNAL_PRODUCT_NAMES = ("GER30",)
 INSERT_TIME_ANCHORED_PRODUCTS = frozenset({"GER30", "ES"})
@@ -25,6 +27,37 @@ def uses_insert_time_anchor(signal_id: int, product: str) -> bool:
     return (
         product in INSERT_TIME_ANCHORED_PRODUCTS
         and signal_id > LEGACY_DAX40_SIGNAL_MAX_ID
+    )
+
+
+def resolve_signal_close_utc(source_timestamp: int | None) -> datetime | None:
+    """Wyznacza moment zamknięcia świecy sygnałowej, czyli chwilę wejścia.
+
+    Algorytmy zapisują w parametrach sygnału raz otwarcie, a raz zamknięcie
+    świecy, dlatego jedynym pewnym źródłem jest kolumna ``source_timestamp``
+    (zawsze otwarcie świecy).
+
+    Args:
+        source_timestamp: Epoka UTC otwarcia świecy źródłowej.
+
+    Returns:
+        Czas zamknięcia świecy w UTC albo ``None`` dla starych sygnałów bez
+        ``source_timestamp``.
+
+    Raises:
+        ValueError: Gdy znacznik źródłowy ma nieprawidłowy format.
+    """
+    if source_timestamp is None:
+        return None
+    if (
+        isinstance(source_timestamp, bool)
+        or not isinstance(source_timestamp, int)
+        or source_timestamp < 0
+    ):
+        raise ValueError("Czas otwarcia świecy musi być epoką UTC.")
+    return (
+        datetime.fromtimestamp(source_timestamp, timezone.utc)
+        + CANDLE_DURATION
     )
 
 

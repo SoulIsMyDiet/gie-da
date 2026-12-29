@@ -189,6 +189,30 @@ python transaction_variant_backfill.py --execute --retry-failed
   `transaction_variants.csv` (wiersz = transakcja × wariant, z `transaction_id`
   oryginału) oraz `variant_summary.csv` (wariant × algorytm × instrument).
 
+## Czas wejścia transakcji
+
+Wejście, kontrola SL/TP, warianty, potencjał sygnału i świece wysyłane do AI
+liczone są od **zamknięcia** świecy sygnałowej, czyli `signals.source_timestamp`
+(otwarcie świecy) + 60 s. Czas zapisany przez algorytm w `signal_parameters`
+jest używany tylko dla starych sygnałów bez `source_timestamp`. Nowe
+transakcje GER30/ES nadal startują od `calculation_start_utc`.
+
+Transakcje zapisane wcześniej z czasem otwarcia świecy naprawia skrypt
+`transaction_anchor_repair.py` (transakcje, warianty i potencjał; bez zapytań
+do AI). Próba wykonuje całe przeliczenie i je wycofuje. Przed `--execute`
+zatrzymaj API i zrób kopię bazy:
+
+```powershell
+docker compose stop price-history-api
+docker compose build price-history-api
+docker compose run --rm price-history-api python transaction_anchor_repair.py
+docker compose run --rm price-history-api python transaction_anchor_repair.py --execute
+docker compose up -d
+```
+
+Ponowny zapis świecy bez BID/ASK (np. ręczna synchronizacja historii) nie
+kasuje wcześniej zebranych kwotowań w `candles_IBKR`.
+
 ## Struktura danych
 
 - `products`: unikalne symbole wewnętrzne produktów (np. `EUR/USD`), mapowane na kontrakty używane przez IBKR.

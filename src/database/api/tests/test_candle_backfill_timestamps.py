@@ -198,8 +198,8 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
                     if "INSERT INTO candles_IBKR" in call.args[0]
                 )
                 self.assertIn("INSERT INTO candles_IBKR", insert_sql)
-                self.assertIn("bid = VALUES(bid)", insert_sql)
-                self.assertIn("ask = VALUES(ask)", insert_sql)
+                self.assertIn("bid = COALESCE(VALUES(bid), bid)", insert_sql)
+                self.assertIn("ask = COALESCE(VALUES(ask), ask)", insert_sql)
                 self.assertNotIn(
                     "insert_date = VALUES(insert_date)", insert_sql
                 )
@@ -252,8 +252,11 @@ class IBKRCandlePersistenceTests(unittest.TestCase):
             candle.close,
             candle.volume,
             candle.bid,
+            candle.bid,
+            candle.ask,
             candle.ask,
         ))
+        self.assertIn("%s IS NULL OR bid <=> %s", query)
         cursor.close.assert_called_once()
         connection.close.assert_called_once()
 

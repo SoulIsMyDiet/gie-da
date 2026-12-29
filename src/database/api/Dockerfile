@@ -32,6 +32,8 @@ COPY database/api/market_products.py ./market_products.py
 COPY database/api/sound_alert.py ./sound_alert.py
 COPY database/api/strategy_context_registry.py ./strategy_context_registry.py
 COPY database/api/transaction_tracker.py ./transaction_tracker.py
+COPY database/api/transaction_anchor_repair.py ./transaction_anchor_repair.py
+COPY database/api/transaction_anchor_repair_report.py ./transaction_anchor_repair_report.py
 COPY database/api/transaction_simulation_rules.py ./transaction_simulation_rules.py
 COPY database/api/transaction_variant_definitions.py ./transaction_variant_definitions.py
 COPY database/api/transaction_variant_levels.py ./transaction_variant_levels.py

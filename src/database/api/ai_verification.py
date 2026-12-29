@@ -34,6 +34,7 @@ from verification_prompt_store import VerificationPromptStore
 from signal_potential_calculator import SignalPotentialCalculator
 from transaction_start_time import (
     find_insert_minute_utc,
+    resolve_signal_close_utc,
     uses_insert_time_anchor,
 )
 from transaction_tracker import TransactionTracker
@@ -2061,7 +2062,7 @@ class AIVerificationWorker:
                 signal_parameters_value
             )
             signal_close_utc = _signal_datetime_to_utc(
-                signal_datetime, signal_parameters
+                signal_datetime, signal_parameters, source_timestamp
             )
             configured_clients = self._build_configured_clients(
                 product, assigned_provider_id
@@ -3043,8 +3044,25 @@ def _parse_signal_parameters(value: Any) -> Any:
 def _signal_datetime_to_utc(
     signal_datetime: datetime,
     signal_parameters: dict[str, Any] | None = None,
+    source_timestamp: int | None = None,
 ) -> datetime:
-    """Odczytuje UTC z pakietu sygnału lub konwertuje czas lokalny MySQL."""
+    """Zwraca czas zamknięcia świecy sygnałowej w UTC.
+
+    Args:
+        signal_datetime: Czas sygnału zapisany w MySQL (czas polski).
+        signal_parameters: Parametry sygnału; używane tylko bez
+            ``source_timestamp``.
+        source_timestamp: Epoka UTC otwarcia świecy źródłowej.
+
+    Returns:
+        Czas w UTC ze strefą.
+
+    Raises:
+        ValueError: Gdy znacznik czasu ma nieprawidłowy format.
+    """
+    signal_close = resolve_signal_close_utc(source_timestamp)
+    if signal_close is not None:
+        return signal_close
     if signal_parameters is not None and "timestamp" in signal_parameters:
         signal_timestamp = SignalPotentialCalculator._signal_timestamp(
             signal_parameters
