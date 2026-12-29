@@ -27,6 +27,10 @@ constexpr int fromTimeSelectorId = 1506;
 constexpr int toTimeSelectorId = 1507;
 constexpr int firstFilterButtonId = 1510;
 constexpr int firstFilterListId = 1600;
+constexpr int fromTimeIncreaseButtonId = 1560;
+constexpr int fromTimeDecreaseButtonId = 1561;
+constexpr int toTimeIncreaseButtonId = 1562;
+constexpr int toTimeDecreaseButtonId = 1563;
 constexpr int selectedCandleMinuteInputId = 1550;
 constexpr int selectedCandleMinuteConfirmButtonId = 1551;
 constexpr int latestTransactionsButtonId = 1552;
@@ -88,6 +92,7 @@ constexpr int pageButtonHeight = 16;
 constexpr int generateButtonWidth = 78;
 constexpr int latestButtonWidth = 170;
 constexpr int reportGeneratorButtonWidth = 110;
+constexpr int hourStepButtonWidth = 14;
 
 struct ReportColumnDefinition {
     const char* key;
@@ -487,6 +492,20 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         reinterpret_cast<HMENU>(
             static_cast<INT_PTR>(fromTimeSelectorId)),
         instance, nullptr);
+    fromTimeIncreaseButton_ = CreateWindowExW(
+        0, L"BUTTON", L"↑",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(fromTimeIncreaseButtonId)),
+        instance, nullptr);
+    fromTimeDecreaseButton_ = CreateWindowExW(
+        0, L"BUTTON", L"↓",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(fromTimeDecreaseButtonId)),
+        instance, nullptr);
     toTimeLabel_ = CreateWindowExW(
         0, L"STATIC", L"Godzina do",
         WS_CHILD | SS_LEFT,
@@ -496,6 +515,20 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
         0, 0, 0, 0, parent_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(toTimeSelectorId)),
+        instance, nullptr);
+    toTimeIncreaseButton_ = CreateWindowExW(
+        0, L"BUTTON", L"↑",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(toTimeIncreaseButtonId)),
+        instance, nullptr);
+    toTimeDecreaseButton_ = CreateWindowExW(
+        0, L"BUTTON", L"↓",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent_,
+        reinterpret_cast<HMENU>(
+            static_cast<INT_PTR>(toTimeDecreaseButtonId)),
         instance, nullptr);
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"←",
@@ -569,7 +602,11 @@ bool TransactionsPage::create(HINSTANCE instance, HWND parent) {
         reportGeneratorButton_ == nullptr ||
         toDateLabel_ == nullptr || toDatePicker_ == nullptr ||
         fromTimeLabel_ == nullptr || fromTimeSelector_ == nullptr ||
+        fromTimeIncreaseButton_ == nullptr ||
+        fromTimeDecreaseButton_ == nullptr ||
         toTimeLabel_ == nullptr || toTimeSelector_ == nullptr ||
+        toTimeIncreaseButton_ == nullptr ||
+        toTimeDecreaseButton_ == nullptr ||
         previousPageButton_ == nullptr || nextPageButton_ == nullptr ||
         generateButton_ == nullptr || latestTransactionsButton_ == nullptr ||
         selectedCandleMinuteInput_ == nullptr ||
@@ -777,6 +814,59 @@ bool TransactionsPage::handleCommand(
 
     if (notificationCode != BN_CLICKED) {
         return false;
+    }
+
+    HWND timeSelector = nullptr;
+    int hourStep = 0;
+    switch (controlId) {
+    case fromTimeIncreaseButtonId:
+        timeSelector = fromTimeSelector_;
+        hourStep = 1;
+        break;
+    case fromTimeDecreaseButtonId:
+        timeSelector = fromTimeSelector_;
+        hourStep = -1;
+        break;
+    case toTimeIncreaseButtonId:
+        timeSelector = toTimeSelector_;
+        hourStep = 1;
+        break;
+    case toTimeDecreaseButtonId:
+        timeSelector = toTimeSelector_;
+        hourStep = -1;
+        break;
+    default:
+        break;
+    }
+    if (timeSelector != nullptr) {
+        const LRESULT selectedHour =
+            SendMessageW(timeSelector, CB_GETCURSEL, 0, 0);
+        if (selectedHour < 0 || selectedHour >= hoursPerDay) {
+            status_ = "Nie udało się odczytać wybranej godziny.";
+            ErrorLogger::error(status_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return true;
+        }
+
+        const int nextHour =
+            (static_cast<int>(selectedHour) + hourStep + hoursPerDay) %
+            hoursPerDay;
+        if (SendMessageW(
+                timeSelector, CB_SETCURSEL,
+                static_cast<WPARAM>(nextHour), 0) == CB_ERR) {
+            status_ = "Nie udało się zmienić wybranej godziny.";
+            ErrorLogger::error(status_);
+            InvalidateRect(parent_, nullptr, TRUE);
+            return true;
+        }
+
+        status_.clear();
+        if (generated_) {
+            generateReport(false);
+        } else {
+            InvalidateRect(parent_, nullptr, TRUE);
+        }
+        return true;
     }
 
     if (controlId == selectedCandleMinuteConfirmButtonId) {
@@ -1235,6 +1325,10 @@ void TransactionsPage::positionControls() {
     const int firstX = scaledMargin;
     const int datePickerWidth =
         std::max(1, fieldWidth / datePickerSizeDivisor);
+    const int hourStepButtonWidthScaled =
+        WindowScale::size(parent_, hourStepButtonWidth);
+    const int timeSelectorWidth =
+        std::max(1, datePickerWidth - hourStepButtonWidthScaled);
     const int secondX = firstX + datePickerWidth + scaledGap;
     const int generateX = secondX + datePickerWidth + scaledGap;
     const int labelY = WindowScale::size(parent_, formTop);
@@ -1309,7 +1403,9 @@ void TransactionsPage::positionControls() {
     WindowScale::updateFont(
         parent_, controlFont_, controlFontHeight_, 4,
         {fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-         fromTimeLabel_, fromTimeSelector_, toTimeLabel_, toTimeSelector_});
+         fromTimeLabel_, fromTimeSelector_, fromTimeIncreaseButton_,
+         fromTimeDecreaseButton_, toTimeLabel_, toTimeSelector_,
+         toTimeIncreaseButton_, toTimeDecreaseButton_});
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
         {previousPageButton_, nextPageButton_, generateButton_,
@@ -1344,14 +1440,32 @@ void TransactionsPage::positionControls() {
         fromTimeLabel_, firstX, timeLabelY, datePickerWidth,
         labelHeightScaled, TRUE);
     MoveWindow(
-        fromTimeSelector_, firstX, timePickerY, datePickerWidth,
+        fromTimeSelector_, firstX, timePickerY, timeSelectorWidth,
         pickerHeightScaled, TRUE);
+    const int hourStepButtonHeight =
+        std::max(1, pickerHeightScaled / 2);
+    const int firstHourStepX = firstX + timeSelectorWidth;
+    const int secondHourStepX = secondX + timeSelectorWidth;
+    MoveWindow(
+        fromTimeIncreaseButton_, firstHourStepX, timePickerY,
+        hourStepButtonWidthScaled, hourStepButtonHeight, TRUE);
+    MoveWindow(
+        fromTimeDecreaseButton_, firstHourStepX,
+        timePickerY + hourStepButtonHeight,
+        hourStepButtonWidthScaled, hourStepButtonHeight, TRUE);
     MoveWindow(
         toTimeLabel_, secondX, timeLabelY, datePickerWidth,
         labelHeightScaled, TRUE);
     MoveWindow(
-        toTimeSelector_, secondX, timePickerY, datePickerWidth,
+        toTimeSelector_, secondX, timePickerY, timeSelectorWidth,
         pickerHeightScaled, TRUE);
+    MoveWindow(
+        toTimeIncreaseButton_, secondHourStepX, timePickerY,
+        hourStepButtonWidthScaled, hourStepButtonHeight, TRUE);
+    MoveWindow(
+        toTimeDecreaseButton_, secondHourStepX,
+        timePickerY + hourStepButtonHeight,
+        hourStepButtonWidthScaled, hourStepButtonHeight, TRUE);
     MoveWindow(
         generateButton_, generateX, labelY, generateWidth,
         generateButtonHeightScaled, TRUE);
@@ -2582,7 +2696,9 @@ void TransactionsPage::updateControls() {
     const int visibility = visible_ ? SW_SHOW : SW_HIDE;
     for (HWND control : {
              fromDateLabel_, fromDatePicker_, toDateLabel_, toDatePicker_,
-             fromTimeLabel_, fromTimeSelector_, toTimeLabel_, toTimeSelector_,
+             fromTimeLabel_, fromTimeSelector_, fromTimeIncreaseButton_,
+             fromTimeDecreaseButton_, toTimeLabel_, toTimeSelector_,
+             toTimeIncreaseButton_, toTimeDecreaseButton_,
              generateButton_, latestTransactionsButton_,
              reportGeneratorButton_, variantLabel_, variantSelector_}) {
         if (control != nullptr) {
