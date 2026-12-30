@@ -59,19 +59,22 @@ services:
       CTRADER_CLIENT_ID: ${CTRADER_CLIENT_ID:-}
       CTRADER_CLIENT_SECRET: ${CTRADER_CLIENT_SECRET:-}
       CTRADER_REDIRECT_URI: ${CTRADER_REDIRECT_URI:-}
-      CTRADER_ACCESS_TOKEN: ${CTRADER_ACCESS_TOKEN:-}
-      CTRADER_REFRESH_TOKEN: ${CTRADER_REFRESH_TOKEN:-}
-      CTRADER_ACCOUNT_ID: ${CTRADER_ACCOUNT_ID:-}
-      CTRADER_ENVIRONMENT: ${CTRADER_ENVIRONMENT:-}
+      CTRADER_ENVIRONMENT: ${CTRADER_ENVIRONMENT:-demo}
+      CTRADER_TOKEN_KEY: ${CTRADER_TOKEN_KEY:-}
       GROK_SP500_STATE_PATH: /var/lib/grok-sp500/processed.sqlite3
       GIEDA_LOG_DIRECTORY: /var/log/gieda
     volumes:
       - grok_sp500_state:/var/lib/grok-sp500
+      # Zaszyfrowane tokeny cTrader przetrwaj? przebudow? kontenera.
+      - ctrader_session:/var/lib/ctrader
       - ./src/database/api/ai_verification_config.json:/app/ai_verification_config.json:ro
       - ./logs:/var/log/gieda
     ports:
       - "127.0.0.1:8000:8000"
+      # Powr?t z logowania cTrader: http://localhost:8080/callback
+      - "127.0.0.1:8080:8000"
 
 volumes:
   mysql_data:
   grok_sp500_state:
+  ctrader_session:

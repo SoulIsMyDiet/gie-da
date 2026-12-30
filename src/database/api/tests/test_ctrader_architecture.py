@@ -28,41 +28,33 @@ class CTraderConfigurationTests(unittest.TestCase):
         config = CTraderConfig.from_environment({})
 
         self.assertFalse(config.is_configured)
+        self.assertEqual(config.environment, "demo")
+        self.assertEqual(config.redirect_uri, "http://localhost:8080/callback")
         self.assertEqual(
             config.missing_settings,
-            (
-                "CTRADER_CLIENT_ID",
-                "CTRADER_CLIENT_SECRET",
-                "CTRADER_ACCESS_TOKEN",
-                "CTRADER_REFRESH_TOKEN",
-                "CTRADER_ACCOUNT_ID",
-                "CTRADER_ENVIRONMENT",
-            ),
+            ("CTRADER_CLIENT_ID", "CTRADER_CLIENT_SECRET", "CTRADER_TOKEN_KEY"),
         )
 
     def test_secrets_are_not_in_configuration_repr(self) -> None:
-        """Reprezentacja konfiguracji nie ujawnia wartości poufnych."""
+        """Reprezentacja konfiguracji nie ujawnia warto?ci poufnych."""
         config = CTraderConfig.from_environment(
             {
                 "CTRADER_CLIENT_ID": "public-id",
                 "CTRADER_CLIENT_SECRET": "hidden-secret",
-                "CTRADER_ACCESS_TOKEN": "hidden-access",
-                "CTRADER_REFRESH_TOKEN": "hidden-refresh",
-                "CTRADER_ACCOUNT_ID": "12345",
+                "CTRADER_TOKEN_KEY": "hidden-key",
                 "CTRADER_ENVIRONMENT": "DEMO",
             }
         )
 
         self.assertTrue(config.is_configured)
         self.assertNotIn("hidden-secret", repr(config))
-        self.assertNotIn("hidden-access", repr(config))
-        self.assertNotIn("hidden-refresh", repr(config))
+        self.assertNotIn("hidden-key", repr(config))
         self.assertEqual(config.environment, "demo")
 
-    def test_invalid_account_id_is_reported(self) -> None:
-        """Niepoprawny identyfikator konta jest odrzucony przed połączeniem."""
+    def test_invalid_environment_is_reported(self) -> None:
+        """Liter?wka w nazwie ?rodowiska nie prze??czy przypadkiem brokera."""
         with self.assertRaises(CTraderConfigurationError):
-            CTraderConfig.from_environment({"CTRADER_ACCOUNT_ID": "not-an-id"})
+            CTraderConfig.from_environment({"CTRADER_ENVIRONMENT": "prod"})
 
 
 class CTraderMarketDataTests(unittest.TestCase):

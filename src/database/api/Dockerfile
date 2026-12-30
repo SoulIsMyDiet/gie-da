@@ -10,8 +10,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home appuser \
-    && mkdir -p /var/lib/grok-sp500 /var/log/gieda \
-    && chown appuser:appuser /var/lib/grok-sp500 /var/log/gieda
+    && mkdir -p /var/lib/grok-sp500 /var/lib/ctrader /var/log/gieda \
+    && chown appuser:appuser /var/lib/grok-sp500 /var/lib/ctrader /var/log/gieda
 
 COPY database/api/app.py ./app.py
 COPY database/api/transaction_start_time.py ./transaction_start_time.py

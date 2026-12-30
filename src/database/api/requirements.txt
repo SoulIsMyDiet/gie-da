@@ -6,3 +6,5 @@ pandas==2.2.3
 pandas-market-calendars==5.2.4
 uvicorn[standard]==0.34.0
 reportlab==4.2.5
+cryptography>=45,<47
+websockets>=15

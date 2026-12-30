@@ -11,101 +11,87 @@ class CTraderConfigurationError(ValueError):
     """Informuje o niepoprawnej lub niekompletnej konfiguracji cTrader."""
 
 
+# Backend
+DEFAULT_REDIRECT_URI = "http://localhost:8080/callback"
+DEFAULT_TOKEN_STORE_PATH = "/var/lib/ctrader/session.enc"
+
+
 @dataclass(frozen=True)
 class CTraderConfig:
-    """Przechowuje opcjonalne ustawienia cTrader bez wymuszania ich przy starcie.
+    """Przechowuje ustawienia aplikacji cTrader, bez danych sesji u?ytkownika.
 
-    Sekrety są pobierane wyłącznie ze zmiennych środowiskowych i ukrywane
-    w reprezentacji obiektu, aby przypadkowo nie trafiły do logów.
+    Tokeny i numer rachunku program pozyskuje sam (OAuth2) i trzyma w
+    zaszyfrowanym magazynie. Sekrety s? ukrywane w reprezentacji obiektu,
+    aby przypadkowo nie trafi?y do log?w.
     """
 
     client_id: str | None = None
     client_secret: str | None = field(default=None, repr=False)
-    redirect_uri: str | None = None
-    access_token: str | None = field(default=None, repr=False)
-    refresh_token: str | None = field(default=None, repr=False)
-    account_id: int | None = None
-    environment: str | None = None
+    redirect_uri: str = DEFAULT_REDIRECT_URI
+    environment: str = "demo"
+    token_key: str | None = field(default=None, repr=False)
+    token_store_path: str = DEFAULT_TOKEN_STORE_PATH
 
     @classmethod
     def from_environment(
         cls, environ: Mapping[str, str] | None = None
     ) -> CTraderConfig:
-        """Odczytuje konfigurację z procesu bez wymagania jej przy starcie API.
+        """Odczytuje konfiguracj? z procesu bez wymagania jej przy starcie API.
 
         Args:
-            environ: Źródło zmiennych; domyślnie bieżące środowisko procesu.
+            environ: ?r?d?o zmiennych; domy?lnie bie??ce ?rodowisko procesu.
 
         Returns:
-            Konfigurację, która może być niekompletna, gdy cTrader jest wyłączony.
+            Konfiguracj?, kt?ra mo?e by? niekompletna, gdy cTrader jest wy??czony.
 
         Raises:
-            CTraderConfigurationError: Gdy identyfikator konta lub środowisko
-                mają nieprawidłową wartość.
+            CTraderConfigurationError: Gdy ?rodowisko ma nieprawid?ow? warto??.
         """
         values = os.environ if environ is None else environ
 
         def read(name: str) -> str | None:
-            """Odczytuje wartość bez spacji i zamienia pustą na brak."""
+            """Odczytuje warto?? bez spacji i zamienia pust? na brak."""
             value = values.get(name, "").strip()
             return value or None
 
-        account_id_text = read("CTRADER_ACCOUNT_ID")
-        try:
-            account_id = int(account_id_text) if account_id_text else None
-        except ValueError as error:
+        environment = (read("CTRADER_ENVIRONMENT") or "demo").lower()
+        if environment not in {"demo", "live"}:
             raise CTraderConfigurationError(
-                "CTRADER_ACCOUNT_ID musi być dodatnią liczbą całkowitą."
-            ) from error
-        if account_id is not None and not (
-            0 < account_id <= 9_223_372_036_854_775_807
-        ):
-            raise CTraderConfigurationError(
-                "CTRADER_ACCOUNT_ID musi mieścić się w dodatnim zakresie int64."
+                "CTRADER_ENVIRONMENT musi mie? warto?? 'demo' albo 'live'."
             )
-
-        environment = read("CTRADER_ENVIRONMENT")
-        if environment is not None:
-            environment = environment.lower()
-            if environment not in {"demo", "live"}:
-                raise CTraderConfigurationError(
-                    "CTRADER_ENVIRONMENT musi mieć wartość 'demo' albo 'live'."
-                )
 
         return cls(
             client_id=read("CTRADER_CLIENT_ID"),
             client_secret=read("CTRADER_CLIENT_SECRET"),
-            redirect_uri=read("CTRADER_REDIRECT_URI"),
-            access_token=read("CTRADER_ACCESS_TOKEN"),
-            refresh_token=read("CTRADER_REFRESH_TOKEN"),
-            account_id=account_id,
+            redirect_uri=read("CTRADER_REDIRECT_URI") or DEFAULT_REDIRECT_URI,
             environment=environment,
+            token_key=read("CTRADER_TOKEN_KEY"),
+            token_store_path=(
+                read("CTRADER_TOKEN_STORE_PATH") or DEFAULT_TOKEN_STORE_PATH
+            ),
         )
 
     @property
     def missing_settings(self) -> tuple[str, ...]:
-        """Zwraca wymagane zmienne brakujące do autoryzacji konta.
+        """Zwraca nazwy brakuj?cych zmiennych potrzebnych do autoryzacji.
 
         Returns:
-            Nazwy nieustawionych zmiennych środowiskowych, bez ich wartości.
+            Nazwy nieustawionych zmiennych ?rodowiskowych, bez ich warto?ci.
         """
         required = (
             ("CTRADER_CLIENT_ID", self.client_id),
             ("CTRADER_CLIENT_SECRET", self.client_secret),
-            ("CTRADER_ACCESS_TOKEN", self.access_token),
-            ("CTRADER_REFRESH_TOKEN", self.refresh_token),
-            ("CTRADER_ACCOUNT_ID", self.account_id),
-            ("CTRADER_ENVIRONMENT", self.environment),
+            ("CTRADER_TOKEN_KEY", self.token_key),
         )
         return tuple(name for name, value in required if value is None)
 
     @property
     def is_configured(self) -> bool:
-        """Informuje, czy są dostępne ustawienia wymagane do sesji cTrader."""
+        """Informuje, czy ustawienia pozwalaj? rozpocz?? autoryzacj?."""
         return not self.missing_settings
 
     def require_configured(self) -> None:
-        """Zgłasza błąd z nazwami brakujących ustawień przed próbą połączenia.
+        """Zg?asza b??d z nazwami brakuj?cych ustawie? przed pr?b? po??czenia.
 
         Raises:
             CTraderConfigurationError: Gdy konfiguracja nie jest kompletna.
