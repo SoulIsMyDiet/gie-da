@@ -57,13 +57,29 @@ class CTraderSymbolService:
                 rachunku.
             CTraderApiError: Gdy API odmówi lub zwróci złe dane.
         """
+        client, session = self._connector.account_connection()
+        with client:
+            return self.instruments_for(client, int(session.account_id or 0))
+
+    def instruments_for(
+        self, client: CTraderApiClient, account_id: int
+    ) -> list[CTraderInstrument]:
+        """Jak ``list_instruments``, ale korzysta z otwartego połączenia.
+
+        Args:
+            client: Połączenie z uwierzytelnionym rachunkiem.
+            account_id: Identyfikator rachunku.
+
+        Returns:
+            Instrumenty z pamięci lub świeżo pobrane.
+
+        Raises:
+            CTraderApiError: Gdy API odmówi lub zwróci złe dane.
+        """
         with self._lock:
-            client, session = self._connector.account_connection()
-            with client:
-                account_id = int(session.account_id or 0)
-                if self._cache is None or self._cache[0] != account_id:
-                    self._cache = (account_id, self._load(client, account_id))
-                return list(self._cache[1])
+            if self._cache is None or self._cache[0] != account_id:
+                self._cache = (account_id, self._load(client, account_id))
+            return list(self._cache[1])
 
     def _load(
         self, client: CTraderApiClient, account_id: int

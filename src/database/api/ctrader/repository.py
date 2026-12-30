@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import mysql.connector
@@ -33,29 +33,26 @@ class CTraderMarketDataRepository:
         Raises:
             mysql.connector.Error: Gdy zapis do MySQL się nie powiedzie.
         """
-        local_datetime, offset_minutes = _warsaw_timestamp(candle.datetime)
-        statements = (
-            (
-                """
-                INSERT INTO products (symbol) VALUES (%s)
-                ON DUPLICATE KEY UPDATE symbol = VALUES(symbol)
-                """,
-                (candle.symbol,),
-            ),
-            (
-                """
-                INSERT INTO candles_cTrader
-                    (ctrader_account_id, ctrader_symbol_id, symbol, timeframe,
-                     datetime, open, high, low, close, volume, price_basis,
-                     utc_offset_minutes)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    open = VALUES(open),
-                    high = VALUES(high),
-                    low = VALUES(low),
-                    close = VALUES(close),
-                    volume = VALUES(volume)
-                """,
+        self.save_candles([candle])
+
+    def save_candles(self, candles: Sequence[CTraderCandleRecord]) -> None:
+        """Zapisuje wiele świec jedną transakcją (bez duplikatów).
+
+        Ponowny zapis poprawia ceny, ale nie kasuje znanego spreadu ani
+        informacji, że świeca była zebrana na żywo.
+
+        Args:
+            candles: Świece do zapisania; pusta lista nic nie robi.
+
+        Raises:
+            mysql.connector.Error: Gdy zapis do MySQL się nie powiedzie.
+        """
+        if not candles:
+            return
+        rows = []
+        for candle in candles:
+            local_datetime, offset_minutes = _warsaw_timestamp(candle.datetime)
+            rows.append(
                 (
                     candle.ctrader_account_id,
                     candle.ctrader_symbol_id,
@@ -69,10 +66,82 @@ class CTraderMarketDataRepository:
                     candle.volume,
                     candle.price_basis,
                     offset_minutes,
+                    candle.environment,
+                    candle.broker_name,
+                    candle.acquisition_mode,
+                    candle.bid,
+                    candle.ask,
+                )
+            )
+        statements = [
+            (
+                """
+                INSERT INTO products (symbol) VALUES (%s)
+                ON DUPLICATE KEY UPDATE symbol = VALUES(symbol)
+                """,
+                (symbol,),
+            )
+            for symbol in sorted({candle.symbol for candle in candles})
+        ]
+        insert = """
+            INSERT INTO candles_cTrader
+                (ctrader_account_id, ctrader_symbol_id, symbol, timeframe,
+                 datetime, open, high, low, close, volume, price_basis,
+                 utc_offset_minutes, environment, broker_name,
+                 acquisition_mode, bid, ask)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                open = VALUES(open),
+                high = VALUES(high),
+                low = VALUES(low),
+                close = VALUES(close),
+                volume = VALUES(volume),
+                acquisition_mode = IF(
+                    acquisition_mode = 'LIVE', 'LIVE', VALUES(acquisition_mode)
                 ),
-            ),
+                bid = COALESCE(VALUES(bid), bid),
+                ask = COALESCE(VALUES(ask), ask)
+        """
+        self._execute_transaction(tuple(statements), (insert, rows))
+
+    def last_candle_time(self, environment: str, symbol: str) -> datetime | None:
+        """Zwraca czas otwarcia najnowszej zapisanej świecy M1.
+
+        Args:
+            environment: ``demo`` albo ``live``.
+            symbol: Nazwa instrumentu w tabeli.
+
+        Returns:
+            Czas UTC albo ``None``, gdy nie ma jeszcze świec.
+
+        Raises:
+            mysql.connector.Error: Gdy odczyt z MySQL się nie powiedzie.
+        """
+        connection = mysql.connector.connect(**self._database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT datetime, utc_offset_minutes FROM candles_cTrader
+                    WHERE environment = %s AND symbol = %s
+                        AND timeframe = 'M1'
+                    ORDER BY datetime DESC, utc_offset_minutes ASC
+                    LIMIT 1
+                    """,
+                    (environment, symbol),
+                )
+                row = cursor.fetchone()
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+        if row is None:
+            return None
+        return (row[0] - timedelta(minutes=int(row[1]))).replace(
+            tzinfo=timezone.utc
         )
-        self._execute_transaction(statements)
 
     def save_tick(self, tick: CTraderTickRecord) -> None:
         """Zapisuje jeden tick bez tworzenia brakującej strony spreadu.
@@ -118,10 +187,12 @@ class CTraderMarketDataRepository:
     def _execute_transaction(
         self,
         statements: tuple[tuple[str, tuple[object, ...]], ...],
+        batch: tuple[str, list[tuple[object, ...]]] | None = None,
     ) -> None:
         """Zapisuje produkt i dane brokerskie atomowo oraz zwalnia zasoby.
 
         Args:
+            batch: Opcjonalne zapytanie i wiele wierszy (`executemany`).
             statements: Parametryzowane zapytania wykonywane w jednej transakcji.
 
         Raises:
@@ -133,6 +204,8 @@ class CTraderMarketDataRepository:
             cursor = connection.cursor()
             for query, values in statements:
                 cursor.execute(query, values)
+            if batch is not None:
+                cursor.executemany(batch[0], batch[1])
             connection.commit()
         except mysql.connector.Error:
             connection.rollback()

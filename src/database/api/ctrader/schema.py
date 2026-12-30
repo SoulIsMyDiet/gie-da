@@ -5,6 +5,49 @@ from __future__ import annotations
 import mysql.connector
 
 
+def _migrate_candle_source(
+    cursor: mysql.connector.cursor.MySQLCursor,
+) -> None:
+    """Dodaje pochodzenie świecy i klucz niezależny od numeru rachunku.
+
+    Jedna świeca to środowisko, instrument i minuta. Zmiana rachunku demo nie
+    tworzy więc duplikatów. Wywołanie wielokrotne nic nie psuje.
+
+    Args:
+        cursor: Kursor otwartej transakcji inicjalizacji.
+
+    Raises:
+        mysql.connector.Error: Gdy MySQL odrzuci zmianę.
+    """
+    cursor.execute(
+        """
+        SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'candles_cTrader'
+            AND COLUMN_NAME = 'environment'
+        """
+    )
+    row = cursor.fetchone()
+    # Migrujemy tylko, gdy baza jednoznacznie odpowie, że kolumny jeszcze nie ma.
+    if row is None or row[0] != 0:
+        return
+    cursor.execute(
+        """
+        ALTER TABLE candles_cTrader
+            ADD COLUMN environment ENUM('demo', 'live') NOT NULL DEFAULT 'demo',
+            ADD COLUMN broker_name VARCHAR(64) NOT NULL DEFAULT '',
+            ADD COLUMN acquisition_mode ENUM('HISTORICAL', 'LIVE')
+                NOT NULL DEFAULT 'HISTORICAL',
+            ADD COLUMN bid DECIMAL(20, 10) NULL,
+            ADD COLUMN ask DECIMAL(20, 10) NULL,
+            DROP PRIMARY KEY,
+            ADD PRIMARY KEY (
+                environment, symbol, timeframe, datetime, utc_offset_minutes
+            )
+        """
+    )
+
+
 def initialize_schema(cursor: mysql.connector.cursor.MySQLCursor) -> None:
     """Tworzy tabele świec i ticków cTrader bez zmian w tabelach IBKR.
 
@@ -43,6 +86,7 @@ def initialize_schema(cursor: mysql.connector.cursor.MySQLCursor) -> None:
         ) ENGINE=InnoDB
         """
     )
+    _migrate_candle_source(cursor)
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS quotes_cTrader (

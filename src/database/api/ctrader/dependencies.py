@@ -9,8 +9,11 @@ from .accounts.service import CTraderAccountService
 from .auth.oauth import CTraderOAuthClient
 from .auth.session_service import CTraderSessionService
 from .auth.token_store import EncryptedTokenStore
+from .candles.collector import CandleCollector
+from .candles.worker import CTraderCandleWorker
 from .config import CTraderConfig
 from .instruments.service import CTraderSymbolService
+from .repository import CTraderMarketDataRepository
 from .transport.connector import CTraderConnector
 
 
@@ -48,6 +51,25 @@ def get_account_service() -> CTraderAccountService:
         CTraderTokenStoreError: Gdy klucz szyfrujący jest nieprawidłowy.
     """
     return CTraderAccountService(get_config(), get_session_service())
+
+
+def get_candle_worker(database_settings: dict) -> CTraderCandleWorker:
+    """Tworzy wątek zbierający świece (uruchamia go ``app.py``).
+
+    Args:
+        database_settings: Ustawienia MySQL aplikacji.
+
+    Raises:
+        CTraderConfigurationError: Gdy brakuje ustawień aplikacji.
+        CTraderTokenStoreError: Gdy klucz szyfrujący jest nieprawidłowy.
+    """
+    config = get_config()
+    return CTraderCandleWorker(
+        config,
+        CTraderConnector(config, get_session_service()),
+        get_symbol_service(),
+        CandleCollector(CTraderMarketDataRepository(database_settings)),
+    )
 
 
 @lru_cache(maxsize=1)

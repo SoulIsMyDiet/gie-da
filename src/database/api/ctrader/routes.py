@@ -10,7 +10,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from .accounts.service import CTraderAccount
@@ -41,7 +41,7 @@ def _tab_line(key: str, value: object) -> str:
 
 
 @router.get("/api/ctrader/status", response_class=PlainTextResponse)
-def ctrader_status() -> str:
+def ctrader_status(request: Request = None) -> str:
     """Opisuje stan konfiguracji i autoryzacji, bez żadnych sekretów.
 
     Returns:
@@ -57,6 +57,13 @@ def ctrader_status() -> str:
             authorized = True
             if session.account_environment == environment:
                 account = str(session.account_login or "")
+        worker = getattr(
+            getattr(getattr(request, "app", None), "state", None),
+            "ctrader_candle_worker",
+            None,
+        )
+        if worker is not None and not message:
+            message = worker.status
     except SETUP_ERRORS as error:
         message = str(error)
     return (

@@ -242,8 +242,8 @@ Przy starcie API tworzone są niezależne tabele `candles_cTrader` i
 Świece zachowują symbol aplikacji, interwał, początek świecy, OHLC, opcjonalny
 wolumen, nieznaną domyślnie podstawę cenową, identyfikator konta i symbolu
 cTrader, warszawski czas z offsetem oraz czas zapisu. Klucz dopasowania obejmuje
-symbol, interwał i czas świecy; offset pozwala jednoznacznie odtworzyć UTC także
-podczas zmiany czasu.
+środowisko, symbol, interwał i czas świecy; offset pozwala jednoznacznie
+odtworzyć UTC także podczas zmiany czasu.
 
 Kwotowania są zapisywane osobno jako pojedyncze ticki BID lub ASK w
 `quotes_cTrader`, z rynkowym znacznikiem czasu, źródłem `LIVE_SPOT` albo
@@ -275,7 +275,23 @@ Oficjalne [cTrader Open API](https://help.ctrader.com/open-api/) rozdziela
 Pakiet `database/api/ctrader` zawiera konfigurację, autoryzację OAuth2
 (`auth/`), połączenie JSON przez WebSocket i TLS (`transport/`, port 5036),
 obsługę rachunków (`accounts/`) oraz repozytorium zapisujące do tabel cTrader.
-Pobieranie świec nie jest jeszcze włączone.
+
+### Pobieranie świec cTrader
+
+Po autoryzacji API samo zbiera zamknięte świece M1 do `candles_cTrader`,
+niezależnie od pobierania IBKR (`candles_IBKR` nie jest zmieniana).
+
+- Przy pustej tabeli pobierane jest 45 dni historii, później brakujący zakres
+  od ostatniej świecy (z 5-minutową zakładką). Po przerwie luki uzupełniają się
+  same, a ponowny zapis nie tworzy duplikatów.
+- Jedna świeca to środowisko (`demo`/`live`), symbol, interwał, czas i offset.
+- `acquisition_mode` to `LIVE` (świeca zapisana najwyżej 3 minuty po
+  zamknięciu) albo `HISTORICAL`.
+- OHLC to ceny BID. Kolumny `bid` i `ask` zawierają ostatnie notowanie minuty
+  tylko dla części świec `LIVE`; dla historii są puste.
+- Czas świecy to jej otwarcie w czasie warszawskim.
+- Stan: `GET /api/ctrader/status`. Po zerwaniu połączenia API łączy się
+  ponownie, czekając od 10 s do 5 minut.
 
 ### Autoryzacja cTrader
 

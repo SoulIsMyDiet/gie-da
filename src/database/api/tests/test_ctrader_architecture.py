@@ -63,6 +63,8 @@ class CTraderMarketDataTests(unittest.TestCase):
     def test_schema_adds_only_separate_ctrader_tables(self) -> None:
         """Nowe tabele rozdzielają trendbary od surowych kwotowań."""
         cursor = Mock()
+        # Kolumny pochodzenia już istnieją, więc migracja nic nie zmienia.
+        cursor.fetchone.return_value = (1,)
 
         initialize_schema(cursor)
 
@@ -145,11 +147,12 @@ class CTraderMarketDataTests(unittest.TestCase):
         ):
             repository.save_candle(candle)
 
-        insert_sql, insert_values = next(
+        insert_sql, rows = next(
             call.args
-            for call in cursor.execute.call_args_list
+            for call in cursor.executemany.call_args_list
             if "INSERT INTO candles_cTrader" in call.args[0]
         )
+        insert_values = rows[0]
         self.assertIn("timeframe", insert_sql)
         self.assertEqual(insert_values[:5], (
             12345,
@@ -158,7 +161,7 @@ class CTraderMarketDataTests(unittest.TestCase):
             "M1",
             datetime(2026, 1, 15, 13, 34),
         ))
-        self.assertEqual(insert_values[10:], ("UNKNOWN", 60))
+        self.assertEqual(insert_values[10:12], ("UNKNOWN", 60))
         self.assertIsNone(insert_values[9])
         connection.commit.assert_called_once()
         connection.close.assert_called_once()

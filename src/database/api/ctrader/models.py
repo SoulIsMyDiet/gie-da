@@ -33,6 +33,12 @@ class CTraderCandleRecord(BaseModel):
         default=None, ge=Decimal("0"), max_digits=30, decimal_places=10
     )
     price_basis: Literal["BID", "ASK", "MID", "TRADE", "UNKNOWN"] = "UNKNOWN"
+    environment: Literal["demo", "live"] = "demo"
+    broker_name: str = Field(default="", max_length=64)
+    acquisition_mode: Literal["HISTORICAL", "LIVE"] = "HISTORICAL"
+    # Ostatnie notowanie minuty; puste dla świec historycznych.
+    bid: Decimal | None = None
+    ask: Decimal | None = None
 
     @field_validator("datetime")
     @classmethod

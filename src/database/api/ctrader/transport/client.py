@@ -49,6 +49,9 @@ def _open_websocket(host: str) -> Any:
         f"wss://{host}:{JSON_PORT}",
         open_timeout=TIMEOUT_SECONDS,
         max_size=MAXIMUM_MESSAGE_BYTES,
+        # cTrader ma własny heartbeat. Automatyczny ping biblioteki zrywał
+        # połączenie, gdy długi zapis historii opóźniał odczyt notowań.
+        ping_interval=None,
     )
 
 
@@ -75,6 +78,8 @@ class CTraderApiClient:
             raise CTraderApiError(
                 "CONNECTION_FAILED", type(error).__name__
             ) from None
+        # Odbiorca komunikatów, o które nikt nie prosił (np. notowań).
+        self.event_handler: Callable[[dict[str, Any]], None] | None = None
 
     def __enter__(self) -> CTraderApiClient:
         """Pozwala używać klienta w bloku ``with``."""
@@ -122,6 +127,7 @@ class CTraderApiClient:
             reply = self._receive()
             # Zdarzenia spontaniczne (np. heartbeat) nie mają naszego ID.
             if reply.get("clientMsgId") != message_id:
+                self._dispatch(reply)
                 continue
             body = reply.get("payload") or {}
             if reply.get("payloadType") in (
@@ -133,6 +139,35 @@ class CTraderApiClient:
                     str(body.get("description", "")),
                 )
             return body
+
+    def poll(self, timeout: float) -> None:
+        """Czeka najwyżej ``timeout`` sekund na zdarzenie i je obsługuje.
+
+        Args:
+            timeout: Maksymalny czas czekania; cisza nie jest błędem.
+
+        Raises:
+            CTraderApiError: Gdy połączenie zostało zerwane.
+        """
+        try:
+            message = self._receive(timeout)
+        except CTraderApiError as error:
+            if error.error_code == "TIMEOUT":
+                return
+            raise
+        self._dispatch(message)
+
+    def _dispatch(self, message: dict[str, Any]) -> None:
+        """Przekazuje zdarzenie odbiorcy, a rozłączenie zgłasza jako błąd.
+
+        Raises:
+            CTraderApiError: Gdy serwer kończy sesję lub zgłasza błąd.
+        """
+        payload_type = message.get("payloadType")
+        if payload_type in payload_types.DISCONNECT_EVENTS:
+            raise CTraderApiError("DISCONNECTED", f"(zdarzenie {payload_type})")
+        if self.event_handler is not None:
+            self.event_handler(message)
 
     def _send(self, message: dict[str, Any]) -> None:
         """Wysyła komunikat jako JSON.
@@ -150,7 +185,7 @@ class CTraderApiClient:
                 "CONNECTION_LOST", type(error).__name__
             ) from None
 
-    def _receive(self) -> dict[str, Any]:
+    def _receive(self, timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
         """Odbiera jeden komunikat.
 
         Returns:
@@ -161,7 +196,7 @@ class CTraderApiClient:
                 nie jest poprawnym JSON-em.
         """
         try:
-            message = json.loads(self._connection.recv(timeout=TIMEOUT_SECONDS))
+            message = json.loads(self._connection.recv(timeout=timeout))
         except TimeoutError:
             raise CTraderApiError("TIMEOUT") from None
         except (OSError, WebSocketException, ValueError) as error:

@@ -89,6 +89,11 @@ from transaction_details_serializer import (  # noqa: E402
     serialize_transaction_details,
 )
 from ctrader.auth.log_redaction import install_callback_log_redaction
+from ctrader.auth.token_store import CTraderTokenStoreError
+from ctrader.candles.worker import CTraderCandleWorker
+from ctrader.config import CTraderConfigurationError
+from ctrader.dependencies import get_candle_worker as get_ctrader_candle_worker
+from ctrader.dependencies import get_config as get_ctrader_config
 from ctrader.routes import router as ctrader_router
 from ctrader.schema import initialize_schema as initialize_ctrader_schema  # noqa: E402
 
@@ -7640,6 +7645,29 @@ class IBKRCandleFreshnessMonitor:
             self._stop_event.wait(IBKR_FRESHNESS_CHECK_INTERVAL_SECONDS)
 
 
+def start_ctrader_candle_worker(
+    database_settings: dict[str, Any],
+) -> CTraderCandleWorker | None:
+    """Uruchamia zbieranie świec cTrader, niezależnie od IBKR.
+
+    Args:
+        database_settings: Ustawienia MySQL.
+
+    Returns:
+        Działający wątek albo ``None``, gdy cTrader nie jest skonfigurowany
+        lub ma błędne ustawienia (reszta aplikacji działa dalej).
+    """
+    try:
+        if not get_ctrader_config().is_configured:
+            return None
+        worker = get_ctrader_candle_worker(database_settings)
+    except (CTraderConfigurationError, CTraderTokenStoreError) as error:
+        logger.error("cTrader: świece nie będą pobierane: %s", error)
+        return None
+    worker.start()
+    return worker
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Przygotowuje tabele przed obsługą żądań i pobiera brakujące świece."""
@@ -7744,6 +7772,10 @@ async def lifespan(application: FastAPI):
     application.state.ai_verification_worker = ai_verification_worker
     ibkr_freshness_monitor = IBKRCandleFreshnessMonitor(repository)
     application.state.ibkr_freshness_monitor = ibkr_freshness_monitor
+    ctrader_candle_worker = start_ctrader_candle_worker(
+        repository.database_settings
+    )
+    application.state.ctrader_candle_worker = ctrader_candle_worker
     worker_started = False
     ai_verification_worker_started = False
     ibkr_freshness_monitor_started = False
@@ -7760,6 +7792,8 @@ async def lifespan(application: FastAPI):
         real_trade_worker_started = True
         yield
     finally:
+        if ctrader_candle_worker is not None:
+            ctrader_candle_worker.stop()
         if real_trade_worker_started:
             real_trade_worker.stop()
         if ibkr_freshness_monitor_started:
