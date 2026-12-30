@@ -18,11 +18,11 @@ DEFAULT_TOKEN_STORE_PATH = "/var/lib/ctrader/session.enc"
 
 @dataclass(frozen=True)
 class CTraderConfig:
-    """Przechowuje ustawienia aplikacji cTrader, bez danych sesji u?ytkownika.
+    """Przechowuje ustawienia aplikacji cTrader, bez danych sesji użytkownika.
 
     Tokeny i numer rachunku program pozyskuje sam (OAuth2) i trzyma w
     zaszyfrowanym magazynie. Sekrety s? ukrywane w reprezentacji obiektu,
-    aby przypadkowo nie trafi?y do log?w.
+    aby przypadkowo nie trafiły do logów.
     """
 
     client_id: str | None = None
@@ -39,25 +39,25 @@ class CTraderConfig:
         """Odczytuje konfiguracj? z procesu bez wymagania jej przy starcie API.
 
         Args:
-            environ: ?r?d?o zmiennych; domy?lnie bie??ce ?rodowisko procesu.
+            environ: Źródło zmiennych; domyślnie bieżące środowisko procesu.
 
         Returns:
-            Konfiguracj?, kt?ra mo?e by? niekompletna, gdy cTrader jest wy??czony.
+            Konfigurację, która może być niekompletna, gdy cTrader jest wyłączony.
 
         Raises:
-            CTraderConfigurationError: Gdy ?rodowisko ma nieprawid?ow? warto??.
+            CTraderConfigurationError: Gdy środowisko ma nieprawidłową wartość.
         """
         values = os.environ if environ is None else environ
 
         def read(name: str) -> str | None:
-            """Odczytuje warto?? bez spacji i zamienia pust? na brak."""
+            """Odczytuje wartość bez spacji i zamienia pustą na brak."""
             value = values.get(name, "").strip()
             return value or None
 
         environment = (read("CTRADER_ENVIRONMENT") or "demo").lower()
         if environment not in {"demo", "live"}:
             raise CTraderConfigurationError(
-                "CTRADER_ENVIRONMENT musi mie? warto?? 'demo' albo 'live'."
+                "CTRADER_ENVIRONMENT musi mieć wartość 'demo' albo 'live'."
             )
 
         return cls(
@@ -73,10 +73,10 @@ class CTraderConfig:
 
     @property
     def missing_settings(self) -> tuple[str, ...]:
-        """Zwraca nazwy brakuj?cych zmiennych potrzebnych do autoryzacji.
+        """Zwraca nazwy brakujących zmiennych potrzebnych do autoryzacji.
 
         Returns:
-            Nazwy nieustawionych zmiennych ?rodowiskowych, bez ich warto?ci.
+            Nazwy nieustawionych zmiennych środowiskowych, bez ich wartości.
         """
         required = (
             ("CTRADER_CLIENT_ID", self.client_id),
@@ -87,11 +87,11 @@ class CTraderConfig:
 
     @property
     def is_configured(self) -> bool:
-        """Informuje, czy ustawienia pozwalaj? rozpocz?? autoryzacj?."""
+        """Informuje, czy ustawienia pozwalają rozpocząć autoryzację."""
         return not self.missing_settings
 
     def require_configured(self) -> None:
-        """Zg?asza b??d z nazwami brakuj?cych ustawie? przed pr?b? po??czenia.
+        """Zgłasza błąd z nazwami brakujących ustawień przed próbą połączenia.
 
         Raises:
             CTraderConfigurationError: Gdy konfiguracja nie jest kompletna.

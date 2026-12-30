@@ -36,7 +36,7 @@ class CTraderConfigurationTests(unittest.TestCase):
         )
 
     def test_secrets_are_not_in_configuration_repr(self) -> None:
-        """Reprezentacja konfiguracji nie ujawnia warto?ci poufnych."""
+        """Reprezentacja konfiguracji nie ujawnia wartości poufnych."""
         config = CTraderConfig.from_environment(
             {
                 "CTRADER_CLIENT_ID": "public-id",
@@ -52,7 +52,7 @@ class CTraderConfigurationTests(unittest.TestCase):
         self.assertEqual(config.environment, "demo")
 
     def test_invalid_environment_is_reported(self) -> None:
-        """Liter?wka w nazwie ?rodowiska nie prze??czy przypadkiem brokera."""
+        """Literówka w nazwie środowiska nie przełączy przypadkiem brokera."""
         with self.assertRaises(CTraderConfigurationError):
             CTraderConfig.from_environment({"CTRADER_ENVIRONMENT": "prod"})
 

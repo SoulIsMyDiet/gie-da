@@ -71,7 +71,7 @@ services:
       - ./logs:/var/log/gieda
     ports:
       - "127.0.0.1:8000:8000"
-      # Powr?t z logowania cTrader: http://localhost:8080/callback
+      # Powrót z logowania cTrader: http://localhost:8080/callback
       - "127.0.0.1:8080:8000"
 
 volumes:
