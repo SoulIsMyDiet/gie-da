@@ -15,7 +15,8 @@ from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from threading import Event, Lock, Thread
-from typing import Any, Literal
+from types import SimpleNamespace
+from typing import Any, Callable, Literal
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
 
@@ -97,6 +98,22 @@ from ctrader.dependencies import get_candle_worker as get_ctrader_candle_worker
 from ctrader.dependencies import get_config as get_ctrader_config
 from ctrader.routes import router as ctrader_router
 from ctrader.schema import initialize_schema as initialize_ctrader_schema  # noqa: E402
+from ctrader.signal_view import create_signal_candle_view  # noqa: E402
+from ctrader.repository import CTraderCandleRecord  # noqa: E402
+from ctrader.strategy.sounds import SignalSoundCounter  # noqa: E402
+from ctrader.strategy.trigger import (  # noqa: E402
+    CTraderStrategyTrigger,
+    strategy_symbol,
+)
+from signal_candle_source import (  # noqa: E402
+    ACTIVE_SOURCE_VARIABLE,
+    CandleSource,
+    active_candle_source,
+    ctrader_environment,
+)
+
+# Ustawiane przed załadowaniem algorytmów - ich zapisy czytają tę zmienną.
+os.environ[ACTIVE_SOURCE_VARIABLE] = active_candle_source().value
 
 # Backend
 TRANSACTION_REPORT_COLUMNS = {
@@ -2134,8 +2151,14 @@ class MarketDataRepository:
                 self._migrate_algorithm_names(cursor)
                 self._migrate_candle_timestamps(cursor)
                 self._migrate_candle_insert_date(cursor)
-                self._sync_signal_potention_spreads(cursor)
-                self.signal_potential_calculator.update_pending(cursor)
+                self._migrate_signal_candle_source(cursor)
+                create_signal_candle_view(cursor, ctrader_environment())
+                # Każdy broker liczony osobno - świece nigdy się nie mieszają.
+                for source in CandleSource:
+                    self._sync_signal_potention_spreads(cursor, source)
+                    self.signal_potential_calculator.update_pending(
+                        cursor, source=source
+                    )
                 connection.commit()
             finally:
                 cursor.close()
@@ -3697,13 +3720,15 @@ class MarketDataRepository:
         )
 
     def _sync_signal_potention_spreads(
-        self, cursor: mysql.connector.cursor.MySQLCursor
+        self,
+        cursor: mysql.connector.cursor.MySQLCursor,
+        source: CandleSource = CandleSource.IBKR,
     ) -> None:
         """Uzupełnia brakujące potencjały bez zmieniania istniejących spreadów.
 
         Sygnały wzorcowe otrzymują wpis wyłącznie wtedy, gdy świeca źródłowa
-        IBKR zawiera ceny bid i ask. Pozostałe sygnały zachowują dotychczasowe
-        zasady uzupełniania spreadu.
+        brokera zapisanego przy sygnale zawiera ceny bid i ask. Pozostałe
+        sygnały zachowują dotychczasowe zasady uzupełniania spreadu.
         """
         configured_spreads = (
             self.signal_potential_calculator.SPREADS_BY_PRODUCT
@@ -3730,7 +3755,7 @@ class MarketDataRepository:
                     ELSE source_candle.ask - source_candle.bid
                 END
             FROM signals AS s
-            LEFT JOIN candles_IBKR AS source_candle
+            LEFT JOIN {source.table} AS source_candle
                 ON source_candle.symbol = s.product
                 AND DATE_SUB(
                     source_candle.datetime,
@@ -3739,6 +3764,7 @@ class MarketDataRepository:
                     SECOND, s.source_timestamp, '1970-01-01 00:00:00'
                 )
             WHERE s.`signal` IN ('short', 'long')
+                AND s.candle_source = '{source.value}'
                 AND s.algorithm_name NOT IN (
                     {", ".join(["%s"] * len(HUMAN_REFERENCE_STRATEGY_NAMES))}
                 )
@@ -3761,7 +3787,7 @@ class MarketDataRepository:
             INSERT IGNORE INTO signal_potention (signal_id, average_spread)
             SELECT s.id, source_candle.ask - source_candle.bid
             FROM signals AS s
-            INNER JOIN candles_IBKR AS source_candle
+            INNER JOIN {source.table} AS source_candle
                 ON source_candle.symbol = s.product
                 AND DATE_SUB(
                     source_candle.datetime,
@@ -3770,6 +3796,7 @@ class MarketDataRepository:
                     SECOND, s.source_timestamp, '1970-01-01 00:00:00'
                 )
             WHERE s.`signal` IN ('short', 'long')
+                AND s.candle_source = '{source.value}'
                 AND s.algorithm_name IN ({active_human_placeholders})
                 AND source_candle.bid IS NOT NULL
                 AND source_candle.ask IS NOT NULL
@@ -3867,6 +3894,33 @@ class MarketDataRepository:
                     """
                 )
 
+    @staticmethod
+    def _migrate_signal_candle_source(
+        cursor: mysql.connector.cursor.MySQLCursor,
+    ) -> None:
+        """Zapisuje przy każdym sygnale, z którego brokera są jego świece.
+
+        Dotychczasowe sygnały zostają IBKR. Domyślna wartość nowych wierszy to
+        aktywne źródło, więc obejmuje każdą drogę zapisu (także osobne
+        procesy algorytmów) bez zmian w ich kodzie.
+
+        Args:
+            cursor: Kursor otwartej transakcji inicjalizacji.
+
+        Raises:
+            mysql.connector.Error: Gdy MySQL odrzuci zmianę.
+        """
+        cursor.execute("SHOW COLUMNS FROM signals LIKE %s", ("candle_source",))
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE signals ADD COLUMN candle_source "
+                "ENUM('IBKR', 'CTRADER') NOT NULL DEFAULT 'IBKR'"
+            )
+        cursor.execute(
+            "ALTER TABLE signals ALTER COLUMN candle_source "
+            f"SET DEFAULT '{active_candle_source().value}'"
+        )
+
     def save_candle(
         self,
         candle: CandleRecord,
@@ -3874,11 +3928,39 @@ class MarketDataRepository:
         """Zapisuje świecę legacy i zwraca liczbę wykrytych luk."""
         return self.save_candles([candle], detect_gaps=True)
 
+    def save_ctrader_signals(
+        self,
+        candle: IBKRCandleRecord,
+        signal: Signal | None = None,
+        grok45_v2_signal: Grok45SignalRecord | None = None,
+    ) -> tuple[bool, int]:
+        """Zapisuje sygnały i transakcje po zamkniętej świecy cTrader.
+
+        Sama świeca jest już zapisana przez wątek cTrader, więc tu powstają
+        tylko sygnały, potencjał i przeliczenia transakcji.
+
+        Args:
+            candle: Świeca cTrader w formacie używanym przez strategie.
+            signal: Opcjonalny sygnał podstawowej strategii EUR/USD.
+            grok45_v2_signal: Opcjonalny sygnał strategii Grok EUR/USD.
+
+        Returns:
+            ``(True, liczba sygnałów)`` albo ``(False, 0)`` poza sesją rynku.
+
+        Raises:
+            mysql.connector.Error: Gdy zapis do bazy danych się nie powiedzie.
+            ValueError: Gdy podczas zapisu wystąpi nieprawidłowa wartość.
+        """
+        return self.save_ibkr_candle(
+            candle, signal, grok45_v2_signal, source=CandleSource.CTRADER
+        )
+
     def save_ibkr_candle(
         self,
         candle: IBKRCandleRecord,
         signal: Signal | None = None,
         grok45_v2_signal: Grok45SignalRecord | None = None,
+        source: CandleSource = CandleSource.IBKR,
     ) -> tuple[bool, int]:
         """Zapisuje świecę IBKR i przetwarza sygnały powstałe na jej podstawie.
 
@@ -3886,6 +3968,7 @@ class MarketDataRepository:
             candle: Zweryfikowana świeca z czasem i kwotowaniami bid/ask.
             signal: Opcjonalny sygnał podstawowej strategii EUR/USD.
             grok45_v2_signal: Opcjonalny sygnał strategii Grok EUR/USD.
+            source: Broker świecy; dla cTrader świecy nie zapisujemy tutaj.
 
         Returns:
             Informację o zapisie świecy i liczbę zapisanych sygnałów.
@@ -3915,38 +3998,47 @@ class MarketDataRepository:
                 """,
                 (candle.symbol,),
             )
-            cursor.execute(
-                """
-                INSERT INTO candles_IBKR
-                    (symbol, datetime, open, high, low, close, volume,
-                     bid, ask, utc_offset_minutes)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    open = VALUES(open),
-                    high = VALUES(high),
-                    low = VALUES(low),
-                    close = VALUES(close),
-                    volume = VALUES(volume),
-                    bid = COALESCE(VALUES(bid), bid),
-                    ask = COALESCE(VALUES(ask), ask)
-                """,
-                (
-                    candle.symbol,
-                    local_datetime,
-                    candle.open,
-                    candle.high,
-                    candle.low,
-                    candle.close,
-                    candle.volume,
-                    candle.bid,
-                    candle.ask,
-                    offset_minutes,
-                ),
-            )
+            if source is CandleSource.IBKR:
+                cursor.execute(
+                    """
+                    INSERT INTO candles_IBKR
+                        (symbol, datetime, open, high, low, close, volume,
+                         bid, ask, utc_offset_minutes)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                        open = VALUES(open),
+                        high = VALUES(high),
+                        low = VALUES(low),
+                        close = VALUES(close),
+                        volume = VALUES(volume),
+                        bid = COALESCE(VALUES(bid), bid),
+                        ask = COALESCE(VALUES(ask), ask)
+                    """,
+                    (
+                        candle.symbol,
+                        local_datetime,
+                        candle.open,
+                        candle.high,
+                        candle.low,
+                        candle.close,
+                        candle.volume,
+                        candle.bid,
+                        candle.ask,
+                        offset_minutes,
+                    ),
+                )
             signal_save_count = 0
             candle_spread = None
             if candle.bid is not None and candle.ask is not None:
                 candle_spread = candle.ask - candle.bid
+            if source is CandleSource.CTRADER and candle_spread is None:
+                if signal is not None or grok45_v2_signal is not None:
+                    logger.warning(
+                        "cTrader: brak bid/ask dla %s (%s); sygnał pominięty.",
+                        candle.symbol,
+                        candle.datetime.isoformat(),
+                    )
+                signal = grok45_v2_signal = None
             if signal is not None and candle_spread is None:
                 raise ValueError(
                     "Nie można zapisać sygnału bez spreadu ask-bid świecy IBKR."
@@ -3961,10 +4053,18 @@ class MarketDataRepository:
                 spread_price=candle_spread,
             ):
                 signal_save_count += 1
-            self.signal_potential_calculator.update_pending(
-                cursor, {candle.symbol}
+            potential_arguments = (
+                {} if source is CandleSource.IBKR else {"source": source}
             )
-            TransactionTracker().process_candles(cursor, [candle])
+            self.signal_potential_calculator.update_pending(
+                cursor, {candle.symbol}, **potential_arguments
+            )
+            tracker = (
+                TransactionTracker()
+                if source is CandleSource.IBKR
+                else TransactionTracker(source)
+            )
+            tracker.process_candles(cursor, [candle])
             TransactionVariantService().sync_open_variants_safely(
                 cursor, [candle.symbol]
             )
@@ -4412,10 +4512,10 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT datetime, utc_offset_minutes, open, high, low, close,
                            volume
-                    FROM candles_IBKR
+                    FROM {active_candle_source().table}
                     WHERE symbol = %s
                     ORDER BY DATE_SUB(
                         datetime, INTERVAL utc_offset_minutes MINUTE
@@ -4464,10 +4564,10 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT datetime, utc_offset_minutes, open, high, low, close,
                            volume, bid, ask
-                    FROM candles_IBKR
+                    FROM {active_candle_source().table}
                     WHERE symbol = %s
                         AND DATE_SUB(
                             datetime, INTERVAL utc_offset_minutes MINUTE
@@ -4543,7 +4643,8 @@ class MarketDataRepository:
         if source not in {"legacy", "ibkr"}:
             raise ValueError("Źródło historii musi być legacy albo ibkr.")
 
-        table_name = "candles_IBKR" if source == "ibkr" else "candles"
+        # "ibkr" oznacza tu świece na żywo: aktywnego brokera.
+        table_name = active_candle_source().table if source == "ibkr" else "candles"
         cutoff_utc = cutoff.astimezone(timezone.utc).replace(tzinfo=None)
         connection = mysql.connector.connect(**self.database_settings)
         try:
@@ -4594,8 +4695,23 @@ class MarketDataRepository:
         symbol: str,
         limit: int,
         cutoff: datetime | None = None,
+        source: CandleSource | None = None,
     ) -> list[dict[str, Any]]:
-        """Pobiera zamknięte świece M1 wraz z informacją o lukach w sesji."""
+        """Pobiera zamknięte świece M1 wraz z informacją o lukach w sesji.
+
+        Args:
+            symbol: Symbol monitorowanego instrumentu.
+            limit: Liczba świec od 1 do 1000.
+            cutoff: Granica (wyłącznie) ze strefą czasową; brak oznacza teraz.
+            source: Broker świec; brak oznacza aktywne źródło obliczeń.
+
+        Returns:
+            Świece od najstarszej z cenami jako tekst i flagą ``gap_before``.
+
+        Raises:
+            ValueError: Gdy instrument, limit lub granica są nieprawidłowe.
+            mysql.connector.Error: Gdy odczyt bazy danych się nie powiedzie.
+        """
         if not is_monitored_product(symbol):
             raise ValueError(f"Instrument {symbol} nie jest skonfigurowany.")
         if (
@@ -4615,14 +4731,15 @@ class MarketDataRepository:
             cutoff_utc = cutoff.astimezone(timezone.utc).replace(
                 second=0, microsecond=0, tzinfo=None
             )
+        table_name = (source or active_candle_source()).table
         connection = mysql.connector.connect(**self.database_settings)
         try:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT datetime, utc_offset_minutes, open, high, low, close
-                    FROM candles_IBKR
+                    FROM {table_name}
                     WHERE symbol = %s
                         AND DATE_SUB(
                             datetime, INTERVAL utc_offset_minutes MINUTE
@@ -4675,13 +4792,17 @@ class MarketDataRepository:
         return candles
 
     def fetch_ibkr_spread(
-        self, symbol: str, source_timestamp: int | None
+        self,
+        symbol: str,
+        source_timestamp: int | None,
+        source: CandleSource = CandleSource.IBKR,
     ) -> Decimal | None:
         """Pobiera spread ask-bid dokładnie ze świecy źródłowej sygnału.
 
         Args:
             symbol: Symbol instrumentu zapisany przy sygnale.
             source_timestamp: Epoka UTC otwarcia świecy M1.
+            source: Broker, z którego świec liczony jest spread.
 
         Returns:
             Spread jako Decimal lub None, gdy świecy albo kwotowań brak.
@@ -4697,7 +4818,7 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 return self._fetch_ibkr_spread_from_cursor(
-                    cursor, symbol, source_timestamp
+                    cursor, symbol, source_timestamp, source
                 )
             finally:
                 cursor.close()
@@ -4709,8 +4830,22 @@ class MarketDataRepository:
         cursor: mysql.connector.cursor.MySQLCursor,
         symbol: str,
         source_timestamp: int | None,
+        source: CandleSource = CandleSource.IBKR,
     ) -> Decimal | None:
-        """Pobiera ask-bid dokładnie z zamkniętej świecy wskazanej przez epokę."""
+        """Pobiera ask-bid dokładnie z zamkniętej świecy wskazanej przez epokę.
+
+        Args:
+            cursor: Otwarty kursor bazy.
+            symbol: Symbol instrumentu.
+            source_timestamp: Epoka UTC otwarcia świecy M1.
+            source: Broker świec (domyślnie IBKR).
+
+        Returns:
+            Spread lub None, gdy brak świecy albo kwotowań.
+
+        Raises:
+            ValueError: Gdy czas, świeca lub kwotowania są nieprawidłowe.
+        """
         if source_timestamp is None:
             return None
         if (
@@ -4729,9 +4864,9 @@ class MarketDataRepository:
                 "Czas źródłowej świecy IBKR jest poza obsługiwanym zakresem."
             ) from error
         cursor.execute(
-            """
+            f"""
             SELECT bid, ask
-            FROM candles_IBKR
+            FROM {source.table}
             WHERE symbol = %s
                 AND DATE_SUB(
                     datetime, INTERVAL utc_offset_minutes MINUTE
@@ -4995,11 +5130,11 @@ class MarketDataRepository:
         )
         utc_signal_time = signal_timestamp.replace(tzinfo=None)
         cursor.execute(
-            """
+            f"""
             SELECT COUNT(*)
             FROM (
                 SELECT 1
-                FROM candles_IBKR
+                FROM {active_candle_source().table}
                 WHERE symbol = %s
                     AND DATE_SUB(
                         datetime, INTERVAL utc_offset_minutes MINUTE
@@ -5039,7 +5174,8 @@ class MarketDataRepository:
             if spread_price is None:
                 spread_price = self._fetch_ibkr_spread_from_cursor(
                     cursor,
-                    signal.instrument, signal.timestamp
+                    signal.instrument, signal.timestamp,
+                    active_candle_source(),
                 )
             if spread_price is None:
                 raise ValueError(
@@ -5259,7 +5395,8 @@ class MarketDataRepository:
                             cursor, "sygnału"
                         )
                         potential_spread = self._fetch_ibkr_spread_from_cursor(
-                            cursor, product, source_timestamp
+                            cursor, product, source_timestamp,
+                            active_candle_source(),
                         )
                         if potential_spread is None:
                             if (
@@ -6829,7 +6966,7 @@ class MarketDataRepository:
             cursor = connection.cursor()
             try:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
                         datetime,
                         utc_offset_minutes,
@@ -6838,7 +6975,7 @@ class MarketDataRepository:
                         CAST(low AS CHAR),
                         CAST(close AS CHAR),
                         CAST(volume AS CHAR)
-                    FROM candles_IBKR
+                    FROM {active_candle_source().table}
                     WHERE symbol = 'EUR/USD'
                     ORDER BY DATE_SUB(
                         datetime, INTERVAL utc_offset_minutes MINUTE
@@ -7670,11 +7807,13 @@ class IBKRCandleFreshnessMonitor:
 
 def start_ctrader_candle_worker(
     database_settings: dict[str, Any],
+    on_new_candles: Callable[[list[CTraderCandleRecord]], None] | None = None,
 ) -> CTraderCandleWorker | None:
     """Uruchamia zbieranie świec cTrader, niezależnie od IBKR.
 
     Args:
         database_settings: Ustawienia MySQL.
+        on_new_candles: Odbiorca nowych świec (uruchamia strategie).
 
     Returns:
         Działający wątek albo ``None``, gdy cTrader nie jest skonfigurowany
@@ -7683,7 +7822,7 @@ def start_ctrader_candle_worker(
     try:
         if not get_ctrader_config().is_configured:
             return None
-        worker = get_ctrader_candle_worker(database_settings)
+        worker = get_ctrader_candle_worker(database_settings, on_new_candles)
     except (CTraderConfigurationError, CTraderTokenStoreError) as error:
         logger.error("cTrader: świece nie będą pobierane: %s", error)
         return None
@@ -7795,8 +7934,15 @@ async def lifespan(application: FastAPI):
     application.state.ai_verification_worker = ai_verification_worker
     ibkr_freshness_monitor = IBKRCandleFreshnessMonitor(repository)
     application.state.ibkr_freshness_monitor = ibkr_freshness_monitor
+    # Strategie na świecach cTrader działają tylko, gdy to aktywne źródło.
+    ctrader_trigger = None
+    if active_candle_source() is CandleSource.CTRADER:
+        ctrader_trigger = CTraderStrategyTrigger(
+            _process_ctrader_candle, application.state.ctrader_sounds
+        )
     ctrader_candle_worker = start_ctrader_candle_worker(
-        repository.database_settings
+        repository.database_settings,
+        ctrader_trigger.submit if ctrader_trigger else None,
     )
     application.state.ctrader_candle_worker = ctrader_candle_worker
     worker_started = False
@@ -7817,6 +7963,8 @@ async def lifespan(application: FastAPI):
     finally:
         if ctrader_candle_worker is not None:
             ctrader_candle_worker.stop()
+        if ctrader_trigger is not None:
+            ctrader_trigger.stop()
         if real_trade_worker_started:
             real_trade_worker.stop()
         if ibkr_freshness_monitor_started:
@@ -7830,6 +7978,7 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="gie-da market data API", lifespan=lifespan)
 app.include_router(real_trading_router)
 app.include_router(ctrader_router)
+app.state.ctrader_sounds = SignalSoundCounter()
 install_callback_log_redaction()
 
 
@@ -9279,7 +9428,78 @@ def save_ibkr_candle(candle: IBKRCandleRecord, request: Request) -> Response:
             status_code=422,
             detail=f"Instrument {candle.symbol} nie jest skonfigurowany.",
         )
+    if active_candle_source() is CandleSource.CTRADER:
+        return _store_ibkr_candle_for_comparison(candle, request)
     return _process_live_ibkr_candle(candle, request)
+
+
+def _store_ibkr_candle_for_comparison(
+    candle: IBKRCandleRecord, request: Request
+) -> Response:
+    """Zapisuje świecę IBKR bez uruchamiania strategii (źródłem jest cTrader).
+
+    Otwarte transakcje IBKR nadal są liczone na świecach IBKR.
+
+    Args:
+        candle: Zweryfikowana świeca IBKR.
+        request: Żądanie udostępniające repozytorium.
+
+    Returns:
+        Status zapisu i zero nowych sygnałów (format jak dla zwykłej świecy).
+
+    Raises:
+        HTTPException: 503, gdy zapis do bazy się nie powiedzie.
+    """
+    try:
+        saved, _signals = request.app.state.repository.save_ibkr_candle(candle)
+    except mysql.connector.Error as error:
+        logger.error(
+            "Błąd MySQL podczas zapisu świecy IBKR %s: %s", candle.symbol, error
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się zapisać świecy w bazie MySQL.",
+        ) from error
+    return Response(
+        content=f"{int(saved)}\n0\n", media_type="text/plain; charset=utf-8"
+    )
+
+
+def _process_ctrader_candle(candle: CTraderCandleRecord) -> int:
+    """Uruchamia istniejące strategie dla nowej świecy cTrader.
+
+    Args:
+        candle: Zamknięta świeca zapisana już w tabeli cTrader.
+
+    Returns:
+        Liczba nowych sygnałów wymagających dźwięku.
+
+    Raises:
+        HTTPException: Gdy potok strategii odrzuci świecę.
+    """
+    strategy_candle = IBKRCandleRecord(
+        symbol=strategy_symbol(candle.symbol),
+        datetime=candle.datetime,
+        open=candle.open,
+        high=candle.high,
+        low=candle.low,
+        close=candle.close,
+        volume=candle.volume,
+        bid=candle.bid,
+        ask=candle.ask,
+    )
+    response = _process_live_ibkr_candle(
+        strategy_candle,
+        SimpleNamespace(app=app),
+        save_candle=app.state.repository.save_ctrader_signals,
+    )
+    if response.status_code != 200:
+        logger.warning(
+            "cTrader: strategie dla %s zakończone częściowym błędem.",
+            candle.symbol,
+        )
+    lines = response.body.decode("utf-8").split()
+    return int(lines[-1]) if lines else 0
 
 
 @app.post("/api/candles/ibkr/verify", response_class=Response)
@@ -9386,9 +9606,23 @@ def save_ibkr_candle_batch(
 
 
 def _process_live_ibkr_candle(
-    candle: IBKRCandleRecord, request: Request
+    candle: IBKRCandleRecord,
+    request: Request,
+    save_candle: Callable[..., tuple[bool, int]] | None = None,
 ) -> Response:
-    """Zapisuje świecę IBKR i przetwarza istniejące strategie dla niej."""
+    """Przetwarza istniejące strategie dla zamkniętej świecy aktywnego brokera.
+
+    Args:
+        candle: Zamknięta świeca.
+        request: Obiekt z ``app.state`` (strategie i repozytorium).
+        save_candle: Zapis świecy i sygnałów; domyślnie zapis IBKR.
+
+    Returns:
+        Tekst ``status zapisu`` i ``liczba sygnałów``.
+
+    Raises:
+        HTTPException: Gdy świecy nie da się przyjąć.
+    """
     if not is_monitored_product(candle.symbol):
         raise HTTPException(
             status_code=422,
@@ -9475,10 +9709,9 @@ def _process_live_ibkr_candle(
                     grok45_v2_signal = _generate_grok45_v2_signal(
                         updated_grok45_v2_candles
                     )
-            saved_candle, signal_save_count = (
-                request.app.state.repository.save_ibkr_candle(
-                    candle, signal, grok45_v2_signal
-                )
+            save = save_candle or request.app.state.repository.save_ibkr_candle
+            saved_candle, signal_save_count = save(
+                candle, signal, grok45_v2_signal
             )
             new_gap_count = 0
             saved_candle_count = int(saved_candle)
@@ -9790,13 +10023,15 @@ def save_candle(candle: CandleRecord, request: Request) -> Response:
             status_code=409,
             detail="Świeca legacy jest nieprawidłowa.",
         ) from error
-    _process_human_reference_candle(
-        request,
-        candle.symbol,
-        candle.datetime,
-        datetime.now(timezone.utc),
-        source="legacy",
-    )
+    # Przy źródle cTrader strategie nie korzystają ze starszych świec.
+    if active_candle_source() is CandleSource.IBKR:
+        _process_human_reference_candle(
+            request,
+            candle.symbol,
+            candle.datetime,
+            datetime.now(timezone.utc),
+            source="legacy",
+        )
     return Response(
         content=f"{new_gap_count}\n0",
         media_type="text/plain; charset=utf-8",
@@ -9902,6 +10137,9 @@ def _process_candle_batch_strategies(
         ValueError: Gdy dane świecy nie mogą zostać wykorzystane przez strategię.
         RuntimeError: Gdy strategia nie może ocenić zapisanej świecy.
     """
+    # Przy źródle cTrader paczki IBKR służą tylko do porównań.
+    if active_candle_source() is CandleSource.CTRADER:
+        return
     try:
         with strategy_lock:
             batch_claude_usdjpy_candles = sorted(

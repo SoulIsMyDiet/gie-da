@@ -26,6 +26,7 @@ from typing import Any, Iterable
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from signal_candle_source import CandleSource
 from transaction_details_repository import TransactionDetailsData
 from transaction_pip_distance import calculate_price_distances
 from transaction_simulation_rules import (
@@ -237,7 +238,7 @@ def build_scalar_pairs(data: TransactionDetailsData) -> list[tuple[str, Any]]:
 
     window = data.candle_window
     pairs += [
-        ("candle_source", "candles_IBKR"),
+        ("candle_source", CandleSource.from_value(t.get("candle_source")).table),
         ("candle_count", len(data.candles)),
         ("candle_window_start_epoch", utc_epoch(window[0]) if window else ""),
         ("candle_window_end_epoch", utc_epoch(window[1]) if window else ""),

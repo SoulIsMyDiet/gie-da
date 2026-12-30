@@ -343,6 +343,25 @@ rachunku demo IC Markets EU (bez opóźnienia w czasie sesji):
 | ES | US500 | US500 | CFD na indeks, **inny instrument** niż kontrakt ES |
 | AAPL | — | — | brak akcji w cTrader IC Markets EU |
 
+### Obliczenia i strategie na świecach cTrader
+
+Gdy w `.env` są klucze aplikacji cTrader, **nowe** sygnały liczone są na
+świecach cTrader: strategie, salda, potencjał, transakcje i warianty TP/SL.
+
+- Każdy sygnał ma w kolumnie `signals.candle_source` swojego brokera
+  (`IBKR` albo `CTRADER`). Stare sygnały pozostają `IBKR` i są dalej liczone
+  na `candles_IBKR`. Świece obu brokerów nigdy nie są mieszane.
+- Widok `candles_cTrader_M1` pokazuje świece w kształcie tabeli IBKR
+  (`US500` pod nazwą `ES`).
+- IBKR nadal zbiera swoje świece, ale nie uruchamia strategii.
+- AAPL nie ma w cTrader, więc nie dostaje nowych sygnałów.
+- Sygnały `ES` z cTrader nie tworzą propozycji zleceń IBKR (to CFD, nie
+  kontrakt).
+- Dźwięk nowego sygnału odbiera aplikacja przez
+  `GET /api/ctrader/signal-sounds`.
+- Powrót do IBKR: `SIGNAL_CANDLE_SOURCE=IBKR` w `.env` i ponowne uruchomienie
+  API.
+
 Obsługa transakcji ma już port `OrderGateway` w
 `src/stockmarket/RealTrading/TradingPorts.h`, implementowany przez
 `IBKRTradingEngine`. Konkretne szczegóły pozostają w `IBGatewayClient` i

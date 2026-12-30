@@ -9,6 +9,15 @@ from decimal import Decimal
 import config
 from schedule import as_utc
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 
 # Backend: granice wynikają z podpisanej kolumny SMALLINT, nie ze strefy Warszawy.
 _MIN_OFFSET_MINUTES = -32768
@@ -86,14 +95,14 @@ class SP500Storage:
         while True:
             if last_key is None:
                 cursor.execute(
-                    """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
-                       FROM candles_IBKR WHERE symbol = %s AND `datetime` <= %s
+                    f"""SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
+                       FROM {CANDLE_TABLE} WHERE symbol = %s AND `datetime` <= %s
                        ORDER BY `datetime` DESC, utc_offset_minutes DESC LIMIT %s""",
                     (config.DB_SYMBOL, upper, _CANDLE_PAGE_SIZE))
             else:
                 cursor.execute(
-                    """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
-                       FROM candles_IBKR WHERE symbol = %s AND `datetime` <= %s
+                    f"""SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
+                       FROM {CANDLE_TABLE} WHERE symbol = %s AND `datetime` <= %s
                        AND (`datetime` < %s OR (`datetime` = %s AND utc_offset_minutes < %s))
                        ORDER BY `datetime` DESC, utc_offset_minutes DESC LIMIT %s""",
                     (config.DB_SYMBOL, upper, last_key[0], last_key[0], last_key[1], _CANDLE_PAGE_SIZE))
@@ -256,11 +265,11 @@ class SP500Storage:
                 raise
             if signal != "NONE":
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO signal_potention (signal_id, average_spread)
                     SELECT signals.id, source_candle.ask - source_candle.bid
                     FROM signals
-                    JOIN candles_IBKR AS source_candle
+                    JOIN {CANDLE_TABLE} AS source_candle
                         ON source_candle.symbol = signals.product
                         AND DATE_SUB(
                             source_candle.datetime,

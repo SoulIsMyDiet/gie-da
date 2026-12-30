@@ -33,6 +33,7 @@ class CandleCollector:
         repository: CTraderMarketDataRepository,
         downloader: TrendbarDownloader | None = None,
         clock: Callable[[], float] = time.time,
+        on_new_candles: Callable[[list], None] | None = None,
     ) -> None:
         """Zapamiętuje zależności.
 
@@ -40,7 +41,9 @@ class CandleCollector:
             repository: Zapis i odczyt tabel cTrader.
             downloader: Pobieranie z serwera.
             clock: Bieżący czas UTC w sekundach.
+            on_new_candles: Dostaje świeżo zamknięte świece po ich zapisie.
         """
+        self._on_new_candles = on_new_candles
         self._repository = repository
         self._downloader = downloader or TrendbarDownloader()
         self._clock = clock
@@ -140,3 +143,11 @@ class CandleCollector:
                 candle = candle.model_copy(update={"bid": bid, "ask": ask})
             candles.append(candle)
         self._repository.save_candles(candles)
+        # Pierwsze pobranie historii (brak "last") nie tworzy sygnałów.
+        if self._on_new_candles is not None and last is not None:
+            fresh = [
+                candle for candle in candles
+                if candle.acquisition_mode == "LIVE" and candle.datetime > last
+            ]
+            if fresh:
+                self._on_new_candles(fresh)

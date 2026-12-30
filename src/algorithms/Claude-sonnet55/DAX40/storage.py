@@ -20,6 +20,15 @@ from .config import (
     WARSAW_TIMEZONE,
 )
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,9 +52,9 @@ class DAX40Storage:
         try:
             cursor = connection.cursor(dictionary=True)
             cursor.execute(
-                """
+                f"""
                 SELECT datetime, utc_offset_minutes, open, high, low, close, volume
-                FROM candles_IBKR
+                FROM {CANDLE_TABLE}
                 WHERE symbol = %s
                 ORDER BY DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE) DESC
                 LIMIT %s
@@ -201,11 +210,11 @@ class DAX40Storage:
             inserted = cursor.rowcount == 1
             if inserted and signal_type in {"LONG", "SHORT"}:
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO signal_potention (signal_id, average_spread)
                     SELECT signals.id, source_candle.ask - source_candle.bid
                     FROM signals
-                    JOIN candles_IBKR AS source_candle
+                    JOIN {CANDLE_TABLE} AS source_candle
                         ON source_candle.symbol = signals.product
                         AND DATE_SUB(
                             source_candle.datetime,

@@ -1571,6 +1571,31 @@ bool CandleHistoryClient::fetchGrokNotificationCursor(
     return true;
 }
 
+// Backend
+/**
+ * Pobiera liczbę nowych sygnałów ze świec cTrader; API zeruje licznik.
+ * @param signalCount Otrzymuje liczbę dźwięków do odtworzenia.
+ * @param error Otrzymuje opis błędu żądania lub odpowiedzi.
+ * @return true, jeśli odpowiedź zawierała poprawną liczbę.
+ */
+bool CandleHistoryClient::fetchCtraderSignalSounds(
+    std::size_t& signalCount, std::string& error) {
+    std::string response;
+    if (!fetchApiResponse(L"/api/ctrader/signal-sounds", response, error)) {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(response.c_str(), &end, 10);
+    // Górny limit chroni przed serią dźwięków z uszkodzonej odpowiedzi.
+    if (end == response.c_str() || (*end != '\n' && *end != '\0') ||
+        parsed > 100) {
+        error = "Lokalne API zwróciło nieprawidłową liczbę sygnałów cTrader.";
+        return false;
+    }
+    signalCount = parsed;
+    return true;
+}
+
 /**
  * Pobiera stronę identyfikatorów i sprawdza jej spójność przed przekazaniem.
  * @param afterId Ostatni wcześniej obsłużony identyfikator.

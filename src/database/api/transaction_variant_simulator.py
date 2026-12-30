@@ -47,6 +47,8 @@ class SourceTransaction:
     status: str
     signal_close_utc: datetime
     opened_at_utc: datetime | None
+    # Broker świec sygnału: "IBKR" albo "CTRADER".
+    candle_source: str = "IBKR"
 
 
 @dataclass(frozen=True)

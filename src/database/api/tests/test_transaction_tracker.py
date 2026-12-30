@@ -189,7 +189,7 @@ def test_transaction_duration_counts_candles_across_weekend_gap() -> None:
     opened_at = datetime(2026, 11, 20, 22, 0)
     exit_candle_open = datetime(2026, 11, 23, 0, 0)
 
-    elapsed_candles = TransactionTracker._count_transaction_candles(
+    elapsed_candles = TransactionTracker()._count_transaction_candles(
         cursor,
         "EUR/USD",
         opened_at,

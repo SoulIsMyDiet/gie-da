@@ -11,6 +11,15 @@ from decimal import Decimal
 from typing import Optional, List
 import mysql.connector
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 try:
     from .config import (
         INSTRUMENT,
@@ -54,7 +63,7 @@ class CandleDatabase:
             connection = mysql.connector.connect(**self.database_settings)
             cursor = connection.cursor(dictionary=True)
 
-            query = """
+            query = f"""
                 SELECT 
                     datetime,
                     utc_offset_minutes,
@@ -63,7 +72,7 @@ class CandleDatabase:
                     low,
                     close,
                     volume
-                FROM candles_IBKR
+                FROM {CANDLE_TABLE}
                 WHERE symbol = %s
                 ORDER BY datetime DESC
                 LIMIT %s
@@ -197,11 +206,11 @@ class CandleDatabase:
             signal_was_inserted = cursor.rowcount == 1
             if signal_was_inserted and signal_type.lower() in ("long", "short"):
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO signal_potention (signal_id, average_spread)
                     SELECT signals.id, source_candle.ask - source_candle.bid
                     FROM signals
-                    JOIN candles_IBKR AS source_candle
+                    JOIN {CANDLE_TABLE} AS source_candle
                         ON source_candle.symbol = signals.product
                         AND DATE_SUB(
                             source_candle.datetime,

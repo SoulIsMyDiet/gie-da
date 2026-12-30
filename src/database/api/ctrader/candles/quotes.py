@@ -50,7 +50,10 @@ class SpotQuoteBook:
     def quote_for(
         self, symbol_id: int, minute: int
     ) -> tuple[Decimal | None, Decimal | None]:
-        """Zwraca ostatnie BID/ASK z podanej minuty.
+        """Zwraca BID/ASK obowiązujące w podanej minucie.
+
+        Serwer wysyła notowanie tylko po zmianie ceny, więc dla cichej minuty
+        używamy ostatniego z maksymalnie 10 poprzednich minut.
 
         Args:
             symbol_id: Identyfikator instrumentu.
@@ -59,4 +62,8 @@ class SpotQuoteBook:
         Returns:
             Para ``(bid, ask)`` albo ``(None, None)``.
         """
-        return self._minutes.get(symbol_id, {}).get(minute, (None, None))
+        known = self._minutes.get(symbol_id, {})
+        usable = [
+            k for k in known if minute - REMEMBERED_MINUTES < k <= minute
+        ]
+        return known[max(usable)] if usable else (None, None)

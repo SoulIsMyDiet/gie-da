@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Protocol, Sequence
 
+from signal_candle_source import CandleSource
 from transaction_simulation_rules import (
     BALANCE_QUANTUM,  # noqa: F401  (zachowane dla zgodności importów)
     calculate_balance,
@@ -37,7 +38,19 @@ class TransactionCandle:
 
 
 class TransactionTracker:
-    """Otwiera oczekujące pozycje i zamyka je po osiągnięciu SL albo TP."""
+    """Otwiera oczekujące pozycje i zamyka je po osiągnięciu SL albo TP.
+
+    Jeden obiekt liczy wyłącznie na świecach jednego brokera i zmienia tylko
+    transakcje sygnałów z tego samego źródła - świece nigdy się nie mieszają.
+    """
+
+    def __init__(self, source: CandleSource = CandleSource.IBKR) -> None:
+        """Zapamiętuje brokera, którego świece i sygnały będą przetwarzane.
+
+        Args:
+            source: Źródło świec; domyślnie IBKR (dane historyczne).
+        """
+        self._source = source
 
     def process_candles(
         self, cursor: Any, candles: Sequence[CandleLike]
@@ -94,23 +107,23 @@ class TransactionTracker:
             raise ValueError("Czas sygnału musi zawierać strefę czasową.")
         cutoff = signal_close_utc.astimezone(timezone.utc).replace(tzinfo=None)
         if require_start_candle and not market_candle_exists(
-            cursor, symbol, cutoff
+            cursor, symbol, cutoff, self._source
         ):
             return
         candles = self._fetch_historical_candles(cursor, symbol, cutoff)
         self._process_candles_by_symbol(cursor, {symbol: candles})
 
-    @staticmethod
     def _fetch_historical_candles(
+        self,
         cursor: Any,
         symbol: str,
         cutoff_utc: datetime,
     ) -> list[TransactionCandle]:
         """Pobiera świece instrumentu od wskazanego czasu UTC w kolejności."""
         cursor.execute(
-            """
+            f"""
             SELECT datetime, utc_offset_minutes, high, low
-            FROM candles_IBKR
+            FROM {self._source.table}
             WHERE symbol = %s
                 AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE) >= %s
             ORDER BY DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)
@@ -157,7 +170,7 @@ class TransactionTracker:
             first_repaired_time = min(repaired_times)
             last_repaired_time = max(repaired_times)
             cursor.execute(
-                """
+                f"""
                 SELECT t.id, s.product,
                        COALESCE(
                            t.calculation_start_utc, t.signal_close_utc
@@ -168,6 +181,7 @@ class TransactionTracker:
                 FROM `transactions` AS t
                 JOIN signals AS s ON s.id = t.signal_id
                 WHERE s.product = %s
+                    AND s.candle_source = '{self._source.value}'
                     AND t.transaction_status IN (
                         'awaiting', 'in progress', 'closed'
                     )
@@ -182,7 +196,7 @@ class TransactionTracker:
                         t.calculation_start_utc IS NULL
                         OR EXISTS (
                             SELECT 1
-                            FROM candles_IBKR AS start_candle
+                            FROM {self._source.table} AS start_candle
                             WHERE start_candle.symbol = s.product
                                 AND DATE_SUB(
                                     start_candle.datetime,
@@ -310,12 +324,13 @@ class TransactionTracker:
             FROM `transactions` AS t
             JOIN signals AS s ON s.id = t.signal_id
             WHERE s.product IN ({placeholders})
+                AND s.candle_source = '{self._source.value}'
                 AND t.transaction_status IN ('awaiting', 'in progress')
                 AND (
                     t.calculation_start_utc IS NULL
                     OR EXISTS (
                         SELECT 1
-                        FROM candles_IBKR AS start_candle
+                        FROM {self._source.table} AS start_candle
                         WHERE start_candle.symbol = s.product
                             AND DATE_SUB(
                                 start_candle.datetime,
@@ -465,8 +480,8 @@ class TransactionTracker:
             )
             break
 
-    @staticmethod
     def _count_open_delay_minutes(
+        self,
         cursor: Any,
         symbol: str,
         signal_close_utc: datetime,
@@ -474,9 +489,9 @@ class TransactionTracker:
     ) -> int:
         """Zwraca numer świecy M1, która osiągnęła cenę wejścia."""
         cursor.execute(
-            """
+            f"""
             SELECT COUNT(*)
-            FROM candles_IBKR
+            FROM {self._source.table}
             WHERE symbol = %s
                 AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)
                     >= %s
@@ -492,8 +507,8 @@ class TransactionTracker:
             )
         return int(row[0])
 
-    @staticmethod
     def _count_transaction_candles(
+        self,
         cursor: Any,
         symbol: str,
         opened_at_utc: datetime,
@@ -501,9 +516,9 @@ class TransactionTracker:
     ) -> int:
         """Liczy świece od otwarcia do świecy wyjścia, niezależnie od przerw."""
         cursor.execute(
-            """
+            f"""
             SELECT COUNT(*)
-            FROM candles_IBKR
+            FROM {self._source.table}
             WHERE symbol = %s
                 AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)
                     >= %s

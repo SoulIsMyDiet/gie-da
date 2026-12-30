@@ -37,6 +37,7 @@ from transaction_start_time import (
     resolve_signal_close_utc,
     uses_insert_time_anchor,
 )
+from signal_candle_source import CandleSource
 from transaction_tracker import TransactionTracker
 from transaction_variant_service import TransactionVariantService
 
@@ -1185,6 +1186,7 @@ class _PromptContextCache:
         algorithm_name: str,
         product: str,
         signal_close_utc: datetime,
+        candle_source: CandleSource = CandleSource.IBKR,
     ) -> None:
         """Zapamiętuje dane potrzebne do wyliczenia kontekstu.
 
@@ -1193,7 +1195,9 @@ class _PromptContextCache:
             algorithm_name: Nazwa algorytmu generującego sygnał.
             product: Symbol instrumentu.
             signal_close_utc: Czas zamknięcia świecy sygnałowej (UTC).
+            candle_source: Broker świec, na których powstał sygnał.
         """
+        self._candle_source = candle_source
         self._worker = worker
         self._algorithm_name = algorithm_name
         self._product = product
@@ -1231,7 +1235,10 @@ class _PromptContextCache:
             return ""
         if self._candle_value is None:
             history = self._worker._repository.fetch_prompt_candle_history(
-                self._product, MAXIMUM_HISTORY_SIZE, self._signal_close_utc
+                self._product,
+                MAXIMUM_HISTORY_SIZE,
+                self._signal_close_utc,
+                source=self._candle_source,
             )
             self._candle_value = CandlePromptContextBuilder.build_json(
                 self._product, history
@@ -1972,7 +1979,8 @@ class AIVerificationWorker:
                     """
                     SELECT j.id, j.signal_id, s.product, s.datetime, s.price,
                            s.`signal`, s.algorithm_name, s.signal_parameters,
-                           s.source_timestamp, j.assigned_provider_id
+                           s.source_timestamp, j.assigned_provider_id,
+                           s.candle_source
                     FROM ai_verification_jobs AS j
                     JOIN signals AS s ON s.id = j.signal_id
                     WHERE j.status = 'pending'
@@ -2027,7 +2035,7 @@ class AIVerificationWorker:
                     job[1],
                     assigned_provider_id,
                 )
-                return job[:9] + (assigned_provider_id,)
+                return job[:9] + (assigned_provider_id,) + tuple(job[10:])
             finally:
                 cursor.close()
         finally:
@@ -2047,16 +2055,25 @@ class AIVerificationWorker:
             source_timestamp,
         ) = job[:9]
         assigned_provider_id = job[9] if len(job) > 9 else None
+        # Sygnał liczony jest wyłącznie na świecach swojego brokera.
+        candle_source = CandleSource.from_value(
+            job[10] if len(job) > 10 else None
+        )
         full_prompt: str | None = None
         response_text: str | None = None
         verifier_results: tuple[VerifierResult, ...] = ()
         try:
+            spread_arguments = (
+                {} if candle_source is CandleSource.IBKR
+                else {"source": candle_source}
+            )
             true_spread = self._repository.fetch_ibkr_spread(
-                product, source_timestamp
+                product, source_timestamp, **spread_arguments
             )
             if true_spread is None:
                 raise AIVerificationError(
-                    "Brak świecy IBKR lub kwotowań bid/ask dla sygnału."
+                    f"Brak świecy {candle_source.value} lub kwotowań "
+                    "bid/ask dla sygnału."
                 )
             signal_parameters = _parse_signal_parameters(
                 signal_parameters_value
@@ -2103,6 +2120,7 @@ class AIVerificationWorker:
                 algorithm_name,
                 product,
                 signal_close_utc,
+                candle_source,
             )
             full_prompts: dict[str, str] = {}
             for provider_id, (_pid, _vid, template) in prompts_by_provider.items():
@@ -2162,6 +2180,7 @@ class AIVerificationWorker:
                 true_spread,
                 source_timestamp=source_timestamp,
                 prompt_version_id=prompt_version_id,
+                candle_source=candle_source,
             )
             LOGGER.info(
                 "Zapisano wynik weryfikacji sygnału %s dla dostawców: %s.",
@@ -2649,6 +2668,7 @@ class AIVerificationWorker:
         true_spread: Decimal,
         source_timestamp: int | None = None,
         prompt_version_id: int | None = None,
+        candle_source: CandleSource = CandleSource.IBKR,
     ) -> None:
         """Zapisuje wyniki wszystkich modeli i oba profile atomowo.
 
@@ -2662,9 +2682,10 @@ class AIVerificationWorker:
             verifier_results: Odpowiedzi modeli wraz z nazwami i identyfikatorami.
             prompt_id: Identyfikator rekordu promptu użytego przy generowaniu.
             full_prompt: Pełny prompt wysłany do dostawcy.
-            true_spread: Spread obliczony z kwotowań świecy IBKR sygnału.
+            true_spread: Spread obliczony z kwotowań świecy brokera sygnału.
             source_timestamp: Epoka UTC otwarcia świecy źródłowej.
             prompt_version_id: Konkretna wersja promptu weryfikującego.
+            candle_source: Broker świec używany do liczenia transakcji.
 
         Raises:
             mysql.connector.Error: Gdy transakcja zapisu w MySQL nie powiedzie się.
@@ -2684,7 +2705,7 @@ class AIVerificationWorker:
                 calculation_start_utc = None
                 if has_insert_time_anchor:
                     calculation_start_utc = find_insert_minute_utc(
-                        cursor, product, source_timestamp
+                        cursor, product, source_timestamp, candle_source
                     )
                     if calculation_start_utc is None:
                         raise AIVerificationError(
@@ -2822,15 +2843,20 @@ class AIVerificationWorker:
                             """,
                             (verifier_result.attempt_id,),
                         )
+                transaction_tracker = (
+                    self._transaction_tracker
+                    if candle_source is CandleSource.IBKR
+                    else TransactionTracker(candle_source)
+                )
                 if has_insert_time_anchor:
-                    self._transaction_tracker.process_historical_candles(
+                    transaction_tracker.process_historical_candles(
                         cursor,
                         product,
                         calculation_start_utc.replace(tzinfo=timezone.utc),
                         require_start_candle=True,
                     )
                 else:
-                    self._transaction_tracker.process_historical_candles(
+                    transaction_tracker.process_historical_candles(
                         cursor, product, signal_close_utc
                     )
                 # Backend: warianty nie mogą zablokować zapisu oryginalnej transakcji.

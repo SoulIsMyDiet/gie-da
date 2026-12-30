@@ -11,6 +11,15 @@ from mysql.connector import Error as MySQLError
 
 from . import config
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 WARSAW = ZoneInfo("Europe/Warsaw")
 
 
@@ -136,8 +145,8 @@ class XAUUSDStorage:
         try:
             cursor = connection.cursor(dictionary=True)
             cursor.execute(
-                """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
-                   FROM candles_IBKR
+                f"""SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
+                   FROM {CANDLE_TABLE}
                    WHERE symbol = %s AND utc_offset_minutes BETWEEN 60 AND 120
                      AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) <= %s
                    ORDER BY DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) DESC
@@ -214,11 +223,11 @@ class XAUUSDStorage:
                 raise
             if signal in ("long", "short"):
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO signal_potention (signal_id, average_spread)
                     SELECT signals.id, source_candle.ask - source_candle.bid
                     FROM signals
-                    JOIN candles_IBKR AS source_candle
+                    JOIN {CANDLE_TABLE} AS source_candle
                         ON source_candle.symbol = signals.product
                         AND DATE_SUB(
                             source_candle.datetime,

@@ -19,7 +19,7 @@ _SOURCE_SELECT = """
            t.take_profit_price, t.stop_loss_price, t.true_spread, s.price,
            t.transaction_status,
            COALESCE(t.calculation_start_utc, t.signal_close_utc),
-           t.opened_at_utc
+           t.opened_at_utc, s.candle_source
     FROM `transactions` AS t
     JOIN signals AS s ON s.id = t.signal_id
 """
@@ -90,6 +90,7 @@ def _to_source(row: Sequence[Any]) -> SourceTransaction:
         status=row[8],
         signal_close_utc=row[9],
         opened_at_utc=row[10],
+        candle_source=row[11] if len(row) > 11 else "IBKR",
     )
 
 

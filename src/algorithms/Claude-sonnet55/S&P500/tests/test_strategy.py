@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Kalkulator potencjału importuje moduły sąsiadujące z nim w API.
+sys.path.append(str(Path(__file__).resolve().parents[4] / "database" / "api"))
 import config
 from backtest import TradeParameters, run_backtest, simulate_trade
 from indicators import completed_five_minute_candles

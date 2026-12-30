@@ -6,6 +6,15 @@ import json
 import os
 from typing import Any
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 try:
     from . import config
     from .schedule import as_utc
@@ -66,9 +75,9 @@ class BTCUSDStorage:
         try:
             cursor = connection.cursor(dictionary=True)
             cursor.execute(
-                """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume,
+                f"""SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume,
                           bid, ask
-                   FROM candles_IBKR
+                   FROM {CANDLE_TABLE}
                    WHERE symbol = %s
                      AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) <= %s
                    ORDER BY `datetime` DESC, utc_offset_minutes DESC

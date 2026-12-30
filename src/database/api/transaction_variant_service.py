@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
 import transaction_variant_repository as repository
+from signal_candle_source import CandleSource
 from transaction_tracker import TransactionTracker
 from transaction_variant_definitions import (
     ALTERNATIVE_VARIANTS,
@@ -176,20 +177,26 @@ class TransactionVariantService:
         existing = repository.load_existing_variants(
             cursor, [source.transaction_id for source in sources]
         )
-        work: dict[str, list[tuple[SourceTransaction, VariantDefinition]]] = {}
+        # Grupa = (instrument, broker), więc świece brokerów się nie mieszają.
+        work: dict[
+            tuple[str, str], list[tuple[SourceTransaction, VariantDefinition]]
+        ] = {}
         for source in sources:
             for variant in self._variants:
                 if self._needs_calculation(
                     existing.get((source.transaction_id, variant.key)),
                     retry_failed,
                 ):
-                    work.setdefault(source.product, []).append((source, variant))
+                    key = (source.product, source.candle_source)
+                    work.setdefault(key, []).append((source, variant))
                 else:
                     stats.skipped += 1
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        for product, items in work.items():
-            candles = self._load_market_data(cursor, product, items)
+        for (product, candle_source), items in work.items():
+            candles = self._load_market_data(
+                cursor, product, items, CandleSource.from_value(candle_source)
+            )
             for source, variant in items:
                 result = simulate_variant(source, variant, candles)
                 repository.save_result(
@@ -219,8 +226,9 @@ class TransactionVariantService:
         cursor: Any,
         product: str,
         items: Sequence[tuple[SourceTransaction, VariantDefinition]],
+        candle_source: CandleSource = CandleSource.IBKR,
     ) -> list[MarketCandle]:
-        """Pobiera raz na instrument świece potrzebne do symulacji."""
+        """Pobiera raz na instrument i brokera świece potrzebne do symulacji."""
         needing_candles = [
             source
             for source, _variant in items
@@ -230,7 +238,7 @@ class TransactionVariantService:
         if not needing_candles:
             return []
         earliest = min(scan_start_utc(source) for source in needing_candles)
-        fetched = TransactionTracker._fetch_historical_candles(
+        fetched = TransactionTracker(candle_source)._fetch_historical_candles(
             cursor, product, earliest
         )
         return [

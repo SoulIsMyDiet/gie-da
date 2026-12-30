@@ -40,6 +40,17 @@ def _tab_line(key: str, value: object) -> str:
     return f"{key}\t{text}\n"
 
 
+@router.get("/api/ctrader/signal-sounds", response_class=PlainTextResponse)
+def ctrader_signal_sounds(request: Request) -> str:
+    """Podaje i zeruje liczbę nowych sygnałów cTrader do zagrania dźwięku.
+
+    Returns:
+        Jeden wiersz z liczbą.
+    """
+    counter = getattr(request.app.state, "ctrader_sounds", None)
+    return f"{counter.take() if counter is not None else 0}\n"
+
+
 @router.get("/api/ctrader/status", response_class=PlainTextResponse)
 def ctrader_status(request: Request = None) -> str:
     """Opisuje stan konfiguracji i autoryzacji, bez żadnych sekretów.

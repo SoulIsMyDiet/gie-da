@@ -124,6 +124,9 @@ class RealTradeProposalMatcher:
             "UTC_TIMESTAMP(6) - INTERVAL %s SECOND",
             "NOT EXISTS (SELECT 1 FROM real_trade_proposals rp "
             "WHERE rp.signal_id = s.id)",
+            # Sygnały US500 (cTrader) nie tworzą propozycji zleceń IBKR na ES -
+            # to inny instrument (kontrakt CFD zamiast futures).
+            "NOT (s.product = 'ES' AND s.candle_source = 'CTRADER')",
             *conditions,
         ]
         query_values = [

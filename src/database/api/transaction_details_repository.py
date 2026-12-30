@@ -19,6 +19,8 @@ from typing import Any
 
 import mysql.connector
 
+from signal_candle_source import CandleSource
+
 # Ile minut świec M1 pokazujemy przed najwcześniejszym punktem transakcji.
 CHART_MINUTES_BEFORE = 30
 
@@ -208,7 +210,7 @@ class TransactionDetailsRepository:
                 s.datetime AS signal_datetime, s.product, s.price AS signal_price,
                 s.`signal` AS signal_direction, s.algorithm_name,
                 s.signal_parameters, s.ai_decision AS signal_ai_decision,
-                s.candles_count, s.source_timestamp,
+                s.candles_count, s.source_timestamp, s.candle_source,
                 s.transaction_id AS signal_legacy_transaction_id,
                 p.saldo_10aggr_candles AS potential_saldo_10,
                 p.saldo_20_aggr_candles AS potential_saldo_20,
@@ -346,8 +348,8 @@ class TransactionDetailsRepository:
     def _attach_candles(cursor: Any, data: TransactionDetailsData) -> None:
         """Dołącza świece M1 z ograniczonego okna czasu.
 
-        Świece pochodzą z ``candles_IBKR`` - tej samej tabeli, z której korzysta
-        tracker transakcji. Czas UTC = ``datetime`` - ``utc_offset_minutes``.
+        Świece pochodzą z tabeli brokera zapisanego przy sygnale (IBKR albo
+        cTrader), tej samej, z której korzysta tracker transakcji. Czas UTC = ``datetime`` - ``utc_offset_minutes``.
         Zapytanie używa najpierw indeksu po surowym ``datetime``, a dokładny
         filtr UTC stosuje dopiero na wąskim wycinku.
         """
@@ -357,12 +359,15 @@ class TransactionDetailsRepository:
             return
         data.candle_window = (window_start, window_end)
         margin = timedelta(minutes=CHART_INDEX_MARGIN_MINUTES)
+        table = CandleSource.from_value(
+            data.transaction.get("candle_source")
+        ).table
         cursor.execute(
-            """
+            f"""
             SELECT DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)
                        AS candle_open_utc,
                    open, high, low, close, bid, ask
-            FROM candles_IBKR
+            FROM {table}
             WHERE symbol = %s
                 AND datetime BETWEEN %s AND %s
                 AND DATE_SUB(datetime, INTERVAL utc_offset_minutes MINUTE)

@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_DOWN
 from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
+from signal_candle_source import CandleSource
 from transaction_start_time import (
     find_insert_minute_utc,
     market_candle_exists,
@@ -216,13 +217,15 @@ class SignalPotentialCalculator:
         cursor: Any,
         product_symbols: set[str] | None = None,
         signal_ids: Sequence[int] | None = None,
+        source: CandleSource = CandleSource.IBKR,
     ) -> None:
         """Zapisuje wyniki raz, gdy upłynie pierwsze 60-minutowe okno sygnału.
 
         Gotowość okna rozpoznaje po zapisaniu świecy o czasie równym lub
         późniejszym niż oczekiwany początek 60. świecy. Brakujące minuty
         pozostają puste i nie biorą udziału w obliczeniach. Sygnały do ID 5230
-        korzystają z tabeli ``candles``, a nowsze z ``candles_IBKR``.
+        korzystają z tabeli ``candles``, a nowsze ze świec brokera zapisanego
+        przy sygnale (parametr ``source``): IBKR albo cTrader.
         Dla nowych sygnałów GER30 i ES okno zaczyna się w minucie
         ``insert_date`` świecy źródłowej i czeka na dokładnie pasującą świecę M1.
         Niepoprawny czas w parametrach sygnału zastępuje czasem zapisanym
@@ -256,6 +259,7 @@ class SignalPotentialCalculator:
             JOIN signals AS s ON s.id = p.signal_id
             WHERE p.potential_calculated = FALSE
                 AND s.`signal` IN ('long', 'short')
+                AND s.candle_source = '{source.value}'
                 {signal_filter}
                 {product_filter}
             ORDER BY p.signal_id
@@ -308,10 +312,10 @@ class SignalPotentialCalculator:
                     )
             if uses_insert_time_anchor(signal_id, product):
                 insert_minute = find_insert_minute_utc(
-                    cursor, product, source_timestamp
+                    cursor, product, source_timestamp, source
                 )
                 if insert_minute is None or not market_candle_exists(
-                    cursor, product, insert_minute
+                    cursor, product, insert_minute, source
                 ):
                     continue
                 signal_timestamp = insert_minute
@@ -326,7 +330,7 @@ class SignalPotentialCalculator:
             candle_table = (
                 "candles"
                 if signal_id <= LEGACY_CANDLE_SOURCE_MAX_SIGNAL_ID
-                else "candles_IBKR"
+                else source.table
             )
             cursor.execute(
                 f"""

@@ -490,6 +490,21 @@ void StockPriceMonitor::runNotifications() {
             succeeded = false;
         }
 
+        // Sygnały ze świec cTrader: liczba dźwięków do odtworzenia.
+        std::size_t ctraderSignals = 0;
+        std::string ctraderError;
+        bool ctraderSucceeded = CandleHistoryClient::fetchCtraderSignalSounds(
+            ctraderSignals, ctraderError);
+        if (ctraderSucceeded && !playSavedSignalSounds(ctraderSignals)) {
+            ctraderError = "Nie udało się odtworzyć dźwięku sygnału cTrader.";
+            ctraderSucceeded = false;
+        }
+        if (!ctraderSucceeded) {
+            error = succeeded ? ctraderError
+                              : error + " | cTrader: " + ctraderError;
+            succeeded = false;
+        }
+
         if (succeeded) {
             setNotificationStatus({});
             retryDelayMs = notificationRetryInitialMs;

@@ -259,6 +259,16 @@ public:
     static bool fetchGrokNotificationCursor(
         std::uint64_t& cursor, std::string& error);
 
+    // Backend
+    /**
+     * Pobiera liczbę nowych sygnałów ze świec cTrader; API zeruje licznik.
+     * @param signalCount Otrzymuje liczbę dźwięków do odtworzenia.
+     * @param error Otrzymuje opis błędu żądania lub odpowiedzi.
+     * @return true, jeśli odpowiedź zawierała poprawną liczbę.
+     */
+    static bool fetchCtraderSignalSounds(
+        std::size_t& signalCount, std::string& error);
+
     /**
      * Pobiera i w całości sprawdza stronę nowych powiadomień Groka.
      * @param afterId Ostatni obsłużony identyfikator.

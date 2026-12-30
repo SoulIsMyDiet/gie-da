@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from signal_candle_source import CandleSource
+
 # Długość świecy M1: tyle upływa od jej otwarcia do zamknięcia.
 CANDLE_DURATION = timedelta(minutes=1)
 LEGACY_DAX40_SIGNAL_MAX_ID = 7744
@@ -65,6 +67,7 @@ def find_insert_minute_utc(
     cursor: Any,
     product: str,
     source_timestamp: int | None,
+    source: CandleSource = CandleSource.IBKR,
 ) -> datetime | None:
     """Zwraca minutę UTC zapisu świecy źródłowej sygnału.
 
@@ -72,6 +75,7 @@ def find_insert_minute_utc(
         cursor: Kursor MySQL używany przez bieżącą operację.
         product: Symbol instrumentu świecy źródłowej.
         source_timestamp: Epoka UTC otwarcia świecy źródłowej.
+        source: Broker, z którego świec liczony jest sygnał.
 
     Returns:
         Początek minuty UTC z ``insert_date`` albo ``None``, jeśli źródła
@@ -94,9 +98,9 @@ def find_insert_minute_utc(
         source_timestamp, timezone.utc
     ).replace(tzinfo=None)
     cursor.execute(
-        """
+        f"""
         SELECT UNIX_TIMESTAMP(insert_date)
-        FROM candles_IBKR
+        FROM {source.table}
         WHERE symbol = %s
             AND DATE_SUB(
                 datetime, INTERVAL utc_offset_minutes MINUTE
@@ -118,6 +122,7 @@ def market_candle_exists(
     cursor: Any,
     product: str,
     candle_open_utc: datetime,
+    source: CandleSource = CandleSource.IBKR,
 ) -> bool:
     """Sprawdza, czy istnieje rzeczywista świeca M1 o podanym otwarciu UTC.
 
@@ -125,6 +130,7 @@ def market_candle_exists(
         cursor: Kursor MySQL używany przez bieżącą operację.
         product: Symbol instrumentu świecy.
         candle_open_utc: Oczekiwany czas otwarcia świecy jako UTC.
+        source: Broker, którego świec szukamy.
 
     Returns:
         ``True`` tylko wtedy, gdy baza zawiera świecę z dokładnym timestampem.
@@ -140,9 +146,9 @@ def market_candle_exists(
             tzinfo=None
         )
     cursor.execute(
-        """
+        f"""
         SELECT 1
-        FROM candles_IBKR
+        FROM {source.table}
         WHERE symbol = %s
             AND DATE_SUB(
                 datetime, INTERVAL utc_offset_minutes MINUTE

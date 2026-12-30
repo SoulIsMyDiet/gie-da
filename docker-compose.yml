@@ -61,6 +61,8 @@ services:
       CTRADER_REDIRECT_URI: ${CTRADER_REDIRECT_URI:-}
       CTRADER_ENVIRONMENT: ${CTRADER_ENVIRONMENT:-demo}
       CTRADER_TOKEN_KEY: ${CTRADER_TOKEN_KEY:-}
+      # Puste = automatycznie (cTrader po skonfigurowaniu); IBKR wymusza stare źródło.
+      SIGNAL_CANDLE_SOURCE: ${SIGNAL_CANDLE_SOURCE:-}
       GROK_SP500_STATE_PATH: /var/lib/grok-sp500/processed.sqlite3
       GIEDA_LOG_DIRECTORY: /var/log/gieda
     volumes:

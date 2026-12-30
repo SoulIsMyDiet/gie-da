@@ -12,6 +12,15 @@ import mysql.connector
 
 import config
 
+# Backend
+# Tabela świec aktywnego brokera. API ustawia zmienną przed załadowaniem
+# algorytmów; bez niej (testy, uruchomienie samodzielne) używany jest IBKR.
+CANDLE_TABLE = (
+    "candles_cTrader_M1"
+    if os.getenv("SIGNAL_CANDLE_SOURCE_ACTIVE") == "CTRADER"
+    else "candles_IBKR"
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -75,7 +84,7 @@ class SP500Storage:
         try:
             cursor = connection.cursor()
             cursor.execute(
-                """SELECT `datetime`, utc_offset_minutes FROM candles_IBKR
+                f"""SELECT `datetime`, utc_offset_minutes FROM {CANDLE_TABLE}
                    WHERE symbol = %s AND `datetime` BETWEEN %s AND %s
                      AND utc_offset_minutes BETWEEN 60 AND 120
                      AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE)
@@ -156,8 +165,8 @@ class SP500Storage:
         try:
             cursor = connection.cursor(dictionary=True)
             cursor.execute(
-                """SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
-                   FROM candles_IBKR
+                f"""SELECT `datetime`, utc_offset_minutes, `open`, high, low, `close`, volume
+                   FROM {CANDLE_TABLE}
                    WHERE symbol = %s
                      AND DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) <= %s
                    ORDER BY DATE_SUB(`datetime`, INTERVAL utc_offset_minutes MINUTE) DESC
@@ -226,11 +235,11 @@ class SP500Storage:
                 raise
             if signal != "NONE":
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO signal_potention (signal_id, average_spread)
                     SELECT signals.id, source_candle.ask - source_candle.bid
                     FROM signals
-                    JOIN candles_IBKR AS source_candle
+                    JOIN {CANDLE_TABLE} AS source_candle
                         ON source_candle.symbol = signals.product
                         AND DATE_SUB(
                             source_candle.datetime,
