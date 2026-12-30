@@ -81,6 +81,10 @@ add_executable(gieda WIN32
     src/pages/realtrading/RealTradeProposalCoordinator.cpp
     src/pages/realtrading/RealTradeFilterEditorDialog.cpp
     src/stockmarket/RealTrading/RealTradingClient.cpp
+    src/stockmarket/LocalApi/LocalApiRequest.cpp
+    src/stockmarket/cTrader/CTraderApiClient.cpp
+    src/stockmarket/cTrader/CTraderTableCodec.cpp
+    src/pages/ctrader/CTraderMenu.cpp
     src/stockmarket/RealTrading/RealTradeFilterCodec.cpp
     src/stockmarket/RealTrading/RealTradeCriteriaBuilder.cpp
     src/stockmarket/RealTrading/ComparisonCodec.cpp
@@ -113,6 +117,9 @@ add_executable(gieda WIN32
 )
 set_property(TARGET gieda PROPERTY CXX_SCAN_FOR_MODULES OFF)
 target_include_directories(gieda PRIVATE
+    src/pages/ctrader
+    src/stockmarket/cTrader
+    src/stockmarket/LocalApi
     src/pages/realtrading
     src/stockmarket/RealTrading
     src/stockmarket
@@ -256,6 +263,28 @@ if(BUILD_TESTING)
     add_test(
         NAME comparison_codec_tests
         COMMAND comparison_codec_tests
+    )
+
+    add_executable(ctrader_table_codec_tests
+        src/stockmarket/RealTrading/TsvText.cpp
+        src/stockmarket/cTrader/CTraderTableCodec.cpp
+        src/stockmarket/cTrader/tests/CTraderTableCodecTests.cpp
+    )
+    set_property(
+        TARGET ctrader_table_codec_tests
+        PROPERTY CXX_SCAN_FOR_MODULES OFF
+    )
+    target_include_directories(ctrader_table_codec_tests PRIVATE
+        src/stockmarket/RealTrading
+        src/stockmarket/cTrader
+    )
+    target_link_options(ctrader_table_codec_tests PRIVATE
+        -static-libgcc
+        -static-libstdc++
+    )
+    add_test(
+        NAME ctrader_table_codec_tests
+        COMMAND ctrader_table_codec_tests
     )
 
     add_executable(grok45_signal_generator_tests

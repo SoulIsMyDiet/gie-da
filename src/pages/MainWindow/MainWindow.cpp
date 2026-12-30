@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#include "CTraderMenu.h"
 #include "DailySentencePicker.h"
 #include "ErrorLogger.h"
 #include "MainWindow.h"
@@ -314,6 +315,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
             }
 #endif
+            if (HIWORD(wParam) == 0 &&
+                CTraderMenu::handleCommand(handle_, LOWORD(wParam))) {
+                return 0;
+            }
             if (reportsPage_.handleCommand(
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
@@ -689,6 +694,11 @@ bool MainWindow::createMainMenu() {
         return false;
     }
 #endif
+
+    if (!CTraderMenu::appendTo(applicationMenu)) {
+        DestroyMenu(applicationMenu);
+        return false;
+    }
 
     HMENU viewsMenu = CreatePopupMenu();
     if (viewsMenu == nullptr) {
