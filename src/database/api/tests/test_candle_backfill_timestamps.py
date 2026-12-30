@@ -988,7 +988,11 @@ class CandleInsertDateMigrationTests(unittest.TestCase):
         """Katalog nie pokazuje źródeł, których aplikacja nie obsługuje."""
         response = app.candle_comparison_sources()
 
-        self.assertEqual(response.body, b"twelve_data\tTwelve Data\t0\t0")
+        self.assertEqual(
+            response.body.decode("utf-8"),
+            "ctrader\tcTrader (ES ↔ US500 CFD)\t1\t0\n"
+            "twelve_data\tTwelve Data\t0\t0",
+        )
 
     def test_comparison_instruments_endpoint_returns_available_symbols(self) -> None:
         """Endpoint instrumentów zachowuje wskazane źródło."""

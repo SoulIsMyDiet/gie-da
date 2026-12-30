@@ -315,6 +315,18 @@ Endpointy: `GET /api/ctrader/status`, `POST /api/ctrader/authorization`,
 `GET /api/ctrader/accounts`, `PUT /api/ctrader/account?account_id=...`.
 Zakres handlowy nie jest używany i program nie składa zleceń w cTrader.
 
+### Porównanie IBKR z cTrader
+
+Widok `Widoki` → `Zestawienie świec` ma na liście źródeł pozycję
+`cTrader (ES ↔ US500 CFD)`, wybraną domyślnie.
+
+- Pokazywane są różnice IBKR − cTrader dla świec M1 z tej samej minuty.
+- Świece bez pary w drugim źródle są pomijane; BTC/USD i AAPL nie mają pary.
+- ES zestawiany jest z US500. To różne instrumenty, więc stała różnica cen jest
+  normalna.
+- Spread jest liczony tylko, gdy obie świece mają BID i ASK (w cTrader część
+  świec `LIVE`). Wolumenu nie porównujemy (różne jednostki).
+
 ### Instrumenty cTrader
 
 `GET /api/ctrader/instruments` zwraca aktualną dostępność. Sprawdzone na

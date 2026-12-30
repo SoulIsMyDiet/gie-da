@@ -91,6 +91,7 @@ from transaction_details_serializer import (  # noqa: E402
 from ctrader.auth.log_redaction import install_callback_log_redaction
 from ctrader.auth.token_store import CTraderTokenStoreError
 from ctrader.candles.worker import CTraderCandleWorker
+from ctrader.comparison import build_comparison_source as build_ctrader_comparison_source
 from ctrader.config import CTraderConfigurationError
 from ctrader.dependencies import get_candle_worker as get_ctrader_candle_worker
 from ctrader.dependencies import get_config as get_ctrader_config
@@ -1058,6 +1059,8 @@ CANDLE_STRATEGY_POLL_INTERVAL_SECONDS = 1
 logger = logging.getLogger(__name__)
 
 CANDLE_COMPARISON_SOURCES = {
+    # Pierwsza pozycja otwiera się domyślnie w widoku „Zestawienie świec”.
+    "ctrader": build_ctrader_comparison_source(),
     "twelve_data": {
         "name": "Twelve Data",
         "table": "candles",
@@ -1080,8 +1083,30 @@ def _format_api_timestamp(timestamp: datetime) -> str:
     return timestamp.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _candle_comparison_join_clause(comparison_table: str) -> str:
-    """Tworzy warunek łączenia świec po symbolu i dokładnym czasie UTC."""
+def _candle_comparison_join_clause(source: dict[str, object]) -> str:
+    """Tworzy warunek łączenia świec po symbolu i dokładnym czasie UTC.
+
+    Args:
+        source: Wpis katalogu porównań. Opcjonalne ``symbol_expression`` tłumaczy
+            symbol IBKR na symbol źródła, ``row_filter`` zawęża jego świece, a
+            ``same_time_convention`` oznacza, że źródło zapisuje czas tak jak
+            IBKR i świece można łączyć wprost po indeksie (dużo szybciej).
+
+    Returns:
+        Fragment SQL ``INNER JOIN``.
+    """
+    symbol_expression = source.get("symbol_expression", "ibkr.symbol")
+    row_filter = source.get("row_filter")
+    extra_condition = f"AND {row_filter}" if row_filter else ""
+    join_start = f"""
+        INNER JOIN `{source["table"]}` AS comparison
+            ON comparison.symbol = {symbol_expression}
+            {extra_condition}"""
+    if source.get("same_time_convention"):
+        return f"""{join_start}
+            AND comparison.datetime = ibkr.datetime
+            AND comparison.utc_offset_minutes = ibkr.utc_offset_minutes
+    """
     ibkr_utc = (
         "DATE_SUB(ibkr.datetime, "
         "INTERVAL ibkr.utc_offset_minutes MINUTE)"
@@ -1090,9 +1115,7 @@ def _candle_comparison_join_clause(comparison_table: str) -> str:
         "DATE_SUB(comparison.datetime, "
         "INTERVAL comparison.utc_offset_minutes MINUTE)"
     )
-    return f"""
-        INNER JOIN `{comparison_table}` AS comparison
-            ON comparison.symbol = ibkr.symbol
+    return f"""{join_start}
             AND comparison.utc_offset_minutes BETWEEN -840 AND 840
             AND comparison.datetime BETWEEN
                 DATE_SUB({ibkr_utc}, INTERVAL 14 HOUR)
@@ -5710,7 +5733,7 @@ class MarketDataRepository:
                             ibkr.datetime,
                             ibkr.utc_offset_minutes
                         FROM candles_IBKR AS ibkr
-                        {_candle_comparison_join_clause(source["table"])}
+                        {_candle_comparison_join_clause(source)}
                         WHERE ibkr.utc_offset_minutes BETWEEN -840 AND 840
                         GROUP BY
                             ibkr.symbol,
@@ -5814,7 +5837,7 @@ class MarketDataRepository:
                             {comparison_bid_expression} AS comparison_bid,
                             {comparison_ask_expression} AS comparison_ask
                         FROM candles_IBKR AS ibkr
-                        {_candle_comparison_join_clause(source["table"])}
+                        {_candle_comparison_join_clause(source)}
                         WHERE ibkr.utc_offset_minutes BETWEEN -840 AND 840
                             {instrument_filter}
                         GROUP BY
