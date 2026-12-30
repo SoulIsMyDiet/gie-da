@@ -299,6 +299,22 @@ Endpointy: `GET /api/ctrader/status`, `POST /api/ctrader/authorization`,
 `GET /api/ctrader/accounts`, `PUT /api/ctrader/account?account_id=...`.
 Zakres handlowy nie jest używany i program nie składa zleceń w cTrader.
 
+### Instrumenty cTrader
+
+`GET /api/ctrader/instruments` zwraca aktualną dostępność. Sprawdzone na
+rachunku demo IC Markets EU (bez opóźnienia w czasie sesji):
+
+| IBKR | Zapis w tabelach cTrader | Symbol cTrader | Uwagi |
+|---|---|---|---|
+| EUR/USD | EUR/USD | EURUSD | |
+| USD/JPY | USD/JPY | USDJPY | |
+| USD/MXN | USD/MXN | USDMXN | |
+| XAU/USD | XAU/USD | XAUUSD | |
+| BTC/USD | BTC/USD | BTCUSD | brak historii świec IBKR |
+| GER30 | GER30 | DE40 | CFD na DAX 40; `DE30` jest wyłączony z handlu |
+| ES | US500 | US500 | CFD na indeks, **inny instrument** niż kontrakt ES |
+| AAPL | — | — | brak akcji w cTrader IC Markets EU |
+
 Obsługa transakcji ma już port `OrderGateway` w
 `src/stockmarket/RealTrading/TradingPorts.h`, implementowany przez
 `IBKRTradingEngine`. Konkretne szczegóły pozostają w `IBGatewayClient` i

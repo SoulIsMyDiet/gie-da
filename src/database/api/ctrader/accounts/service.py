@@ -11,6 +11,7 @@ from ..auth.session_service import CTraderSessionService
 from ..config import CTraderConfig
 from ..transport import payload_types
 from ..transport.client import CTraderApiClient, CTraderApiError
+from ..transport.connector import CTraderConnector
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ class CTraderAccountService:
         """
         self._config = config
         self._sessions = sessions
-        self._client_factory = client_factory
+        self._connector = CTraderConnector(config, sessions, client_factory)
 
     def list_accounts(self) -> list[CTraderAccount]:
         """Zwraca rachunki bieżącego środowiska i sam wybiera jedyny.
@@ -56,7 +57,7 @@ class CTraderAccountService:
             CTraderApiError: Gdy API odmówi lub jest nieosiągalne.
         """
         session = self._sessions.active_session()
-        with self._connect_application() as client:
+        with self._connector.application_connection() as client:
             accounts = self._fetch_accounts(client, session.access_token)
             current_is_valid = any(
                 item.account_id == session.account_id for item in accounts
@@ -80,7 +81,7 @@ class CTraderAccountService:
             CTraderAuthorizationRequiredError: Gdy brak autoryzacji.
         """
         session = self._sessions.active_session()
-        with self._connect_application() as client:
+        with self._connector.application_connection() as client:
             accounts = self._fetch_accounts(client, session.access_token)
             account = next(
                 (item for item in accounts if item.account_id == account_id),
@@ -93,29 +94,6 @@ class CTraderAccountService:
                 )
             self._authenticate(client, account, session.access_token)
         return account
-
-    def _connect_application(self) -> CTraderApiClient:
-        """Łączy się i uwierzytelnia aplikację.
-
-        Returns:
-            Otwarty, uwierzytelniony klient.
-
-        Raises:
-            CTraderApiError: Gdy połączenie lub uwierzytelnienie się nie uda.
-        """
-        client = self._client_factory(self._config.environment)
-        try:
-            client.request(
-                payload_types.APPLICATION_AUTH_REQ,
-                {
-                    "clientId": self._config.client_id,
-                    "clientSecret": self._config.client_secret,
-                },
-            )
-        except CTraderApiError:
-            client.close()
-            raise
-        return client
 
     def _fetch_accounts(
         self, client: CTraderApiClient, access_token: str

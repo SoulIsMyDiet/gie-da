@@ -23,7 +23,9 @@ from .dependencies import (
     get_account_service,
     get_config,
     get_session_service,
+    get_symbol_service,
 )
+from .instruments.service import CTraderInstrument
 from .transport.client import CTraderApiError
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,37 @@ def select_ctrader_account(account_id: int) -> str:
     with _translate_errors():
         account = get_account_service().select_account(account_id)
     return _account_line(account, True)
+
+
+@router.get("/api/ctrader/instruments", response_class=PlainTextResponse)
+def ctrader_instruments() -> str:
+    """Zwraca tabelę mapowania instrumentów wraz z dostępnością.
+
+    Returns:
+        Wiersze ``ibkr, zapis, cTrader, id, dostępny, miejsca, uwaga``
+        rozdzielone tabulatorem.
+
+    Raises:
+        HTTPException: Kody jak w ``ctrader_accounts``.
+    """
+    with _translate_errors():
+        instruments = get_symbol_service().list_instruments()
+    return "".join(_instrument_line(item) for item in instruments)
+
+
+def _instrument_line(instrument: CTraderInstrument) -> str:
+    """Buduje wiersz opisujący instrument (teksty są stałe, bez tabulatorów)."""
+    mapping = instrument.mapping
+    fields = (
+        mapping.ibkr_symbol,
+        mapping.storage_symbol,
+        mapping.ctrader_name or "",
+        "" if instrument.symbol_id is None else instrument.symbol_id,
+        int(instrument.available),
+        "" if instrument.digits is None else instrument.digits,
+        mapping.note,
+    )
+    return "\t".join(str(field) for field in fields) + "\n"
 
 
 def _account_line(account: CTraderAccount, selected: bool) -> str:

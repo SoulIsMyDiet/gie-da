@@ -21,7 +21,7 @@ class CTraderConfig:
     """Przechowuje ustawienia aplikacji cTrader, bez danych sesji użytkownika.
 
     Tokeny i numer rachunku program pozyskuje sam (OAuth2) i trzyma w
-    zaszyfrowanym magazynie. Sekrety s? ukrywane w reprezentacji obiektu,
+    zaszyfrowanym magazynie. Sekrety są ukrywane w reprezentacji obiektu,
     aby przypadkowo nie trafiły do logów.
     """
 
@@ -36,7 +36,7 @@ class CTraderConfig:
     def from_environment(
         cls, environ: Mapping[str, str] | None = None
     ) -> CTraderConfig:
-        """Odczytuje konfiguracj? z procesu bez wymagania jej przy starcie API.
+        """Odczytuje konfigurację z procesu bez wymagania jej przy starcie API.
 
         Args:
             environ: Źródło zmiennych; domyślnie bieżące środowisko procesu.

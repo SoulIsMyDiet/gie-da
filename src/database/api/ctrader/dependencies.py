@@ -10,6 +10,8 @@ from .auth.oauth import CTraderOAuthClient
 from .auth.session_service import CTraderSessionService
 from .auth.token_store import EncryptedTokenStore
 from .config import CTraderConfig
+from .instruments.service import CTraderSymbolService
+from .transport.connector import CTraderConnector
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +44,20 @@ def get_account_service() -> CTraderAccountService:
     """Zwraca obsługę rachunków opartą o wspólną sesję.
 
     Raises:
-        CTraderConfigurationError: Gdy brakuje ustawie? aplikacji.
+        CTraderConfigurationError: Gdy brakuje ustawień aplikacji.
         CTraderTokenStoreError: Gdy klucz szyfrujący jest nieprawidłowy.
     """
     return CTraderAccountService(get_config(), get_session_service())
+
+
+@lru_cache(maxsize=1)
+def get_symbol_service() -> CTraderSymbolService:
+    """Zwraca obsługę instrumentów; pamięta listę, aby oszczędzać żądania.
+
+    Raises:
+        CTraderConfigurationError: Gdy brakuje ustawień aplikacji.
+        CTraderTokenStoreError: Gdy klucz szyfrujący jest nieprawidłowy.
+    """
+    return CTraderSymbolService(
+        CTraderConnector(get_config(), get_session_service())
+    )
