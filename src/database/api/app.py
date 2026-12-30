@@ -88,6 +88,8 @@ from transaction_details_serializer import (  # noqa: E402
     encode_line,
     serialize_transaction_details,
 )
+from ctrader.auth.log_redaction import install_callback_log_redaction
+from ctrader.routes import router as ctrader_router
 from ctrader.schema import initialize_schema as initialize_ctrader_schema  # noqa: E402
 
 # Backend
@@ -7770,6 +7772,8 @@ async def lifespan(application: FastAPI):
 
 app = FastAPI(title="gie-da market data API", lifespan=lifespan)
 app.include_router(real_trading_router)
+app.include_router(ctrader_router)
+install_callback_log_redaction()
 
 
 class TodoTitleRequest(BaseModel):
