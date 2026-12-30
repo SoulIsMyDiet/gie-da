@@ -1,11 +1,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commctrl.h>
 
 #include "ErrorLogger.h"
 #include "ReportsPage.h"
 #include "../WindowScale.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 
 namespace {
@@ -14,6 +16,10 @@ constexpr int previousPageButtonId = 1101;
 constexpr int nextPageButtonId = 1102;
 constexpr int previousIbkrPageButtonId = 1111;
 constexpr int nextIbkrPageButtonId = 1112;
+constexpr int previousCTraderPageButtonId = 1121;
+constexpr int nextCTraderPageButtonId = 1122;
+constexpr int instrumentSelectorId = 1123;
+constexpr int timeframeSelectorId = 1124;
 constexpr int pageButtonWidth = 112;
 constexpr int pageButtonHeight = 36;
 
@@ -110,18 +116,50 @@ ReportsPage::~ReportsPage() {
 }
 
 /**
- * Tworzy przyciski paginacji należące do strony raportów.
+ * Tworzy filtry cTrader i przyciski paginacji strony raportów.
  */
 bool ReportsPage::create(HINSTANCE instance, HWND parent) {
     parent_ = parent;
-    const int previousButtonId =
-        source_ == CandleReportSource::Ibkr
+    const int previousButtonId = source_ == CandleReportSource::Ibkr
         ? previousIbkrPageButtonId
-        : previousPageButtonId;
-    const int nextButtonId =
-        source_ == CandleReportSource::Ibkr
+        : source_ == CandleReportSource::CTrader
+            ? previousCTraderPageButtonId
+            : previousPageButtonId;
+    const int nextButtonId = source_ == CandleReportSource::Ibkr
         ? nextIbkrPageButtonId
-        : nextPageButtonId;
+        : source_ == CandleReportSource::CTrader
+            ? nextCTraderPageButtonId
+            : nextPageButtonId;
+
+    if (source_ == CandleReportSource::CTrader) {
+        instrumentLabel_ = CreateWindowExW(
+            0, L"STATIC", L"Instrument:",
+            WS_CHILD | SS_LEFT,
+            0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+        instrumentSelector_ = CreateWindowExW(
+            0, L"COMBOBOX", L"",
+            WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+            0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(
+                static_cast<INT_PTR>(instrumentSelectorId)),
+            instance, nullptr);
+        timeframeLabel_ = CreateWindowExW(
+            0, L"STATIC", L"Interwał:",
+            WS_CHILD | SS_LEFT,
+            0, 0, 0, 0, parent_, nullptr, instance, nullptr);
+        timeframeSelector_ = CreateWindowExW(
+            0, L"COMBOBOX", L"",
+            WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+            0, 0, 0, 0, parent_,
+            reinterpret_cast<HMENU>(
+                static_cast<INT_PTR>(timeframeSelectorId)),
+            instance, nullptr);
+        if (instrumentLabel_ == nullptr || instrumentSelector_ == nullptr ||
+            timeframeLabel_ == nullptr || timeframeSelector_ == nullptr) {
+            return false;
+        }
+    }
+
     previousPageButton_ = CreateWindowExW(
         0, L"BUTTON", L"Poprzednia",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
@@ -158,6 +196,11 @@ bool ReportsPage::create(HINSTANCE instance, HWND parent) {
 void ReportsPage::open() {
     visible_ = true;
     currentPage_ = 0;
+    if (source_ == CandleReportSource::CTrader &&
+        !loadCTraderFilters()) {
+        updateControls();
+        return;
+    }
     loadCurrentPage();
     updateControls();
 }
@@ -178,21 +221,55 @@ bool ReportsPage::isVisible() const {
 }
 
 /**
- * Obsługuje kliknięcia przycisków paginacji.
+ * Obsługuje zmianę filtrów i kliknięcia przycisków paginacji.
  */
 bool ReportsPage::handleCommand(int controlId, int notificationCode) {
+    if (source_ == CandleReportSource::CTrader &&
+        notificationCode == CBN_SELCHANGE) {
+        if (controlId == instrumentSelectorId) {
+            const LRESULT selected =
+                SendMessageW(instrumentSelector_, CB_GETCURSEL, 0, 0);
+            if (selected < 0 ||
+                static_cast<std::size_t>(selected) > instruments_.size()) {
+                return true;
+            }
+            selectedInstrument_ = selected == 0
+                ? std::string{}
+                : instruments_[static_cast<std::size_t>(selected) - 1];
+        } else if (controlId == timeframeSelectorId) {
+            const LRESULT selected =
+                SendMessageW(timeframeSelector_, CB_GETCURSEL, 0, 0);
+            if (selected < 0 ||
+                static_cast<std::size_t>(selected) > timeframes_.size()) {
+                return true;
+            }
+            selectedTimeframe_ = selected == 0
+                ? std::string{}
+                : timeframes_[static_cast<std::size_t>(selected) - 1];
+        } else {
+            return false;
+        }
+        currentPage_ = 0;
+        loadCurrentPage();
+        updateControls();
+        InvalidateRect(parent_, nullptr, TRUE);
+        return true;
+    }
+
     if (notificationCode != BN_CLICKED) {
         return false;
     }
 
-    const int previousButtonId =
-        source_ == CandleReportSource::Ibkr
+    const int previousButtonId = source_ == CandleReportSource::Ibkr
         ? previousIbkrPageButtonId
-        : previousPageButtonId;
-    const int nextButtonId =
-        source_ == CandleReportSource::Ibkr
+        : source_ == CandleReportSource::CTrader
+            ? previousCTraderPageButtonId
+            : previousPageButtonId;
+    const int nextButtonId = source_ == CandleReportSource::Ibkr
         ? nextIbkrPageButtonId
-        : nextPageButtonId;
+        : source_ == CandleReportSource::CTrader
+            ? nextCTraderPageButtonId
+            : nextPageButtonId;
     if (controlId == previousButtonId && currentPage_ > 0) {
         --currentPage_;
     } else if (controlId == nextButtonId && hasNextPage_) {
@@ -208,7 +285,7 @@ bool ReportsPage::handleCommand(int controlId, int notificationCode) {
 }
 
 /**
- * Ustawia przyciski na dole okna, dostosowując ich pozycję do rozmiaru.
+ * Ustawia filtry i przyciski, dostosowując ich pozycję do rozmiaru okna.
  */
 void ReportsPage::positionControls() {
     if (parent_ == nullptr) {
@@ -230,7 +307,32 @@ void ReportsPage::positionControls() {
         0, clientHeight - buttonHeight - bottomMargin);
     WindowScale::updateFont(
         parent_, buttonFont_, buttonFontHeight_, 14,
-        {previousPageButton_, nextPageButton_});
+        {
+            instrumentLabel_, instrumentSelector_,
+            timeframeLabel_, timeframeSelector_,
+            previousPageButton_, nextPageButton_
+        });
+
+    if (source_ == CandleReportSource::CTrader) {
+        const int labelWidth = WindowScale::size(parent_, 90);
+        const int selectorWidth = WindowScale::size(parent_, 260);
+        const int selectorHeight = WindowScale::size(parent_, 28);
+        const int selectorY = WindowScale::size(parent_, 8);
+        const int timeframeLabelX = WindowScale::size(parent_, 390);
+        const int timeframeSelectorX = WindowScale::size(parent_, 475);
+        MoveWindow(
+            instrumentLabel_, sideMargin, selectorY,
+            labelWidth, selectorHeight, TRUE);
+        MoveWindow(
+            instrumentSelector_, sideMargin + labelWidth, selectorY,
+            selectorWidth, selectorHeight, TRUE);
+        MoveWindow(
+            timeframeLabel_, timeframeLabelX, selectorY,
+            labelWidth, selectorHeight, TRUE);
+        MoveWindow(
+            timeframeSelector_, timeframeSelectorX, selectorY,
+            WindowScale::size(parent_, 150), selectorHeight, TRUE);
+    }
 
     if (previousPageButton_ != nullptr) {
         MoveWindow(previousPageButton_, previousX, buttonY,
@@ -248,14 +350,20 @@ void ReportsPage::positionControls() {
 void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
     if (!status_.empty() || candles_.empty()) {
         const std::string message = status_.empty()
-            ? "Brak świec do wyświetlenia."
+            ? source_ == CandleReportSource::CTrader
+                ? "Brak dostępnych świec cTrader."
+                : "Brak świec do wyświetlenia."
             : status_;
         std::wstring wideMessage;
         if (!convertUtf8ToWide(message, wideMessage)) {
             wideMessage = L"Nie można wyświetlić raportu świec.";
         }
+        RECT messageBounds = clientArea;
+        if (source_ == CandleReportSource::CTrader) {
+            messageBounds.top += WindowScale::size(parent_, 44);
+        }
         WindowScale::drawText(
-            deviceContext, parent_, wideMessage, clientArea,
+            deviceContext, parent_, wideMessage, messageBounds,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
@@ -274,6 +382,11 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
 
     const HGDIOBJ previousFont = SelectObject(deviceContext, tableFont);
     RECT tableArea = clientArea;
+    const bool showCTraderColumns =
+        source_ == CandleReportSource::CTrader;
+    if (showCTraderColumns) {
+        tableArea.top += WindowScale::size(parent_, 44);
+    }
     tableArea.bottom = std::max(
         tableArea.top, tableArea.bottom - WindowScale::size(parent_, 20));
     const LONG rowHeight = std::max<LONG>(
@@ -282,6 +395,9 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
     const bool showIbkrQuotes = source_ == CandleReportSource::Ibkr;
     const int regularColumnWidths[] = {12, 17, 20, 10, 10, 10, 10, 11};
     const int ibkrColumnWidths[] = {12, 14, 20, 9, 9, 9, 9, 8, 5, 5};
+    const int ctraderColumnWidths[] = {
+        8, 6, 13, 13, 7, 7, 7, 7, 8, 7, 6, 6, 5
+    };
     const wchar_t* regularColumnNames[] = {
         L"Symbol", L"Czas (Warszawa)", L"Insert Date", L"Open",
         L"High", L"Low", L"Close", L"Volume"
@@ -290,11 +406,22 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
         L"Symbol", L"Czas (Warszawa)", L"Insert Date", L"Open",
         L"High", L"Low", L"Close", L"Volume", L"Bid", L"Ask"
     };
+    const wchar_t* ctraderColumnNames[] = {
+        L"Symbol", L"Interwał", L"Czas (Warszawa)", L"Insert Date",
+        L"Open", L"High", L"Low", L"Close", L"Volume", L"Price basis",
+        L"Bid", L"Ask", L"Środowisko"
+    };
     const int* columnWidths =
-        showIbkrQuotes ? ibkrColumnWidths : regularColumnWidths;
+        showCTraderColumns
+            ? ctraderColumnWidths
+            : showIbkrQuotes ? ibkrColumnWidths : regularColumnWidths;
     const wchar_t** columnNames =
-        showIbkrQuotes ? ibkrColumnNames : regularColumnNames;
-    const std::size_t columnCount = showIbkrQuotes ? 10 : 8;
+        showCTraderColumns
+            ? ctraderColumnNames
+            : showIbkrQuotes ? ibkrColumnNames : regularColumnNames;
+    const std::size_t columnCount = showCTraderColumns
+        ? 13
+        : showIbkrQuotes ? 10 : 8;
     const UINT textFormat =
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 
@@ -314,7 +441,7 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
     rowTop += rowHeight;
 
     for (const CandleReportEntry& candle : candles_) {
-        const std::string values[] = {
+        const std::array<std::string, 10> regularValues = {
             candle.symbol,
             candle.datetime,
             candle.insertDate,
@@ -326,14 +453,35 @@ void ReportsPage::draw(HDC deviceContext, RECT& clientArea) const {
             candle.bid.empty() ? "--" : candle.bid,
             candle.ask.empty() ? "--" : candle.ask
         };
+        const std::array<std::string, 13> ctraderValues = {
+            candle.symbol,
+            candle.timeframe,
+            candle.datetime,
+            candle.insertDate,
+            candle.open,
+            candle.high,
+            candle.low,
+            candle.close,
+            candle.volume.empty() ? "--" : candle.volume,
+            candle.priceBasis,
+            candle.bid.empty() ? "--" : candle.bid,
+            candle.ask.empty() ? "--" : candle.ask,
+            candle.environment
+        };
         columnLeft = tableArea.left;
         for (std::size_t column = 0; column < columnCount; ++column) {
+            const std::string& value = showCTraderColumns
+                ? ctraderValues[column]
+                : regularValues[column];
             std::wstring wideValue;
-            if (column == 1) {
-                wideValue = formatCandleReportDatetime(values[column], false);
-            } else if (column == 2) {
-                wideValue = formatCandleReportDatetime(values[column], true);
-            } else if (!convertUtf8ToWide(values[column], wideValue)) {
+            const std::size_t datetimeColumn = showCTraderColumns ? 2 : 1;
+            const std::size_t insertDateColumn =
+                showCTraderColumns ? 3 : 2;
+            if (column == datetimeColumn) {
+                wideValue = formatCandleReportDatetime(value, false);
+            } else if (column == insertDateColumn) {
+                wideValue = formatCandleReportDatetime(value, true);
+            } else if (!convertUtf8ToWide(value, wideValue)) {
                 wideValue = L"Nieprawidłowy tekst";
             }
             const LONG columnWidth = totalWidth * columnWidths[column] / 100;
@@ -366,12 +514,15 @@ void ReportsPage::loadCurrentPage() {
     std::vector<CandleReportEntry> receivedCandles;
     bool receivedHasNextPage = false;
     std::string error;
-    const bool receivedPage =
-        source_ == CandleReportSource::Ibkr
+    const bool receivedPage = source_ == CandleReportSource::Ibkr
         ? CandleHistoryClient::fetchIbkrCandlePage(
               currentPage_, receivedCandles, receivedHasNextPage, error)
-        : CandleHistoryClient::fetchCandlePage(
-              currentPage_, receivedCandles, receivedHasNextPage, error);
+        : source_ == CandleReportSource::CTrader
+            ? CandleHistoryClient::fetchCTraderCandlePage(
+                  currentPage_, selectedInstrument_, selectedTimeframe_,
+                  receivedCandles, receivedHasNextPage, error)
+            : CandleHistoryClient::fetchCandlePage(
+                  currentPage_, receivedCandles, receivedHasNextPage, error);
     if (!receivedPage) {
         candles_.clear();
         hasNextPage_ = false;
@@ -386,9 +537,113 @@ void ReportsPage::loadCurrentPage() {
 }
 
 /**
+ * Pobiera filtry cTrader i ustawia ich aktualny wybór w kontrolkach.
+ */
+bool ReportsPage::loadCTraderFilters() {
+    std::vector<std::string> receivedInstruments;
+    std::vector<std::string> receivedTimeframes;
+    std::string error;
+    if (!CandleHistoryClient::fetchCTraderCandleFilterOptions(
+            receivedInstruments, receivedTimeframes, error)) {
+        instruments_.clear();
+        timeframes_.clear();
+        SendMessageW(instrumentSelector_, CB_RESETCONTENT, 0, 0);
+        SendMessageW(timeframeSelector_, CB_RESETCONTENT, 0, 0);
+        candles_.clear();
+        hasNextPage_ = false;
+        status_ = std::move(error);
+        ErrorLogger::error(status_);
+        return false;
+    }
+
+    if (std::find(
+            receivedInstruments.begin(), receivedInstruments.end(),
+            selectedInstrument_) == receivedInstruments.end()) {
+        selectedInstrument_.clear();
+    }
+    if (std::find(
+            receivedTimeframes.begin(), receivedTimeframes.end(),
+            selectedTimeframe_) == receivedTimeframes.end()) {
+        selectedTimeframe_.clear();
+    }
+
+    const auto fillSelector = [&error](
+                                  HWND selector,
+                                  const std::vector<std::string>& options,
+                                  const std::string& selectedOption) {
+        SendMessageW(selector, CB_RESETCONTENT, 0, 0);
+        const LRESULT allAdded = SendMessageW(
+            selector, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(L"Wszystkie"));
+        if (allAdded == CB_ERR || allAdded == CB_ERRSPACE) {
+            error = "Nie udało się dodać opcji wszystkich świec cTrader.";
+            return false;
+        }
+        for (const std::string& option : options) {
+            std::wstring wideOption;
+            if (!convertUtf8ToWide(option, wideOption)) {
+                error = "Lokalne API zwróciło nieprawidłową opcję filtra cTrader.";
+                return false;
+            }
+            const LRESULT added = SendMessageW(
+                selector, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(wideOption.c_str()));
+            if (added == CB_ERR || added == CB_ERRSPACE) {
+                error = "Nie udało się wypełnić filtra świec cTrader.";
+                return false;
+            }
+        }
+
+        const auto selected = std::find(
+            options.begin(), options.end(), selectedOption);
+        const LRESULT selectedIndex = selected == options.end()
+            ? 0
+            : static_cast<LRESULT>(
+                  std::distance(options.begin(), selected) + 1);
+        if (SendMessageW(
+                selector, CB_SETCURSEL, selectedIndex, 0) == CB_ERR) {
+            error = "Nie udało się wybrać filtra świec cTrader.";
+            return false;
+        }
+        return true;
+    };
+
+    if (!fillSelector(
+            instrumentSelector_, receivedInstruments, selectedInstrument_) ||
+        !fillSelector(
+            timeframeSelector_, receivedTimeframes, selectedTimeframe_)) {
+        instruments_.clear();
+        timeframes_.clear();
+        SendMessageW(instrumentSelector_, CB_RESETCONTENT, 0, 0);
+        SendMessageW(timeframeSelector_, CB_RESETCONTENT, 0, 0);
+        candles_.clear();
+        hasNextPage_ = false;
+        status_ = std::move(error);
+        ErrorLogger::error(status_);
+        return false;
+    }
+
+    instruments_ = std::move(receivedInstruments);
+    timeframes_ = std::move(receivedTimeframes);
+    status_.clear();
+    return true;
+}
+
+/**
  * Pokazuje lub ukrywa kontrolki paginacji zgodnie ze stanem strony.
  */
 void ReportsPage::updateControls() {
+    const int filterVisibility =
+        visible_ && source_ == CandleReportSource::CTrader
+            ? SW_SHOW
+            : SW_HIDE;
+    for (HWND control : {
+             instrumentLabel_, instrumentSelector_,
+             timeframeLabel_, timeframeSelector_}) {
+        if (control != nullptr) {
+            ShowWindow(control, filterVisibility);
+        }
+    }
     if (previousPageButton_ != nullptr) {
         ShowWindow(
             previousPageButton_, visible_ ? SW_SHOW : SW_HIDE);

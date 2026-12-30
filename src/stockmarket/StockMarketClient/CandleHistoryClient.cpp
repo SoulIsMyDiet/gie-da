@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1187,14 +1188,16 @@ bool parseAnalysisPrice(std::string_view text, double& value) {
 }
 
 /**
- * Dzieli wiersz raportu na pola i opcjonalne kwotowania bid/ask.
+ * Dzieli wiersz raportu na pola wspólne lub specyficzne dla źródła.
  */
 bool splitCandleRow(
     std::string_view row,
     CandleReportEntry& candle,
-    bool includeQuotes) {
-    std::string_view fields[10];
-    const std::size_t fieldCount = includeQuotes ? 10 : 8;
+    bool includeQuotes,
+    bool includeCTrader) {
+    std::string_view fields[13];
+    const std::size_t fieldCount =
+        includeCTrader ? 13 : includeQuotes ? 10 : 8;
     std::size_t fieldStart = 0;
     for (std::size_t index = 0; index + 1 < fieldCount; ++index) {
         const std::size_t separator = row.find('\t', fieldStart);
@@ -1211,7 +1214,10 @@ bool splitCandleRow(
 
     for (std::size_t index = 0; index < fieldCount; ++index) {
         const bool optionalValue =
-            index == 2 || index == 7 || (includeQuotes && index >= 8);
+            includeCTrader
+                ? index == 3 || index == 8 || index == 10 || index == 11
+                : index == 2 || index == 7 ||
+                      (includeQuotes && index >= 8);
         if ((!optionalValue && fields[index].empty()) ||
             fields[index].size() > 512) {
             return false;
@@ -1219,15 +1225,30 @@ bool splitCandleRow(
     }
 
     candle.symbol.assign(fields[0]);
-    candle.datetime.assign(fields[1]);
-    candle.insertDate.assign(fields[2]);
-    candle.open.assign(fields[3]);
-    candle.high.assign(fields[4]);
-    candle.low.assign(fields[5]);
-    candle.close.assign(fields[6]);
-    candle.volume.assign(fields[7]);
-    candle.bid = includeQuotes ? fields[8] : std::string_view{};
-    candle.ask = includeQuotes ? fields[9] : std::string_view{};
+    if (includeCTrader) {
+        candle.timeframe.assign(fields[1]);
+        candle.datetime.assign(fields[2]);
+        candle.insertDate.assign(fields[3]);
+        candle.open.assign(fields[4]);
+        candle.high.assign(fields[5]);
+        candle.low.assign(fields[6]);
+        candle.close.assign(fields[7]);
+        candle.volume.assign(fields[8]);
+        candle.priceBasis.assign(fields[9]);
+        candle.bid.assign(fields[10]);
+        candle.ask.assign(fields[11]);
+        candle.environment.assign(fields[12]);
+    } else {
+        candle.datetime.assign(fields[1]);
+        candle.insertDate.assign(fields[2]);
+        candle.open.assign(fields[3]);
+        candle.high.assign(fields[4]);
+        candle.low.assign(fields[5]);
+        candle.close.assign(fields[6]);
+        candle.volume.assign(fields[7]);
+        candle.bid = includeQuotes ? fields[8] : std::string_view{};
+        candle.ask = includeQuotes ? fields[9] : std::string_view{};
+    }
     return true;
 }
 
@@ -1334,7 +1355,8 @@ bool fetchCandlePageFromApi(
     std::vector<CandleReportEntry>& candles,
     bool& hasNextPage,
     std::string& error,
-    bool includeQuotes = false) {
+    bool includeQuotes = false,
+    bool includeCTrader = false) {
     std::vector<std::string> rows;
     bool receivedHasNextPage = false;
     if (!fetchPagedTsvRows(
@@ -1346,7 +1368,8 @@ bool fetchCandlePageFromApi(
     receivedCandles.reserve(rows.size());
     for (const std::string& row : rows) {
         CandleReportEntry candle;
-        if (!splitCandleRow(row, candle, includeQuotes)) {
+        if (!splitCandleRow(
+                row, candle, includeQuotes, includeCTrader)) {
             error = "Lokalne API raportów zwróciło nieprawidłowe dane świec.";
             return false;
         }
@@ -2523,6 +2546,96 @@ bool CandleHistoryClient::fetchIbkrCandlePage(
         L"/api/candles/ibkr/report?page=" + std::to_wstring(page);
     return fetchCandlePageFromApi(
         requestPath, pageSize, candles, hasNextPage, error, true);
+}
+
+/**
+ * Pobiera dostępne pary instrument–interwał z katalogu cTrader.
+ */
+bool CandleHistoryClient::fetchCTraderCandleFilterOptions(
+    std::vector<std::string>& instruments,
+    std::vector<std::string>& timeframes,
+    std::string& error) {
+    std::string response;
+    if (!fetchApiResponse(
+            L"/api/candles/ctrader/report/options", response, error)) {
+        return false;
+    }
+
+    std::set<std::string> receivedInstruments;
+    std::set<std::string> receivedTimeframes;
+    std::size_t lineStart = 0;
+    while (lineStart < response.size()) {
+        const std::size_t lineEnd = response.find('\n', lineStart);
+        const std::size_t effectiveEnd =
+            lineEnd == std::string::npos ? response.size() : lineEnd;
+        std::string_view line(response.data() + lineStart,
+                              effectiveEnd - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        const std::size_t separator = line.find('\t');
+        if (separator == std::string_view::npos || separator == 0 ||
+            separator + 1 == line.size() ||
+            line.find('\t', separator + 1) != std::string_view::npos ||
+            separator > 32 || line.size() - separator - 1 > 16) {
+            error = "Lokalne API zwróciło nieprawidłowe filtry świec cTrader.";
+            return false;
+        }
+        receivedInstruments.emplace(
+            std::string(line.substr(0, separator)));
+        receivedTimeframes.emplace(
+            std::string(line.substr(separator + 1)));
+
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        lineStart = lineEnd + 1;
+    }
+
+    instruments.assign(
+        receivedInstruments.begin(), receivedInstruments.end());
+    timeframes.assign(
+        receivedTimeframes.begin(), receivedTimeframes.end());
+    return true;
+}
+
+/**
+ * Pobiera stronę świec cTrader po sprawdzeniu numeru strony i kodowaniu filtrów.
+ */
+bool CandleHistoryClient::fetchCTraderCandlePage(
+    std::size_t page,
+    const std::string& symbol,
+    const std::string& timeframe,
+    std::vector<CandleReportEntry>& candles,
+    bool& hasNextPage,
+    std::string& error) {
+    if (page > 1000000 ||
+        page > static_cast<std::size_t>(
+                   std::numeric_limits<unsigned long long>::max() / pageSize)) {
+        error = "Numer strony raportu świec cTrader jest poza dozwolonym zakresem.";
+        return false;
+    }
+
+    std::wstring encodedSymbol;
+    std::wstring encodedTimeframe;
+    if ((!symbol.empty() &&
+         !encodeSymbolForUrl(symbol, encodedSymbol)) ||
+        (!timeframe.empty() &&
+         !encodeSymbolForUrl(timeframe, encodedTimeframe))) {
+        error = "Filtr instrumentu lub interwału cTrader jest nieprawidłowy.";
+        return false;
+    }
+
+    std::wstring requestPath =
+        L"/api/candles/ctrader/report?page=" + std::to_wstring(page);
+    if (!symbol.empty()) {
+        requestPath += L"&symbol=" + encodedSymbol;
+    }
+    if (!timeframe.empty()) {
+        requestPath += L"&timeframe=" + encodedTimeframe;
+    }
+    return fetchCandlePageFromApi(
+        requestPath, pageSize, candles, hasNextPage, error, false, true);
 }
 
 /**

@@ -36,6 +36,7 @@ constexpr int algorithmPromptsButtonId = 1008;
 constexpr int verificationPromptsButtonId = 1009;
 constexpr int realTradingButtonId = 1010;
 constexpr int liveComparisonButtonId = 1011;
+constexpr int ctraderCandlesButtonId = 1012;
 constexpr int initialWindowWidth = 1600;
 constexpr int initialWindowHeight = 900;
 #ifdef ENABLE_IBKR_TWS_API
@@ -273,6 +274,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case WM_SIZE:
             reportsPage_.positionControls();
             ibkrCandlesPage_.positionControls();
+            ctraderCandlesPage_.positionControls();
             candleComparisonPage_.positionControls();
             candleGapsPage_.positionControls();
             signalsPage_.positionControls();
@@ -327,6 +329,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
             }
+            if (ctraderCandlesPage_.handleCommand(
+                    LOWORD(wParam), HIWORD(wParam))) {
+                return 0;
+            }
             if (candleComparisonPage_.handleCommand(
                     LOWORD(wParam), HIWORD(wParam))) {
                 return 0;
@@ -370,6 +376,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if ((HIWORD(wParam) == 0 || HIWORD(wParam) == BN_CLICKED) &&
                 (viewRegistry_.findByCommandId(LOWORD(wParam)) != nullptr ||
                  LOWORD(wParam) == ibkrCandlesButtonId ||
+                 LOWORD(wParam) == ctraderCandlesButtonId ||
                  LOWORD(wParam) == candleComparisonButtonId)) {
                 onNavigationClicked(LOWORD(wParam));
                 return 0;
@@ -506,6 +513,11 @@ bool MainWindow::onCreate() {
             handle_, L"Nie udało się utworzyć widoku świec IBKR.");
         return false;
     }
+    if (!ctraderCandlesPage_.create(instance_, handle_)) {
+        showErrorMessage(
+            handle_, L"Nie udało się utworzyć widoku świec cTrader.");
+        return false;
+    }
     if (!candleComparisonPage_.create(instance_, handle_)) {
         showErrorMessage(
             handle_, L"Nie udało się utworzyć widoku zestawienia świec.");
@@ -548,6 +560,7 @@ bool MainWindow::onCreate() {
 
     reportsPage_.positionControls();
     ibkrCandlesPage_.positionControls();
+    ctraderCandlesPage_.positionControls();
     candleComparisonPage_.positionControls();
     candleGapsPage_.positionControls();
     signalsPage_.positionControls();
@@ -705,13 +718,14 @@ bool MainWindow::createMainMenu() {
         DestroyMenu(applicationMenu);
         return false;
     }
-    const std::array<std::pair<int, const wchar_t*>, 11> menuItems{{
+    const std::array<std::pair<int, const wchar_t*>, 12> menuItems{{
         {reportsButtonId, L"Raporty"},
         {candleGapsButtonId, L"Luki świec"},
         {signalsButtonId, L"Sygnały"},
         {transactionsButtonId, L"Transakcje"},
         {todoListButtonId, L"Todo lista"},
         {ibkrCandlesButtonId, L"Świece"},
+        {ctraderCandlesButtonId, L"Świece cTrader"},
         {candleComparisonButtonId, L"Zestawienie świec"},
         {algorithmPromptsButtonId, L"Prompty algorytmów"},
         {verificationPromptsButtonId, L"Prompty weryfikacji AI"},
@@ -882,6 +896,7 @@ bool MainWindow::navigateBack() {
 void MainWindow::closeAllViews() {
     reportsPage_.close();
     ibkrCandlesPage_.close();
+    ctraderCandlesPage_.close();
     candleComparisonPage_.close();
     candleGapsPage_.close();
     signalsPage_.close();
@@ -902,6 +917,8 @@ bool MainWindow::openView(int commandId) {
         reportsPage_.open();
     } else if (commandId == ibkrCandlesButtonId) {
         ibkrCandlesPage_.open();
+    } else if (commandId == ctraderCandlesButtonId) {
+        ctraderCandlesPage_.open();
     } else if (commandId == candleComparisonButtonId) {
         candleComparisonPage_.open();
     } else if (commandId == candleGapsButtonId) {
@@ -935,6 +952,9 @@ int MainWindow::currentViewId() const {
     }
     if (ibkrCandlesPage_.isVisible()) {
         return ibkrCandlesButtonId;
+    }
+    if (ctraderCandlesPage_.isVisible()) {
+        return ctraderCandlesButtonId;
     }
     if (candleComparisonPage_.isVisible()) {
         return candleComparisonButtonId;
@@ -978,6 +998,8 @@ void MainWindow::onPaint() {
         reportsPage_.draw(deviceContext, clientArea);
     } else if (ibkrCandlesPage_.isVisible()) {
         ibkrCandlesPage_.draw(deviceContext, clientArea);
+    } else if (ctraderCandlesPage_.isVisible()) {
+        ctraderCandlesPage_.draw(deviceContext, clientArea);
     } else if (candleComparisonPage_.isVisible()) {
         candleComparisonPage_.draw(deviceContext, clientArea);
     } else if (candleGapsPage_.isVisible()) {

@@ -5780,6 +5780,129 @@ class MarketDataRepository:
             page, "candles_IBKR", include_quotes=True
         )
 
+    def fetch_ctrader_candle_filter_options(
+        self,
+    ) -> list[tuple[str, str]]:
+        """Pobiera pary instrument–interwał zapisane wyłącznie w cTrader.
+
+        Returns:
+            Lista unikalnych par symbolu i interwału.
+
+        Raises:
+            mysql.connector.Error: Gdy MySQL nie może odczytać tabeli cTrader.
+        """
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    """
+                    SELECT DISTINCT symbol, timeframe
+                    FROM candles_cTrader
+                    ORDER BY symbol ASC, timeframe ASC
+                    """
+                )
+                return [
+                    (symbol, timeframe)
+                    for symbol, timeframe in cursor.fetchall()
+                ]
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
+    def fetch_ctrader_candle_page(
+        self,
+        page: int,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> tuple[list[tuple[str, ...]], bool]:
+        """Pobiera stronę świec cTrader z opcjonalnymi filtrami.
+
+        Args:
+            page: Numer strony liczony od zera.
+            symbol: Symbol instrumentu albo None dla wszystkich instrumentów.
+            timeframe: Interwał albo None dla wszystkich interwałów.
+
+        Returns:
+            Wiersze TSV gotowe do wysłania klientowi oraz flaga kolejnej strony.
+
+        Raises:
+            mysql.connector.Error: Gdy MySQL nie może odczytać tabeli cTrader.
+        """
+        page_size = 20
+        offset = page * page_size
+        conditions = []
+        parameters: list[object] = []
+        if symbol is not None:
+            conditions.append("symbol = %s")
+            parameters.append(symbol)
+        if timeframe is not None:
+            conditions.append("timeframe = %s")
+            parameters.append(timeframe)
+        where_clause = (
+            "WHERE " + " AND ".join(conditions) if conditions else ""
+        )
+        parameters.extend((page_size + 1, offset))
+
+        connection = mysql.connector.connect(**self.database_settings)
+        try:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f"""
+                    SELECT
+                        symbol,
+                        timeframe,
+                        datetime,
+                        UNIX_TIMESTAMP(insert_date),
+                        CAST(open AS CHAR),
+                        CAST(high AS CHAR),
+                        CAST(low AS CHAR),
+                        CAST(close AS CHAR),
+                        CAST(volume AS CHAR),
+                        CAST(price_basis AS CHAR),
+                        CAST(bid AS CHAR),
+                        CAST(ask AS CHAR),
+                        environment
+                    FROM candles_cTrader
+                    {where_clause}
+                    ORDER BY
+                        TIMESTAMPADD(MINUTE, -utc_offset_minutes, datetime) DESC,
+                        symbol ASC,
+                        timeframe ASC,
+                        environment ASC,
+                        price_basis ASC
+                    LIMIT %s OFFSET %s
+                    """,
+                    tuple(parameters),
+                )
+                rows = cursor.fetchall()
+                has_next_page = len(rows) > page_size
+                report_rows = []
+                for row in rows[:page_size]:
+                    (
+                        candle_symbol,
+                        candle_timeframe,
+                        candle_datetime,
+                        insert_timestamp,
+                        *values,
+                    ) = row
+                    report_rows.append(
+                        (
+                            candle_symbol,
+                            candle_timeframe,
+                            _format_api_timestamp(candle_datetime),
+                            _format_warsaw_timestamp_from_unix(insert_timestamp),
+                            *("" if value is None else value for value in values),
+                        )
+                    )
+                return report_rows, has_next_page
+            finally:
+                cursor.close()
+        finally:
+            connection.close()
+
     def _fetch_candle_page_from_table(
         self, page: int, table_name: str, include_quotes: bool = False
     ) -> tuple[list[tuple[str, ...]], bool]:
@@ -10651,6 +10774,80 @@ def ibkr_candle_report(
         raise HTTPException(
             status_code=503,
             detail="Nie udało się odczytać świec IBKR z bazy MySQL.",
+        ) from error
+
+    report_lines = ["1" if has_next_page else "0"]
+    report_lines.extend("\t".join(row) for row in rows)
+    return Response(
+        content="\n".join(report_lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get("/api/candles/ctrader/report/options", response_class=Response)
+def ctrader_candle_report_options(request: Request) -> Response:
+    """Zwraca instrumenty i interwały dostępne wyłącznie w tabeli cTrader.
+
+    Args:
+        request: Żądanie zawierające repozytorium bazy danych aplikacji.
+
+    Returns:
+        Odpowiedź TSV z parami symbol–interwał.
+
+    Raises:
+        HTTPException: Gdy MySQL nie może odczytać opcji filtrów.
+    """
+    try:
+        filter_options = (
+            request.app.state.repository.fetch_ctrader_candle_filter_options()
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać filtrów świec cTrader z bazy MySQL.",
+        ) from error
+
+    report_lines = [
+        f"{symbol}\t{timeframe}"
+        for symbol, timeframe in filter_options
+    ]
+    return Response(
+        content="\n".join(report_lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+    )
+
+
+@app.get("/api/candles/ctrader/report", response_class=Response)
+def ctrader_candle_report(
+    request: Request,
+    page: int = Query(ge=0, le=1000000),
+    symbol: str | None = Query(default=None, min_length=1, max_length=32),
+    timeframe: str | None = Query(default=None, min_length=1, max_length=16),
+) -> Response:
+    """Zwraca stronę świec cTrader z flagą kolejnej strony.
+
+    Args:
+        request: Żądanie zawierające repozytorium bazy danych aplikacji.
+        page: Numer strony liczony od zera.
+        symbol: Opcjonalny filtr symbolu cTrader.
+        timeframe: Opcjonalny filtr interwału cTrader.
+
+    Returns:
+        Odpowiedź TSV z wierszami świec cTrader.
+
+    Raises:
+        HTTPException: Gdy MySQL nie może odczytać świec.
+    """
+    try:
+        rows, has_next_page = (
+            request.app.state.repository.fetch_ctrader_candle_page(
+                page, symbol, timeframe
+            )
+        )
+    except mysql.connector.Error as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nie udało się odczytać świec cTrader z bazy MySQL.",
         ) from error
 
     report_lines = ["1" if has_next_page else "0"]

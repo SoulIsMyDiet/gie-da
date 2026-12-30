@@ -646,6 +646,116 @@ class IBKRCandleReportTests(unittest.TestCase):
         )
 
 
+class CTraderCandleReportTests(unittest.TestCase):
+    """Weryfikuje stronicowany odczyt świec wyłącznie z cTrader."""
+
+    def test_report_reads_only_ctrader_table_and_applies_filters(self) -> None:
+        """Raport formatuje świece cTrader i zachowuje brakujące dane jako puste."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = [
+            (
+                "EUR/USD",
+                "M1",
+                datetime(2026, 1, 15, 13, 34),
+                Decimal(
+                    str(
+                        int(
+                            datetime(
+                                2026, 1, 15, 12, 34, 56, tzinfo=timezone.utc
+                            ).timestamp()
+                        )
+                    )
+                ),
+                "1.10000",
+                "1.10100",
+                "1.09900",
+                "1.10050",
+                None,
+                "BID",
+                None,
+                None,
+                "demo",
+            )
+        ]
+
+        with patch.object(
+            app.mysql.connector, "connect", return_value=connection
+        ):
+            rows, has_next_page = repository.fetch_ctrader_candle_page(
+                2, "EUR/USD", "M1"
+            )
+
+        query, parameters = cursor.execute.call_args.args
+        self.assertIn("FROM candles_cTrader", query)
+        self.assertNotIn("candles_IBKR", query)
+        self.assertIn("symbol = %s", query)
+        self.assertIn("timeframe = %s", query)
+        self.assertIn("TIMESTAMPADD(MINUTE, -utc_offset_minutes, datetime)", query)
+        self.assertEqual(parameters, ("EUR/USD", "M1", 21, 40))
+        self.assertEqual(
+            rows,
+            [
+                (
+                    "EUR/USD",
+                    "M1",
+                    "2026-01-15 13:34:00",
+                    "2026-01-15 13:34:56",
+                    "1.10000",
+                    "1.10100",
+                    "1.09900",
+                    "1.10050",
+                    "",
+                    "BID",
+                    "",
+                    "",
+                    "demo",
+                )
+            ],
+        )
+        self.assertFalse(has_next_page)
+        connection.close.assert_called_once()
+
+    def test_filter_options_are_built_from_ctrader_rows(self) -> None:
+        """Opcje instrumentu i interwału pochodzą z candles_cTrader."""
+        repository = app.MarketDataRepository()
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        cursor.fetchall.return_value = [("EUR/USD", "M1"), ("US500", "M5")]
+
+        with patch.object(
+            app.mysql.connector, "connect", return_value=connection
+        ):
+            options = repository.fetch_ctrader_candle_filter_options()
+
+        query = cursor.execute.call_args.args[0]
+        self.assertIn("FROM candles_cTrader", query)
+        self.assertNotIn("candles_IBKR", query)
+        self.assertEqual(options, [("EUR/USD", "M1"), ("US500", "M5")])
+        connection.close.assert_called_once()
+
+    def test_empty_ctrader_report_does_not_use_ibkr_as_fallback(self) -> None:
+        """Pusty wynik cTrader pozostaje pusty i nie odpytuje raportu IBKR."""
+        request = Mock()
+        request.app.state.repository.fetch_ctrader_candle_page.return_value = (
+            [],
+            False,
+        )
+
+        response = app.ctrader_candle_report(
+            request, page=0, symbol=None, timeframe=None
+        )
+
+        self.assertEqual(response.body, b"0")
+        request.app.state.repository.fetch_ctrader_candle_page.assert_called_once_with(
+            0, None, None
+        )
+        request.app.state.repository.fetch_ibkr_candle_page.assert_not_called()
+
+
 class CandleInsertDateMigrationTests(unittest.TestCase):
     """Sprawdza migrację, która nie przypisuje fikcyjnych czasów starym świecom."""
 

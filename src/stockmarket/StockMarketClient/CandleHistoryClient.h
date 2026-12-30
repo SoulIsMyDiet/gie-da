@@ -27,10 +27,11 @@ struct IBKRCandleData {
 };
 
 /**
- * Przechowuje świecę, czas jej zapisu i kwotowania dostępne dla IBKR.
+ * Przechowuje dane świecy zwracane przez jeden z raportów źródłowych.
  */
 struct CandleReportEntry {
     std::string symbol;
+    std::string timeframe;
     std::string datetime;
     std::string insertDate;
     std::string open;
@@ -38,8 +39,10 @@ struct CandleReportEntry {
     std::string low;
     std::string close;
     std::string volume;
+    std::string priceBasis;
     std::string bid;
     std::string ask;
+    std::string environment;
 };
 
 /**
@@ -497,6 +500,36 @@ public:
      */
     static bool fetchIbkrCandlePage(
         std::size_t page,
+        std::vector<CandleReportEntry>& candles,
+        bool& hasNextPage,
+        std::string& error);
+
+    /**
+     * Pobiera instrumenty i interwały dostępne w tabeli świec cTrader.
+     * @param instruments Otrzymuje unikalne symbole cTrader.
+     * @param timeframes Otrzymuje unikalne interwały cTrader.
+     * @param error Otrzymuje opis błędu pobierania lub formatu odpowiedzi.
+     * @return true, jeśli API zwróciło poprawne opcje filtrów.
+     */
+    static bool fetchCTraderCandleFilterOptions(
+        std::vector<std::string>& instruments,
+        std::vector<std::string>& timeframes,
+        std::string& error);
+
+    /**
+     * Pobiera stronę świec wyłącznie z tabeli cTrader.
+     * @param page Numer strony liczony od zera.
+     * @param symbol Wybrany instrument; pusty tekst oznacza wszystkie.
+     * @param timeframe Wybrany interwał; pusty tekst oznacza wszystkie.
+     * @param candles Otrzymuje dane cTrader.
+     * @param hasNextPage Otrzymuje informację, czy istnieje kolejna strona.
+     * @param error Otrzymuje opis błędu, jeśli pobranie się nie powiedzie.
+     * @return true, jeśli API zwróciło poprawną stronę.
+     */
+    static bool fetchCTraderCandlePage(
+        std::size_t page,
+        const std::string& symbol,
+        const std::string& timeframe,
         std::vector<CandleReportEntry>& candles,
         bool& hasNextPage,
         std::string& error);

@@ -14,12 +14,13 @@
 enum class CandleReportSource {
     TwelveData,
     Ibkr,
+    CTrader,
 };
 
 class ReportsPage {
 public:
     /**
-     * Ustawia tabelę zwykłych świec albo świec pobranych z IBKR.
+     * Ustawia tabelę zwykłych świec, IBKR albo cTrader.
      * @param source Źródło danych używane przy otwieraniu kolejnych stron.
      */
     explicit ReportsPage(
@@ -28,7 +29,7 @@ public:
     ~ReportsPage();
 
     /**
-     * Tworzy przyciski paginacji należące do strony raportów.
+     * Tworzy filtry cTrader i przyciski paginacji strony raportów.
      * @param instance Instancja aplikacji Windows.
      * @param parent Okno, w którym zostaną utworzone przyciski.
      * @return true, jeśli oba przyciski utworzono poprawnie.
@@ -51,7 +52,7 @@ public:
     bool isVisible() const;
 
     /**
-     * Obsługuje kliknięcia przycisków poprzedniej i następnej strony.
+     * Obsługuje zmianę filtrów i kliknięcia przycisków paginacji.
      * @param controlId Identyfikator klikniętej kontrolki.
      * @param notificationCode Kod powiadomienia Windows.
      * @return true, jeśli komunikat należał do tej strony.
@@ -59,7 +60,7 @@ public:
     bool handleCommand(int controlId, int notificationCode);
 
     /**
-     * Ustawia przyciski na dole okna, dostosowując ich pozycję do rozmiaru.
+     * Ustawia filtry i przyciski, dostosowując ich pozycję do rozmiaru okna.
      */
     void positionControls();
 
@@ -75,17 +76,31 @@ private:
     void loadCurrentPage();
 
     /**
-     * Pokazuje lub ukrywa kontrolki paginacji zgodnie ze stanem strony.
+     * Pobiera instrumenty i interwały cTrader oraz odświeża ich selektory.
+     * @return true, jeśli API zwróciło poprawne opcje filtrów.
+     */
+    bool loadCTraderFilters();
+
+    /**
+     * Pokazuje lub ukrywa filtry i paginację zgodnie ze stanem strony.
      */
     void updateControls();
 
     HWND parent_ = nullptr;
+    HWND instrumentLabel_ = nullptr;
+    HWND instrumentSelector_ = nullptr;
+    HWND timeframeLabel_ = nullptr;
+    HWND timeframeSelector_ = nullptr;
     HWND previousPageButton_ = nullptr;
     HWND nextPageButton_ = nullptr;
     bool visible_ = false;
     bool hasNextPage_ = false;
     CandleReportSource source_;
     std::size_t currentPage_ = 0;
+    std::string selectedInstrument_;
+    std::string selectedTimeframe_;
+    std::vector<std::string> instruments_;
+    std::vector<std::string> timeframes_;
     std::vector<CandleReportEntry> candles_;
     std::string status_;
     HFONT buttonFont_ = nullptr;

@@ -280,6 +280,9 @@ obsługę rachunków (`accounts/`) oraz repozytorium zapisujące do tabel cTrade
 
 Po autoryzacji API samo zbiera zamknięte świece M1 do `candles_cTrader`,
 niezależnie od pobierania IBKR (`candles_IBKR` nie jest zmieniana).
+Widok aplikacji „Świece cTrader” odczytuje wyłącznie `candles_cTrader`;
+instrument i interwał są wybierane na podstawie rekordów tej tabeli. Brakujące
+wolumeny, Bid i Ask pozostają puste, a pusta tabela nie przełącza widoku na IBKR.
 
 - Przy pustej tabeli pobierane jest 45 dni historii, później brakujący zakres
   od ostatniej świecy (z 5-minutową zakładką). Po przerwie luki uzupełniają się

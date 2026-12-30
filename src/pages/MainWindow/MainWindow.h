@@ -187,6 +187,7 @@ private:
     TodoScheduler todoScheduler_;
     ReportsPage reportsPage_;
     ReportsPage ibkrCandlesPage_{CandleReportSource::Ibkr};
+    ReportsPage ctraderCandlesPage_{CandleReportSource::CTrader};
     CandleComparisonPage candleComparisonPage_;
     CandleGapsPage candleGapsPage_;
     SignalsPage signalsPage_;
