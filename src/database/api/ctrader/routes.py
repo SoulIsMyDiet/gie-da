@@ -7,16 +7,24 @@ Odpowiedzi dla aplikacji C++ to zwykły tekst: wiersze ``klucz<TAB>wartość``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
+from .accounts.service import CTraderAccount
 from .auth.oauth import CTraderOAuthError
 from .auth.session_service import CTraderAuthorizationRequiredError
 from .auth.token_store import CTraderTokenStoreError
 from .callback_page import render_callback_page
 from .config import CTraderConfigurationError
-from .dependencies import get_config, get_session_service
+from .dependencies import (
+    get_account_service,
+    get_config,
+    get_session_service,
+)
+from .transport.client import CTraderApiError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -66,6 +74,68 @@ def start_ctrader_authorization() -> str:
     """
     try:
         return get_session_service().begin_authorization()
+    except SETUP_ERRORS as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+
+
+@router.get("/api/ctrader/accounts", response_class=PlainTextResponse)
+def ctrader_accounts() -> str:
+    """Zwraca rachunki bieżącego środowiska.
+
+    Returns:
+        Wiersze ``id<TAB>login<TAB>broker<TAB>wybrany``.
+
+    Raises:
+        HTTPException: 409 bez autoryzacji, 502 gdy cTrader odmawia lub nie
+            odpowiada, 503 przy błędnej konfiguracji.
+    """
+    with _translate_errors():
+        accounts = get_account_service().list_accounts()
+        session = get_session_service().current_session()
+    selected = session.account_id if session else None
+    return "".join(
+        _account_line(item, item.account_id == selected) for item in accounts
+    )
+
+
+@router.put("/api/ctrader/account", response_class=PlainTextResponse)
+def select_ctrader_account(account_id: int) -> str:
+    """Uwierzytelnia i zapisuje rachunek używany do pobierania danych.
+
+    Args:
+        account_id: Identyfikator z listy rachunków.
+
+    Returns:
+        Wiersz wybranego rachunku.
+
+    Raises:
+        HTTPException: Kody jak w ``ctrader_accounts``.
+    """
+    with _translate_errors():
+        account = get_account_service().select_account(account_id)
+    return _account_line(account, True)
+
+
+def _account_line(account: CTraderAccount, selected: bool) -> str:
+    """Buduje wiersz opisujący rachunek."""
+    broker = account.broker_name.replace("\t", " ").replace("\n", " ")
+    return f"{account.account_id}\t{account.login}\t{broker}\t{int(selected)}\n"
+
+
+@contextmanager
+def _translate_errors() -> Iterator[None]:
+    """Zamienia błędy integracji na odpowiedzi HTTP z polskim opisem.
+
+    Raises:
+        HTTPException: Z kodem zależnym od rodzaju błędu.
+    """
+    try:
+        yield
+    except CTraderAuthorizationRequiredError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except (CTraderApiError, CTraderOAuthError) as error:
+        logger.warning("Błąd cTrader: %s", error)
+        raise HTTPException(status_code=502, detail=str(error)) from None
     except SETUP_ERRORS as error:
         raise HTTPException(status_code=503, detail=str(error)) from None
 

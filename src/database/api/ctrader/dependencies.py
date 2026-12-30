@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from .accounts.service import CTraderAccountService
 from .auth.oauth import CTraderOAuthClient
 from .auth.session_service import CTraderSessionService
 from .auth.token_store import EncryptedTokenStore
@@ -35,3 +36,13 @@ def get_session_service() -> CTraderSessionService:
         CTraderOAuthClient(config),
         EncryptedTokenStore(config.token_store_path, config.token_key or ""),
     )
+
+
+def get_account_service() -> CTraderAccountService:
+    """Zwraca obsługę rachunków opartą o wspólną sesję.
+
+    Raises:
+        CTraderConfigurationError: Gdy brakuje ustawie? aplikacji.
+        CTraderTokenStoreError: Gdy klucz szyfrujący jest nieprawidłowy.
+    """
+    return CTraderAccountService(get_config(), get_session_service())

@@ -272,24 +272,32 @@ Oficjalne [cTrader Open API](https://help.ctrader.com/open-api/) rozdziela
 - cTrader ogranicza żądania historyczne do 5 na sekundę na połączenie; przyszły
   proces pobierający musi kolejkować i ograniczać tempo osobnych żądań BID/ASK.
 
-Pakiet `database/api/ctrader` zawiera walidowane modele, konfigurację
-środowiskową, porty połączenia i pobierania danych oraz repozytorium zapisujące
-do nowych tabel. Konkretny transport Protobuf/TLS, OAuth i proces roboczy nie są
-jeszcze zaimplementowane; brak konfiguracji cTrader nie wpływa na start ani
-pracę istniejącego API. W przyszłości osobny proces pobierający może
-implementować porty i zapisywać dane do tych tabel niezależnie od procesów
-roboczych IBKR.
+Pakiet `database/api/ctrader` zawiera konfigurację, autoryzację OAuth2
+(`auth/`), połączenie JSON przez WebSocket i TLS (`transport/`, port 5036),
+obsługę rachunków (`accounts/`) oraz repozytorium zapisujące do tabel cTrader.
+Pobieranie świec nie jest jeszcze włączone.
 
-Konfigurację przyszłego połączenia należy trzymać wyłącznie w lokalnym `.env`
-lub bezpiecznym magazynie sekretów, nie w kodzie ani plikach JSON. Wymagane
-zmienne to `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`,
-`CTRADER_ACCESS_TOKEN`, `CTRADER_REFRESH_TOKEN`, `CTRADER_ACCOUNT_ID` oraz
-`CTRADER_ENVIRONMENT` (`demo` albo `live`); `CTRADER_REDIRECT_URI` służy do
-przyszłego procesu autoryzacji. Przed rzeczywistym pobieraniem potrzebne będą
-rejestracja aplikacji Open API, tokeny OAuth z odpowiednimi uprawnieniami,
-wybór konta/środowiska oraz implementacja klienta zgodna z wersją cTrader
-Open API. Samo pobieranie notowań powinno korzystać z zakresu odczytu; zakres
-handlowy nie jest potrzebny ani używany na tym etapie.
+### Autoryzacja cTrader
+
+W lokalnym `.env` ustaw `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`,
+`CTRADER_REDIRECT_URI=http://localhost:8080/callback`,
+`CTRADER_ENVIRONMENT` (`demo` domyślnie lub `live`) i `CTRADER_TOKEN_KEY`
+(klucz szyfrujący, patrz `.env.example`). W aplikacji Open API na stronie
+cTrader adres przekierowania musi być identyczny. Tokenów ani numeru rachunku
+nie wpisuje się ręcznie.
+
+1. W programie wybierz menu `cTrader` → `Autoryzuj w przeglądarce`.
+2. Zaloguj się i zaakceptuj dostęp tylko do odczytu (`accounts`); przeglądarka
+   wróci na `localhost:8080`, który Docker przekazuje do API.
+3. Wybierz `cTrader` → `Wybierz rachunek` (jedyny rachunek demo zostanie
+   wybrany automatycznie).
+
+Tokeny są szyfrowane i zapisane na wolumenie `ctrader_session`. API odświeża
+je dzień przed wygaśnięciem. Zmiana klucza `CTRADER_TOKEN_KEY` wymaga ponownej
+autoryzacji. Parametr `code` z adresu `/callback` jest ukrywany w logach.
+Endpointy: `GET /api/ctrader/status`, `POST /api/ctrader/authorization`,
+`GET /api/ctrader/accounts`, `PUT /api/ctrader/account?account_id=...`.
+Zakres handlowy nie jest używany i program nie składa zleceń w cTrader.
 
 Obsługa transakcji ma już port `OrderGateway` w
 `src/stockmarket/RealTrading/TradingPorts.h`, implementowany przez
