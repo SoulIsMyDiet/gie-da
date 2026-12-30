@@ -54,13 +54,14 @@ def get_account_service() -> CTraderAccountService:
 
 
 def get_candle_worker(
-    database_settings: dict, on_new_candles=None
+    database_settings: dict, on_new_candles=None, on_history_saved=None
 ) -> CTraderCandleWorker:
     """Tworzy wątek zbierający świece (uruchamia go ``app.py``).
 
     Args:
         database_settings: Ustawienia MySQL aplikacji.
         on_new_candles: Odbiorca nowych świec na żywo albo ``None``.
+        on_history_saved: Odbiorca instrumentów z dosłanymi świecami.
 
     Raises:
         CTraderConfigurationError: Gdy brakuje ustawień aplikacji.
@@ -74,6 +75,7 @@ def get_candle_worker(
         CandleCollector(
             CTraderMarketDataRepository(database_settings),
             on_new_candles=on_new_candles,
+            on_history_saved=on_history_saved,
         ),
     )
 

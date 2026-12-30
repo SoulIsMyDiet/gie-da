@@ -3,12 +3,15 @@
 # Backend
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Protocol, Sequence
 
 from signal_candle_source import CandleSource
+from transaction_candle_selector import (
+    DecisiveCandleSelector,
+    TransactionCandle,
+)
 from transaction_simulation_rules import (
     BALANCE_QUANTUM,  # noqa: F401  (zachowane dla zgodności importów)
     calculate_balance,
@@ -20,16 +23,6 @@ from transaction_start_time import market_candle_exists
 
 class CandleLike(Protocol):
     """Minimalne dane świecy wymagane do śledzenia pozycji."""
-
-    symbol: str
-    datetime: datetime
-    high: Decimal
-    low: Decimal
-
-
-@dataclass(frozen=True)
-class TransactionCandle:
-    """Przechowuje zakres cen i czas otwarcia jednej świecy M1."""
 
     symbol: str
     datetime: datetime
@@ -51,32 +44,58 @@ class TransactionTracker:
             source: Źródło świec; domyślnie IBKR (dane historyczne).
         """
         self._source = source
+        self._candle_selector = DecisiveCandleSelector(source)
 
     def process_candles(
         self, cursor: Any, candles: Sequence[CandleLike]
     ) -> None:
-        """Aktualizuje transakcje dla zapisanych świec w kolejności chronologicznej.
+        """Aktualizuje transakcje instrumentów, dla których przyszły świece.
+
+        Ceny nie są brane z przekazanych świec, tylko z całej historii w bazie,
+        żeby nie pominąć świec dosłanych po przerwie.
 
         Args:
             cursor: Kursor MySQL należący do bieżącej transakcji bazy.
-            candles: Świece M1 zapisane przez bieżące żądanie.
+            candles: Świece M1 już zapisane w tabeli źródła.
 
         Raises:
-            ValueError: Gdy świeca lub zapisane parametry transakcji są błędne.
+            ValueError: Gdy zapisane parametry transakcji są błędne.
             mysql.connector.Error: Gdy zapytanie lub aktualizacja bazy nie powiedzie się.
         """
-        candles_by_symbol: dict[str, list[TransactionCandle]] = {}
-        for candle in candles:
-            normalized = TransactionCandle(
-                symbol=candle.symbol,
-                datetime=candle.datetime.astimezone(timezone.utc).replace(
-                    tzinfo=None
-                ),
-                high=Decimal(str(candle.high)),
-                low=Decimal(str(candle.low)),
+        self._process_open_transactions(
+            cursor, sorted({candle.symbol for candle in candles})
+        )
+
+    def catch_up(
+        self, cursor: Any, symbols: Sequence[str] | None = None
+    ) -> list[str]:
+        """Nadrabia otwarte transakcje bez czekania na nową świecę.
+
+        Args:
+            cursor: Kursor MySQL należący do bieżącej transakcji bazy.
+            symbols: Instrumenty albo ``None`` (wszystkie z otwartymi pozycjami).
+
+        Returns:
+            Instrumenty, które zostały sprawdzone.
+
+        Raises:
+            ValueError: Gdy zapisane parametry transakcji są błędne.
+            mysql.connector.Error: Gdy zapytanie lub aktualizacja bazy nie powiedzie się.
+        """
+        if symbols is None:
+            cursor.execute(
+                f"""
+                SELECT DISTINCT s.product
+                FROM `transactions` AS t
+                JOIN signals AS s ON s.id = t.signal_id
+                WHERE s.candle_source = '{self._source.value}'
+                    AND t.transaction_status IN ('awaiting', 'in progress')
+                """
             )
-            candles_by_symbol.setdefault(normalized.symbol, []).append(normalized)
-        self._process_candles_by_symbol(cursor, candles_by_symbol)
+            symbols = [row[0] for row in cursor.fetchall()]
+        names = sorted(set(symbols))
+        self._process_open_transactions(cursor, names)
+        return names
 
     def process_historical_candles(
         self,
@@ -110,8 +129,7 @@ class TransactionTracker:
             cursor, symbol, cutoff, self._source
         ):
             return
-        candles = self._fetch_historical_candles(cursor, symbol, cutoff)
-        self._process_candles_by_symbol(cursor, {symbol: candles})
+        self._process_open_transactions(cursor, [symbol])
 
     def _fetch_historical_candles(
         self,
@@ -301,15 +319,21 @@ class TransactionTracker:
                     historical_candles,
                 )
 
-    def _process_candles_by_symbol(
-        self,
-        cursor: Any,
-        candles_by_symbol: dict[str, list[TransactionCandle]],
+    def _process_open_transactions(
+        self, cursor: Any, symbols: Sequence[str]
     ) -> None:
-        """Przetwarza uporządkowane świece dla aktualnie aktywnych transakcji."""
-        if not candles_by_symbol:
+        """Przetwarza otwarte transakcje podanych instrumentów.
+
+        Args:
+            cursor: Kursor MySQL bieżącej operacji.
+            symbols: Instrumenty do sprawdzenia.
+
+        Raises:
+            ValueError: Gdy parametry transakcji są błędne.
+            mysql.connector.Error: Gdy operacja na bazie się nie powiedzie.
+        """
+        if not symbols:
             return
-        symbols = sorted(candles_by_symbol)
         placeholders = ", ".join(["%s"] * len(symbols))
         cursor.execute(
             f"""
@@ -342,16 +366,50 @@ class TransactionTracker:
             """,
             tuple(symbols),
         )
-        transactions = cursor.fetchall()
-        for transaction in transactions:
+        for transaction in cursor.fetchall():
             self._process_transaction(
                 cursor,
                 transaction,
-                sorted(
-                    candles_by_symbol.get(transaction[1], []),
-                    key=lambda candle: candle.datetime,
-                ),
+                self._select_candles(cursor, transaction),
             )
+
+    def _select_candles(
+        self, cursor: Any, transaction: tuple[Any, ...]
+    ) -> list[TransactionCandle]:
+        """Pobiera z bazy świecę wejścia i wyjścia dla jednej transakcji.
+
+        Args:
+            cursor: Kursor MySQL bieżącej operacji.
+            transaction: Wiersz otwartej transakcji.
+
+        Returns:
+            Świece w kolejności czasu (może być pusta lista).
+
+        Raises:
+            ValueError: Gdy kierunek transakcji jest nieznany.
+            mysql.connector.Error: Gdy odczyt z bazy się nie powiedzie.
+        """
+        (
+            _transaction_id, symbol, signal_close_utc, direction, open_price,
+            stop_loss, take_profit, _spread, status, opened_at_utc,
+            signal_price,
+        ) = transaction
+        return self._candle_selector.select(
+            cursor,
+            symbol=symbol,
+            start_utc=_as_utc_naive(signal_close_utc),
+            status=status,
+            opened_at_utc=(
+                _as_utc_naive(opened_at_utc)
+                if opened_at_utc is not None
+                else None
+            ),
+            direction=direction,
+            open_price=Decimal(str(open_price)),
+            signal_price=Decimal(str(signal_price)),
+            stop_loss=Decimal(str(stop_loss)),
+            take_profit=Decimal(str(take_profit)),
+        )
 
     def _process_transaction(
         self,

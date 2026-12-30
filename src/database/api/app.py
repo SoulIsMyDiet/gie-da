@@ -973,6 +973,7 @@ from signal_potential_calculator import (  # noqa: E402
 )
 from signal_serializer import Signal  # noqa: E402
 from transaction_tracker import TransactionTracker  # noqa: E402
+from transaction_catch_up import OpenTransactionCatchUp  # noqa: E402
 from transaction_variant_service import TransactionVariantService  # noqa: E402
 import transaction_variant_repository  # noqa: E402
 from daily_sentences import (  # noqa: E402
@@ -7933,12 +7934,15 @@ class IBKRCandleFreshnessMonitor:
 def start_ctrader_candle_worker(
     database_settings: dict[str, Any],
     on_new_candles: Callable[[list[CTraderCandleRecord]], None] | None = None,
+    on_history_saved: Callable[[list[str]], None] | None = None,
 ) -> CTraderCandleWorker | None:
     """Uruchamia zbieranie świec cTrader, niezależnie od IBKR.
 
     Args:
         database_settings: Ustawienia MySQL.
         on_new_candles: Odbiorca nowych świec (uruchamia strategie).
+        on_history_saved: Odbiorca instrumentów z dosłanymi świecami
+            (rozlicza transakcje bez uruchamiania strategii).
 
     Returns:
         Działający wątek albo ``None``, gdy cTrader nie jest skonfigurowany
@@ -7947,7 +7951,9 @@ def start_ctrader_candle_worker(
     try:
         if not get_ctrader_config().is_configured:
             return None
-        worker = get_ctrader_candle_worker(database_settings, on_new_candles)
+        worker = get_ctrader_candle_worker(
+            database_settings, on_new_candles, on_history_saved
+        )
     except (CTraderConfigurationError, CTraderTokenStoreError) as error:
         logger.error("cTrader: świece nie będą pobierane: %s", error)
         return None
@@ -8065,9 +8071,13 @@ async def lifespan(application: FastAPI):
         ctrader_trigger = CTraderStrategyTrigger(
             _process_ctrader_candle, application.state.ctrader_sounds
         )
+    # Backend: świece zapisane przed restartem mogły nie rozliczyć transakcji.
+    transaction_catch_up = OpenTransactionCatchUp(repository.database_settings)
+    transaction_catch_up.run_all()
     ctrader_candle_worker = start_ctrader_candle_worker(
         repository.database_settings,
         ctrader_trigger.submit if ctrader_trigger else None,
+        transaction_catch_up.run_ctrader,
     )
     application.state.ctrader_candle_worker = ctrader_candle_worker
     worker_started = False

@@ -18,6 +18,14 @@ from transaction_tracker import (  # noqa: E402
 )
 
 
+def _process(cursor: Mock, candles: list[TransactionCandle]) -> None:
+    """Uruchamia tracker tak, jakby baza wybrała podane świece."""
+    tracker = TransactionTracker()
+    tracker._candle_selector = Mock()
+    tracker._candle_selector.select.return_value = candles
+    tracker.process_candles(cursor, candles)
+
+
 def _transaction(
     *,
     direction: str = "long",
@@ -70,9 +78,7 @@ def test_entry_candle_can_close_transaction_and_stop_loss_has_priority() -> None
     ]
     cursor.fetchone.return_value = (1,)
 
-    TransactionTracker().process_candles(
-        cursor, [_candle(0, "1.09400", "1.11100")]
-    )
+    _process(cursor, [_candle(0, "1.09400", "1.11100")])
 
     assert cursor.execute.call_count == 4
     entry_query, entry_values = cursor.execute.call_args_list[2].args
@@ -121,7 +127,7 @@ def test_entry_uses_directional_price_threshold(
     ]
     cursor.fetchone.return_value = (1,)
 
-    TransactionTracker().process_candles(cursor, [_candle(0, low, high)])
+    _process(cursor, [_candle(0, low, high)])
 
     if should_open:
         assert cursor.execute.call_count == 3
@@ -140,9 +146,7 @@ def test_time_to_open_is_the_number_of_m1_candles_not_wall_time() -> None:
     ]
     cursor.fetchone.return_value = (2,)
 
-    TransactionTracker().process_candles(
-        cursor, [_candle(30, "1.09900", "1.10100")]
-    )
+    _process(cursor, [_candle(30, "1.09900", "1.10100")])
 
     _, update_values = cursor.execute.call_args_list[2].args
     assert update_values == (2, datetime(2026, 11, 17, 12, 31), 41)
@@ -154,9 +158,7 @@ def test_long_position_uses_stop_loss_when_both_levels_are_touched() -> None:
     cursor.fetchall.return_value = [_transaction()]
     cursor.fetchone.return_value = (1,)
 
-    TransactionTracker().process_candles(
-        cursor, [_candle(0, "1.09400", "1.11100")]
-    )
+    _process(cursor, [_candle(0, "1.09400", "1.11100")])
 
     update_query, update_values = cursor.execute.call_args_list[2].args
     assert "transaction_status = 'closed'" in update_query
@@ -174,9 +176,7 @@ def test_short_position_balance_subtracts_the_spread() -> None:
     ]
     cursor.fetchone.return_value = (1,)
 
-    TransactionTracker().process_candles(
-        cursor, [_candle(0, "1.08900", "1.10000")]
-    )
+    _process(cursor, [_candle(0, "1.08900", "1.10000")])
 
     _, update_values = cursor.execute.call_args_list[2].args
     assert update_values[1] == Decimal("0.0097000000")
@@ -337,6 +337,35 @@ def test_in_progress_transaction_requires_an_open_time() -> None:
     cursor.fetchall.return_value = [tuple(transaction)]
 
     with pytest.raises(ValueError, match="czasu otwarcia"):
-        TransactionTracker().process_candles(
-            cursor, [_candle(0, "1.09900", "1.10100")]
-        )
+        _process(cursor, [_candle(0, "1.09900", "1.10100")])
+
+
+def test_backfilled_candle_closes_position_before_a_newer_one() -> None:
+    """Regresja 3234: dosłana świeca z TP rozlicza pozycję, a nie późniejszy SL."""
+    cursor = Mock()
+    cursor.fetchall.return_value = [_transaction(direction="short")]
+    cursor.fetchone.side_effect = [
+        # Wynik wyboru z bazy: starsza świeca, której nie było wśród nowych.
+        (datetime(2026, 11, 17, 13, 5), 60, Decimal("1.10000"), Decimal("1.08900")),
+        (5,),
+    ]
+
+    TransactionTracker().process_candles(
+        cursor, [_candle(200, "1.10400", "1.10600")]
+    )
+
+    selection_query, selection_values = cursor.execute.call_args_list[1].args
+    assert "high >= %s OR low <= %s" in selection_query
+    assert selection_values[-2:] == (Decimal("1.10500"), Decimal("1.09000"))
+    _, close_values = cursor.execute.call_args_list[-1].args
+    assert close_values[1] == Decimal("0.0097000000")
+    assert close_values[3] == datetime(2026, 11, 17, 12, 6)
+
+
+def test_catch_up_checks_all_symbols_with_open_transactions() -> None:
+    """Nadrabianie nie wymaga nowej świecy."""
+    cursor = Mock()
+    cursor.fetchall.side_effect = [[("EUR/USD",)], []]
+
+    assert TransactionTracker().catch_up(cursor) == ["EUR/USD"]
+    assert cursor.execute.call_count == 2

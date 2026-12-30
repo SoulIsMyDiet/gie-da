@@ -34,6 +34,7 @@ class CandleCollector:
         downloader: TrendbarDownloader | None = None,
         clock: Callable[[], float] = time.time,
         on_new_candles: Callable[[list], None] | None = None,
+        on_history_saved: Callable[[list[str]], None] | None = None,
     ) -> None:
         """Zapamiętuje zależności.
 
@@ -42,8 +43,11 @@ class CandleCollector:
             downloader: Pobieranie z serwera.
             clock: Bieżący czas UTC w sekundach.
             on_new_candles: Dostaje świeżo zamknięte świece po ich zapisie.
+            on_history_saved: Dostaje nazwę instrumentu, gdy zapisano nowe
+                świece, które nie trafią do strategii (np. po przerwie).
         """
         self._on_new_candles = on_new_candles
+        self._on_history_saved = on_history_saved
         self._repository = repository
         self._downloader = downloader or TrendbarDownloader()
         self._clock = clock
@@ -143,11 +147,19 @@ class CandleCollector:
                 candle = candle.model_copy(update={"bid": bid, "ask": ask})
             candles.append(candle)
         self._repository.save_candles(candles)
+        new_candles = [
+            candle for candle in candles
+            if last is None or candle.datetime > last
+        ]
         # Pierwsze pobranie historii (brak "last") nie tworzy sygnałów.
+        fresh = []
         if self._on_new_candles is not None and last is not None:
             fresh = [
-                candle for candle in candles
-                if candle.acquisition_mode == "LIVE" and candle.datetime > last
+                candle for candle in new_candles
+                if candle.acquisition_mode == "LIVE"
             ]
-            if fresh:
-                self._on_new_candles(fresh)
+        # Dosłane świece nie tworzą sygnałów, ale muszą rozliczyć transakcje.
+        if self._on_history_saved is not None and len(fresh) < len(new_candles):
+            self._on_history_saved([symbol])
+        if fresh:
+            self._on_new_candles(fresh)
