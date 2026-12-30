@@ -112,6 +112,57 @@ def build_time_conditions(
     return conditions, values
 
 
+# Backend
+# Dawna wartość "Nowe" z zapisanych filtrów: wszystkie sygnały po Legacy.
+SIGNAL_ERA_HIDDEN_VALUES = frozenset({"new"})
+
+
+def _build_signal_era_condition(
+    selected_eras: set[str], legacy_signal_max_id: int
+) -> tuple[str, list[Any]]:
+    """Buduje warunek dla zaznaczonych pozycji przycisku Legacy.
+
+    Pozycje IBKR i cTrader rozróżniają brokera świec, na których policzono
+    sygnał (``signals.candle_source``). Zaznaczone pozycje łączą się jako "lub".
+
+    Args:
+        selected_eras: Sprawdzone wartości filtra.
+        legacy_signal_max_id: Ostatnie ID sygnału z epoki Legacy.
+
+    Returns:
+        Warunek SQL i jego wartości; pusty warunek oznacza "wszystko".
+    """
+    all_new = "new" in selected_eras or {"ibkr", "ctrader"} <= selected_eras
+    if all_new and "legacy" in selected_eras:
+        return "", []
+
+    conditions: list[str] = []
+    values: list[Any] = []
+    if all_new:
+        conditions.append("s.id > %s")
+        values.append(legacy_signal_max_id)
+    elif "ibkr" in selected_eras:
+        conditions.append("(s.id > %s AND s.candle_source = 'IBKR')")
+        values.append(legacy_signal_max_id)
+    elif "ctrader" in selected_eras:
+        conditions.append("s.candle_source = 'CTRADER'")
+    if "legacy" in selected_eras:
+        conditions.append("s.id <= %s")
+        values.append(legacy_signal_max_id)
+    if "old_dax40" in selected_eras:
+        product_placeholders = ", ".join(
+            ["%s"] * len(DAX40_SIGNAL_PRODUCT_NAMES)
+        )
+        conditions.append(
+            "(s.product IN (" + product_placeholders + ") AND s.id <= %s)"
+        )
+        values.extend(DAX40_SIGNAL_PRODUCT_NAMES)
+        values.append(LEGACY_DAX40_SIGNAL_MAX_ID)
+    if not conditions:
+        return "", []
+    return "(" + " OR ".join(conditions) + ")", values
+
+
 def build_transaction_filter_conditions(
     filters: dict[str, list[str]],
     *,
@@ -165,30 +216,15 @@ def build_transaction_filter_conditions(
             selected_eras = set(selected_values)
             allowed_eras = {
                 value for value, _label in static_options["signal_era"]
-            }
+            } | SIGNAL_ERA_HIDDEN_VALUES
             if not selected_eras.issubset(allowed_eras):
                 raise ValueError("Nieprawidłowa wartość filtra: signal_era.")
-            if not {"new", "legacy"}.issubset(selected_eras):
-                era_conditions = []
-                if "new" in selected_eras:
-                    era_conditions.append("s.id > %s")
-                    query_values.append(legacy_signal_max_id)
-                if "legacy" in selected_eras:
-                    era_conditions.append("s.id <= %s")
-                    query_values.append(legacy_signal_max_id)
-                if "old_dax40" in selected_eras:
-                    product_placeholders = ", ".join(
-                        ["%s"] * len(DAX40_SIGNAL_PRODUCT_NAMES)
-                    )
-                    era_conditions.append(
-                        "(s.product IN ("
-                        + product_placeholders
-                        + ") AND s.id <= %s)"
-                    )
-                    query_values.extend(DAX40_SIGNAL_PRODUCT_NAMES)
-                    query_values.append(LEGACY_DAX40_SIGNAL_MAX_ID)
-                if era_conditions:
-                    conditions.append("(" + " OR ".join(era_conditions) + ")")
+            era_condition, era_values = _build_signal_era_condition(
+                selected_eras, legacy_signal_max_id
+            )
+            if era_condition:
+                conditions.append(era_condition)
+                query_values.extend(era_values)
             continue
         if column_name == "ai_decision_reason_msg":
             selected_symbols = [

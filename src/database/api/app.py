@@ -36,6 +36,7 @@ from transaction_report_filters import (  # noqa: E402
     build_date_conditions,
     build_time_conditions,
     build_transaction_filter_conditions,
+    SIGNAL_ERA_HIDDEN_VALUES,
     validate_time_range,
 )
 from transaction_reason_symbols import (  # noqa: E402
@@ -346,7 +347,8 @@ TRANSACTION_SPREAD_SOURCE_EXPRESSION = """
 
 TRANSACTION_REPORT_STATIC_OPTIONS = {
     "signal_era": [
-        ("new", "Nowe"),
+        ("ibkr", "IBKR"),
+        ("ctrader", "cTrader"),
         ("legacy", "Legacy (12 Data)"),
         ("old_dax40", "Stare DAX 40"),
     ],
@@ -11246,6 +11248,8 @@ def filtered_transaction_report(
         allowed_options = TRANSACTION_REPORT_STATIC_OPTIONS.get(column_name)
         if allowed_options is not None:
             allowed_values = {value for value, _label in allowed_options}
+            if column_name == "signal_era":
+                allowed_values |= SIGNAL_ERA_HIDDEN_VALUES
             if any(value not in allowed_values for value in selected_values):
                 raise HTTPException(
                     status_code=422,

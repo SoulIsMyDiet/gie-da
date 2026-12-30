@@ -1164,6 +1164,7 @@ def test_repository_uses_minute_and_ai_point_ranges_as_filters() -> None:
     [
         ("legacy", "s.id <= %s"),
         ("new", "s.id > %s"),
+        ("ibkr", "(s.id > %s AND s.candle_source = 'IBKR')"),
     ],
 )
 def test_repository_filters_signal_era_independently_of_report_columns(
@@ -1256,6 +1257,39 @@ def test_repository_combines_old_dax40_with_other_signal_eras() -> None:
         11,
         0,
     )
+
+
+@pytest.mark.parametrize(
+    ("selected_eras", "expected_condition", "boundary_count"),
+    [
+        (["ctrader"], "(s.candle_source = 'CTRADER')", 0),
+        (["ibkr", "ctrader"], "(s.id > %s)", 1),
+        (["ctrader", "legacy"], "(s.candle_source = 'CTRADER' OR s.id <= %s)", 1),
+    ],
+)
+def test_signal_era_distinguishes_candle_brokers(
+    selected_eras: list[str], expected_condition: str, boundary_count: int
+) -> None:
+    """IBKR i cTrader rozróżnia broker świec zapisany przy sygnale."""
+    repository = app.MarketDataRepository.__new__(app.MarketDataRepository)
+    repository.database_settings = {}
+    connection = Mock()
+    cursor = Mock()
+    connection.cursor.return_value = cursor
+    cursor.fetchall.return_value = []
+
+    with patch("app.mysql.connector.connect", return_value=connection):
+        repository.fetch_transaction_report_page(
+            date(2026, 11, 1),
+            date(2026, 11, 2),
+            0,
+            ["signal_datetime"],
+            {"signal_era": selected_eras},
+        )
+
+    query, values = cursor.execute.call_args.args
+    assert expected_condition in query
+    assert values.count(app.LEGACY_SIGNAL_MAX_ID) == boundary_count
 
 
 def test_repository_refreshes_dynamic_filter_values_from_database() -> None:
@@ -1722,7 +1756,9 @@ def test_options_endpoint_returns_current_values_with_encoded_text() -> None:
     assert (
         "product\t\t%28pusta%20warto%C5%9B%C4%87%29" in response_text
     )
-    assert "signal_era\tnew\tNowe" in response_text
+    assert "signal_era\tibkr\tIBKR" in response_text
+    assert "signal_era\tctrader\tcTrader" in response_text
+    assert "signal_era\tnew\t" not in response_text
     assert "signal_era\tlegacy\tLegacy%20%2812%20Data%29" in response_text
     assert "signal_era\told_dax40\tStare%20DAX%2040" in response_text
     assert (

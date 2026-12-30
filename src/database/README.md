@@ -361,6 +361,8 @@ Gdy w `.env` są klucze aplikacji cTrader, **nowe** sygnały liczone są na
   `GET /api/ctrader/signal-sounds`.
 - Powrót do IBKR: `SIGNAL_CANDLE_SOURCE=IBKR` w `.env` i ponowne uruchomienie
   API.
+- W widoku Transakcje przycisk `Legacy` ma pozycje `IBKR` i `cTrader` (broker
+  świec sygnału) zamiast dawnej `Nowe`.
 
 Obsługa transakcji ma już port `OrderGateway` w
 `src/stockmarket/RealTrading/TradingPorts.h`, implementowany przez
